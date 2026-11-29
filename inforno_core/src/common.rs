@@ -133,6 +133,8 @@ pub enum MyError {
     FolioVersionMismatch(i32, i32),
     #[error("Older Folio Format: this Folio is version {0} and needs converting")]
     LegacyFolio(i32),
+    #[error("Outdated Folio: a development build of version 3 wrote this Folio, and it needs updating")]
+    OutdatedFolio,
     #[error("Folio Conversion Error: {0}")]
     FolioConvert(String),
 }
@@ -254,6 +256,10 @@ pub enum ChatRouter {
     #[default]
     Ollama,
     Openrouter,
+    /// Sends nothing anywhere: a talker using it only gets your prompt.
+    /// For chatting with a model in your browser; paste its answer into a
+    /// note and convert that to an assistant message.
+    Manual,
 }
 
 impl FromSql for ChatRouter {
@@ -351,8 +357,8 @@ fn openrouter_message(msg: &ChatMsg) -> Option<Message> {
 }
 
 /// A chat participant: a name and a model preset, with its own view of the
-/// chat (`msg_ids`). Talker 0, Omnis, is hidden and holds every message in
-/// order.
+/// chat (`msg_ids`, in order, as `rno_msg_map` keeps them). Talker 0,
+/// Omnis, is hidden and holds every message in order.
 #[derive(Default, Clone, serde::Deserialize, serde::Serialize)]
 pub struct Talker {
     pub id: i64,
@@ -802,6 +808,9 @@ pub async fn run_chat_stream_router(
                 crate::ollama::do_ollama_chat_sync(query, tx, wakeup, abort_flag).await
             }
         }
+        // Nothing to send: `submit_prompt` doesn't even start a stream for
+        // a Manual talker.
+        ChatRouter::Manual => Ok(()),
     }
 }
 

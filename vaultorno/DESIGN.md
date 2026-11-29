@@ -475,7 +475,8 @@ Rules:
   releases, 7 days for development builds. To revoke a version, stop
   re-signing its statement.
 - **It lists the binary's lockers:** `read`, or `write` (which includes
-  read) with `lifetime_days` (default 30; 0 for never). A binary can touch
+  read) with `lifetime_days` (default 30; 0 for never; fractions of a day
+  are allowed, within the limits in §6). A binary can touch
   only the lockers its statement names, and must name at least one. An app
   may use at most 16 locker names; the daemon checks this when a locker is
   first filled.
@@ -676,6 +677,12 @@ vault a binary opens.
 - **A lifetime of 0 sets no expiry** (`0` in the file's header). The locker
   lasts until it is emptied, forgotten, or its vault deleted. A vault
   holding one is never stale.
+- **Any other lifetime is a number of days, fractions allowed,** more than
+  0 and at most 65504 days (about 179 years), the largest number a 16-bit
+  float holds. It is rounded up to a whole second, so any positive value
+  lasts at least one second, and only an exact `0` means never. `0.012` is
+  17 minutes and 17 seconds. A statement or manifest with any other value
+  is refused.
 - **When it passes, the locker is emptied:** the daemon deletes the file and
   treats the locker as empty (revision 0). It checks on every access, and the
   daily `vaultorno sweep` (§14) deletes expired lockers even if no app asks.
@@ -1108,7 +1115,7 @@ for locker in vault.list()? { /* name, revision, size, expires, read, write */ }
 | Lockers per app | 16 names across its statements (checked when a locker is first filled) |
 | Locker size | 256 KiB stored, i.e. 262,080 bytes of app data (§6) |
 | Stored sizes | powers of two from 1 KiB to 256 KiB |
-| Locker lifetime | default 30 days; any number of days, or 0 for never |
+| Locker lifetime | default 30 days; more than 0 and at most 65504 days, fractions allowed, rounded up to a whole second; or 0 for never |
 | Statement validity | at most 180 days |
 | Vaults per user | 64; a vault with no filled locker for 90 days is deleted |
 | Message size | 512 KiB |
@@ -1642,9 +1649,10 @@ Inforno's realm store (§15) is planned separately, once settled.
   reads (§11), and the journal keeps only daemon-wide events, such as
   unreadable key lists.
 - **Lifetimes:** settled for lockers.
-  - **Lockers:** 30 days by default. An app may declare any lifetime, or 0
-    for never, as an unattended device may need. Such a device should also
-    use a manifest, since a statement can't outlive 180 days.
+  - **Lockers:** 30 days by default. An app may declare any lifetime within
+    the limits (§10), or 0 for never, as an unattended device may need.
+    Such a device should also use a manifest, since a statement can't
+    outlive 180 days.
   - **App choices:** each app picks its own lifetime; Inforno uses 90 days.
   - **Statements:** still valid 180 days at most (90 recommended for
     releases, 7 for development).
