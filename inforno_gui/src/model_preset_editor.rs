@@ -20,7 +20,7 @@ use inforno_core::{
     },
 };
 
-use crate::state::{State, strong_color, router_color, cloud_color, local_color, err_color};
+use crate::state::{State, strong_color, router_color, cloud_color, local_color, err_color, text_color};
 
 // --- Data Structures ---
 #[derive(Default)]
@@ -424,6 +424,16 @@ fn render_edit_mode(ui: &mut egui::Ui, ctx: &egui::Context, state: &mut State) {
         {
             substate.router_changed = true;
         }
+        if ui
+            .radio_value(
+                &mut substate.edited_preset.chat_router,
+                ChatRouter::Manual,
+                egui::RichText::new("Manual (no reply)").color(text_color()),
+            )
+            .changed()
+        {
+            substate.router_changed = true;
+        }
     });
 
     ui.separator();
@@ -431,7 +441,17 @@ fn render_edit_mode(ui: &mut egui::Ui, ctx: &egui::Context, state: &mut State) {
     match substate.edited_preset.chat_router {
         ChatRouter::Ollama => render_ollama_editor(ui, ctx, state),
         ChatRouter::Openrouter => render_openrouter_editor(ui, state),
+        ChatRouter::Manual => render_manual_editor(ui),
     }
+}
+
+/// A Manual preset has no model and no options to edit.
+fn render_manual_editor(ui: &mut egui::Ui) {
+    ui.label(
+        "A Manual preset sends nothing anywhere: a talker using it only gets your prompt. \
+         Use it to chat with a model in your browser, then paste its answer into a note \
+         and convert the note to an assistant message.",
+    );
 }
 
 fn render_edit_action_buttons(ui: &mut egui::Ui, state: &mut State) {
@@ -469,6 +489,7 @@ fn render_edit_action_buttons(ui: &mut egui::Ui, state: &mut State) {
         // Prepare disjoint borrows for the closure to avoid conflicts
         let conn = &state.db_conn;
         let presets = &mut state.presets;
+        let error_msg = &mut state.error_msg;
 
         ui.menu_button(egui::RichText::new(t!("preset_delete_menu")), |ui| {
 
@@ -484,10 +505,18 @@ fn render_edit_action_buttons(ui: &mut egui::Ui, state: &mut State) {
                 .color(err_color())).clicked()
             {
                 match delete_model_preset(conn, substate.edited_preset.id) {
-                    Ok(_) => {
+                    Ok(true) => {
                         println!("model preset {} deleted successfully",
                             substate.edited_preset.id);
                         substate.selected_preset = ModelPresetSelection::default();
+                    },
+                    Ok(false) => {
+                        if substate.edited_preset.id != 0
+                            && substate.edited_preset.chat_router == ChatRouter::Manual
+                        {
+                            *error_msg = Some("This is the Folio's last Manual preset, so it stays: \
+                                the list of presets is never empty.".to_string());
+                        }
                     },
                     Err(error) => {
                         println!("error deleting preset {}: {}",

@@ -392,7 +392,9 @@ fn render_actions_col(ui: &mut Ui, state: &mut State,  ctx: &egui::Context, prom
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing.x = 4.0;
                         let id_source = format!("chat_talker_{}", i);
-                        ui.label(format!("{}", talker.id));
+                        // Its number within this chat; the Folio's row id is on hover
+                        ui.label(format!("{}", talker.talker_ind))
+                            .on_hover_text(format!("Talker id in the Folio: {}", talker.id));
                         render_talker(ui, talker, &mut state.talker_config_state, presets, &id_source, &state.db_conn);
                     });
                 }
@@ -691,9 +693,12 @@ pub fn submit_prompt(state: &mut State, ctx: &egui::Context) {
 
             if let Ok(()) = inforno_core::db::mk_msg(&state.db_conn, &mut sys_msg) {
                 chat.msg_pool.insert(sys_msg.id, sys_msg.clone());
+                let talker_ids: Vec<i64> = chat.talkers.iter().map(|t| t.id).collect();
+                if let Err(e) = inforno_core::db::add_msg(&state.db_conn, chat.id, sys_msg.id, &talker_ids) {
+                    eprintln!("DB ERROR (map system message): {}", e);
+                }
                 for talker in chat.talkers.iter_mut() {
                     talker.msg_ids.push(sys_msg.id);
-                    let _ = inforno_core::db::mod_talker_msgs(&state.db_conn, talker.id, &talker.msg_ids);
                 }
                 state.bottom_panel_state.show_system_prompt = false;
             }
@@ -726,7 +731,8 @@ pub fn submit_prompt(state: &mut State, ctx: &egui::Context) {
     let usr_msg_id = usr_msg.id;
     chat.msg_pool.insert(usr_msg.id, usr_msg.clone());
 
-    state.chat_streaming_state.streaming = true;
+    // Streaming starts below only if some talker sends a request (none
+    // does when every talker uses a Manual preset).
     state.chat_streaming_state.bitmask = 0;
 
     let abort_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -740,9 +746,12 @@ pub fn submit_prompt(state: &mut State, ctx: &egui::Context) {
     state.chat_streaming_state.reasoning_buffers.clear();
     state.chat_streaming_state.reasoning_buffers.resize_with(talker_count, || String::new());
 
+    let talker_ids: Vec<i64> = chat.talkers.iter().map(|t| t.id).collect();
+    if let Err(e) = inforno_core::db::add_msg(&state.db_conn, chat.id, usr_msg_id, &talker_ids) {
+        eprintln!("DB ERROR (map user message): {}", e);
+    }
     for talker in chat.talkers.iter_mut() {
         talker.msg_ids.push(usr_msg_id);
-        let _ = inforno_core::db::mod_talker_msgs(&state.db_conn, talker.id, &talker.msg_ids);
     }
 
     let mut chat_for_llm = chat.clone();
@@ -766,6 +775,11 @@ pub fn submit_prompt(state: &mut State, ctx: &egui::Context) {
         let Some(mut preset) = chat.talkers[index].preset.clone() else {
             continue;
         };
+
+        // A Manual preset sends nothing: this talker only gets the prompt.
+        if preset.chat_router == inforno_core::common::ChatRouter::Manual {
+            continue;
+        }
 
         if preset.chat_router == inforno_core::common::ChatRouter::Openrouter {
             preset.api_key = state.openrouter_api_key.clone();
@@ -803,15 +817,13 @@ pub fn submit_prompt(state: &mut State, ctx: &egui::Context) {
         if let Ok(()) = inforno_core::db::mk_msg(&state.db_conn, &mut assistant_msg) {
             state.chat_streaming_state.msg_ids[index] = assistant_msg.id;
 
-            if let Some(omnis) = chat.talkers.get_mut(0) {
-                omnis.msg_ids.push(assistant_msg.id);
-                let _ = inforno_core::db::mod_talker_msgs(&state.db_conn, omnis.id, &omnis.msg_ids);
+            // The reply is Omnis' and this talker's, at one position.
+            let talker_ids = [chat.talkers[0].id, chat.talkers[index].id];
+            if let Err(e) = inforno_core::db::add_msg(&state.db_conn, chat.id, assistant_msg.id, &talker_ids) {
+                eprintln!("DB ERROR (map reply): {}", e);
             }
-
-            if let Some(talker) = chat.talkers.get_mut(index) {
-                talker.msg_ids.push(assistant_msg.id);
-                let _ = inforno_core::db::mod_talker_msgs(&state.db_conn, talker.id, &talker.msg_ids);
-            }
+            chat.talkers[0].msg_ids.push(assistant_msg.id);
+            chat.talkers[index].msg_ids.push(assistant_msg.id);
 
             chat.msg_pool.insert(assistant_msg.id, assistant_msg);
         }
@@ -829,6 +841,8 @@ pub fn submit_prompt(state: &mut State, ctx: &egui::Context) {
             let _ = tx.send(inforno_core::common::ChatStreamEvent::Finished(index));
         });
     }
+
+    state.chat_streaming_state.streaming = state.chat_streaming_state.bitmask != 0;
 
     // Reinsert the chat back into the HashMap now that we are done modifying it
     state.open_chats.insert(new_active_id, chat);

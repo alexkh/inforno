@@ -38,6 +38,11 @@ pub const MAX_DATA: usize = MAX_STORED - ENVELOPE_OVERHEAD;
 pub const MAX_LOCKERS_PER_APP: usize = 16;
 /// Lifetime of a written locker when its statement doesn't say.
 pub const DEFAULT_LIFETIME_DAYS: u32 = 30;
+/// Longest lifetime a writer may declare, in days: the largest number a
+/// 16-bit float holds, about 179 years. A locker meant to outlast that
+/// declares 0. There is no shortest: any positive lifetime lasts at least
+/// one second.
+pub const MAX_LIFETIME_DAYS: f64 = 65504.0;
 /// Longest a statement may be valid.
 pub const MAX_STATEMENT_DAYS: u64 = 180;
 /// Length of each half of an app key.
@@ -332,8 +337,10 @@ pub struct Statement {
 #[serde(deny_unknown_fields)]
 pub struct LockerGrant {
     pub access: Access,
+    /// Days, fractions allowed: 0 for never, otherwise more than 0 and at
+    /// most [`MAX_LIFETIME_DAYS`] ([`lifetime_secs`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lifetime_days: Option<u32>,
+    pub lifetime_days: Option<f64>,
 }
 
 /// Read, or write (which includes read).
@@ -645,6 +652,27 @@ impl Manifest {
     }
 }
 
+/// Seconds a locker lives when its writer declares `days` (§6). An exact 0
+/// means never, and stays 0. Any other value must be more than 0 and at
+/// most [`MAX_LIFETIME_DAYS`]; it is rounded up to the next whole second,
+/// so the shortest lifetime is one second and it never rounds down to 0.
+/// `None` for everything else: a negative number, `-0.0`, NaN, or a value
+/// over the limit.
+pub fn lifetime_secs(days: f64) -> Option<u64> {
+    if days == 0.0 && days.is_sign_positive() {
+        return Some(0);
+    }
+    // `-0.0` and NaN fail both comparisons.
+    if days > 0.0 && days <= MAX_LIFETIME_DAYS {
+        // Multiplying by a day can't shrink a positive value to 0, so the
+        // ceiling is at least 1. At most 65504 × 86400 seconds, far below
+        // 2^53, so the product is exact enough and the cast can't overflow.
+        Some((days * DAY as f64).ceil() as u64)
+    } else {
+        None
+    }
+}
+
 fn check_locker_grants(
     raw: &BTreeMap<String, LockerGrant>,
 ) -> Result<BTreeMap<String, Grant>, StatementError> {
@@ -672,11 +700,18 @@ fn check_locker_grants(
                 ));
             }
             (Access::Write, days) => {
-                // Any number of days; 0 means the locker never expires (§6).
-                let days = days.unwrap_or(DEFAULT_LIFETIME_DAYS);
+                // 0 means the locker never expires; any other lifetime is
+                // rounded up to a whole second (§6).
+                let days = days.unwrap_or(f64::from(DEFAULT_LIFETIME_DAYS));
+                let Some(secs) = lifetime_secs(days) else {
+                    return refuse(format!(
+                        "{name}: lifetime_days must be 0 for never, or more \
+                         than 0 and at most {MAX_LIFETIME_DAYS}"
+                    ));
+                };
                 Grant {
                     write: true,
-                    lifetime_secs: u64::from(days) * DAY,
+                    lifetime_secs: secs,
                 }
             }
         };
@@ -794,7 +829,7 @@ mod tests {
         assert_eq!(c.lockers["api_keys"].lifetime_secs, 30 * DAY);
         assert_eq!(c.lockers["api_keys"].expiry_from(NOW), NOW + 30 * DAY);
 
-        // 0 means never, and there's no upper limit.
+        // 0 means never.
         let c = check("", r#"{"a":{"access":"write","lifetime_days":0}}"#).unwrap();
         assert_eq!(
             c.lockers["a"],
@@ -804,11 +839,43 @@ mod tests {
             }
         );
         assert_eq!(c.lockers["a"].expiry_from(NOW), 0);
-        let c = check("", r#"{"a":{"access":"write","lifetime_days":4294967295}}"#).unwrap();
-        assert_eq!(
-            c.lockers["a"].expiry_from(NOW),
-            NOW + u64::from(u32::MAX) * DAY
-        );
+        // The longest lifetime there is.
+        let c = check("", r#"{"a":{"access":"write","lifetime_days":65504}}"#).unwrap();
+        assert_eq!(c.lockers["a"].expiry_from(NOW), NOW + 65504 * DAY);
+    }
+
+    /// The lifetime, in seconds, of a locker whose writer declares `days`.
+    fn lifetime(days: &str) -> Result<u64, StatementError> {
+        let lockers = format!(r#"{{"a":{{"access":"write","lifetime_days":{days}}}}}"#);
+        check("", &lockers).map(|c| c.lockers["a"].lifetime_secs)
+    }
+
+    #[test]
+    fn lifetimes_are_days_rounded_up_to_a_second() {
+        // Whole and fractional days; part of a second counts as a second.
+        assert_eq!(lifetime("90"), Ok(90 * DAY));
+        assert_eq!(lifetime("90.0"), Ok(90 * DAY));
+        assert_eq!(lifetime("0.5"), Ok(DAY / 2));
+        assert_eq!(lifetime("0.012"), Ok(1037)); // 1036.8 seconds
+        assert_eq!(lifetime("1e-3"), Ok(87)); // 86.4 seconds
+        // Only an exact 0 means never.
+        assert_eq!(lifetime("0"), Ok(0));
+        assert_eq!(lifetime("0.0"), Ok(0));
+        // No lower limit: any positive value lasts at least one second.
+        assert_eq!(lifetime("0.00006103515625"), Ok(6)); // 5.27 seconds
+        assert_eq!(lifetime("1e-9"), Ok(1));
+        assert_eq!(lifetime("5e-324"), Ok(1)); // the smallest positive f64
+        // The upper limit: 65504 days, the largest 16-bit float.
+        assert_eq!(lifetime("65504"), Ok(65504 * DAY));
+        // Everything else is refused.
+        for bad in [
+            "65504.5", "65505", "1e300", "1e999", "-0", "-0.0", "-1", "-0.5", "-1e-9",
+            "\"7\"", "true", "[1]",
+        ] {
+            assert!(lifetime(bad).is_err(), "{bad}");
+        }
+        assert_eq!(lifetime_secs(f64::NAN), None);
+        assert_eq!(lifetime_secs(f64::INFINITY), None);
     }
 
     #[test]

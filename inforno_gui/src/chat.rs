@@ -12,7 +12,7 @@ use std::sync::mpsc::Sender;
 use egui_commonmark::CommonMarkCache;
 use rust_i18n::t;
 
-use inforno_core::common::{Chat, FileOpMsg, MsgRole};
+use inforno_core::common::{Chat, ChatMsg, FileOpMsg, MsgRole};
 use inforno_core::realm::ActiveRealm;
 
 use crate::state::{ChatMsgUi, State};
@@ -55,6 +55,8 @@ struct ChatActions {
     delete_requests: Vec<i64>,
     /// Note cells to turn into assistant messages (one way).
     cell_conversions: Vec<i64>,
+    /// Messages to insert an empty note right after ("Insert note below").
+    insert_note_below: Vec<i64>,
     /// (msg_id, content, is_unsaved)
     content_updates: Vec<(i64, String, bool)>,
     /// (msg_id, content) to persist to the DB
@@ -395,25 +397,66 @@ fn apply_actions(ui: &mut egui::Ui, state: &mut State, chat_id: i64, actions: Ch
     let mut draft_to_commit = None;
 
     if let Some(chat) = state.open_chats.get_mut(&chat_id) {
+        // Out of this chat; the message itself goes only if no other chat
+        // still has it.
         for id in &actions.delete_requests {
-            chat.msg_pool.remove(id);
-            for talker in chat.talkers.iter_mut() {
-                talker.msg_ids.retain(|x| x != id);
-                let _ = inforno_core::db::mod_talker_msgs(&state.db_conn, talker.id, &talker.msg_ids);
+            match inforno_core::db::remove_msg(&state.db_conn, chat_id, *id) {
+                Ok(_) => {
+                    chat.msg_pool.remove(id);
+                    for talker in chat.talkers.iter_mut() {
+                        talker.msg_ids.retain(|x| x != id);
+                    }
+                }
+                Err(e) => {
+                    state.error_msg = Some(format!("Couldn't delete the message: {}", e));
+                }
             }
-            let _ = inforno_core::db::delete_msg(&state.db_conn, *id);
         }
 
         for id in actions.cell_conversions {
-            match inforno_core::db::convert_cell_to_assistant(&state.db_conn, id) {
-                Ok(true) => {
-                    if let Some(m) = chat.msg_pool.get_mut(&id) {
+            match inforno_core::db::convert_cell_to_assistant(&state.db_conn, chat_id, id) {
+                Ok(Some(new_id)) => {
+                    if let Some(mut m) = chat.msg_pool.remove(&id) {
                         m.msg_role = MsgRole::Assistant;
+                        m.id = new_id;
+                        chat.msg_pool.insert(new_id, m);
+                    }
+                    // Another chat uses the note: a copy took its place here.
+                    if new_id != id {
+                        for talker in chat.talkers.iter_mut() {
+                            for m in talker.msg_ids.iter_mut().filter(|m| **m == id) {
+                                *m = new_id;
+                            }
+                        }
                     }
                 }
-                Ok(false) => {} // not a cell (any more)
+                Ok(None) => {} // not a cell (any more)
                 Err(e) => {
                     state.error_msg = Some(format!("Couldn't convert the note: {}", e));
+                }
+            }
+        }
+
+        // An empty note right after the message, in every talker, opening in
+        // Edit mode.
+        for after in actions.insert_note_below {
+            let mut note = ChatMsg { msg_role: MsgRole::Cell, ..Default::default() };
+            let talker_ids: Vec<i64> = chat.talkers.iter().map(|t| t.id).collect();
+            if let Err(e) = inforno_core::db::mk_msg(&state.db_conn, &mut note) {
+                state.error_msg = Some(format!("Couldn't insert the note: {}", e));
+                continue;
+            }
+            let inserted = inforno_core::db::insert_msg_after(&state.db_conn, chat_id, after, note.id, &talker_ids)
+                .and_then(|_| inforno_core::db::reload_msg_ids(&state.db_conn, chat));
+            match inserted {
+                Ok(()) => {
+                    state.chat_msg_ui.entry(note.id).or_default().open_in_edit = true;
+                    chat.msg_pool.insert(note.id, note);
+                }
+                Err(e) => {
+                    // The note is in no chat: it goes.
+                    let _ = inforno_core::db::remove_msg(&state.db_conn, chat_id, note.id);
+                    state.error_msg = Some(format!("Couldn't insert the note: {}", e));
                 }
             }
         }

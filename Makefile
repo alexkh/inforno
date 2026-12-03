@@ -9,8 +9,10 @@ WIN_GNU  := x86_64-pc-windows-gnu
 WIN_MSVC := x86_64-pc-windows-msvc
 # Options for the signing tasks, e.g. make release XTASK_ARGS="--days 30"
 XTASK_ARGS ?=
+# Options for the examples' signing script, e.g. make examples SIGN_ARGS="--days 30"
+SIGN_ARGS ?=
 
-.PHONY: run build release sign check win xwin test test_vfsmask
+.PHONY: run build release sign check examples win xwin test test_vfsmask
 
 run: check
 	$(CARGO) run --release -p $(PKG)
@@ -28,6 +30,13 @@ sign:
 
 check:
 	$(CARGO) xtask check
+
+# The vaultorno example apps, a workspace of their own, built, tested and
+# signed (vaultorno_examples/README.md).
+examples:
+	$(CARGO) build --release --manifest-path vaultorno_examples/Cargo.toml
+	$(CARGO) test --release --manifest-path vaultorno_examples/Cargo.toml
+	vaultorno_examples/sign.sh $(SIGN_ARGS)
 
 win: check
 	$(CARGO) build --release -p $(PKG) --target $(WIN_GNU)

@@ -1,0 +1,22 @@
+[package]
+name = "mail_check"
+description = "Counts unread mail, with the key of a passphrase-encrypted file cached in vaultorno"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Two binaries of one app: mail_unlock (writes the locker) and mail_check
+# (only reads it), in src/bin/. The library is what they share.
+[dependencies]
+vaultorno_client.workspace = true
+checks.workspace = true
+argon2.workspace = true
+chacha20poly1305.workspace = true
+getrandom.workspace = true
+rpassword.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+webpki-roots.workspace = true
+zeroize = { workspace = true, features = ["serde"] }

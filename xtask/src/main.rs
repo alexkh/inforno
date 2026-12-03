@@ -30,14 +30,14 @@ use vaultorno_client::time::{Clock, DAY, SystemClock, format_date, format_rfc333
 const APP: &str = "inforno";
 
 /// One locker in a statement: name, access, and for writers the lifetime in
-/// days (default 30).
-type LockerSpec = (&'static str, Access, Option<u32>);
+/// days (default 30; fractions allowed, 0 for never).
+type LockerSpec = (&'static str, Access, Option<f64>);
 
 /// What the binaries of each workspace member may do with Inforno's lockers
 /// (§15), keyed by the member's folder; the package name comes from
 /// `cargo metadata`.
 const MEMBERS: &[(&str, &[LockerSpec])] = &[
-    ("inforno_gui", &[("api_keys", Access::Write, Some(90))]),
+    ("inforno_gui", &[("api_keys", Access::Write, Some(90.0))]),
     ("autorno", &[("api_keys", Access::Read, None)]),
 ];
 
@@ -547,7 +547,7 @@ mod tests {
     /// with the same lockers and lifetimes.
     #[test]
     fn the_package_manifest_matches_the_statements() {
-        use vaultorno_client::protocol::{DEFAULT_LIFETIME_DAYS, Manifest};
+        use vaultorno_client::protocol::{DEFAULT_LIFETIME_DAYS, Manifest, lifetime_secs};
 
         let path = workspace_root().join("packaging/inforno/inforno.json");
         let text =
@@ -565,8 +565,8 @@ mod tests {
                 let grant = listed.lockers[*name];
                 assert_eq!(grant.write, *access == Access::Write, "{bin}: {name}");
                 if grant.write {
-                    let days = days.unwrap_or(DEFAULT_LIFETIME_DAYS);
-                    assert_eq!(grant.lifetime_secs, u64::from(days) * DAY, "{bin}: {name}");
+                    let days = days.unwrap_or(f64::from(DEFAULT_LIFETIME_DAYS));
+                    assert_eq!(Some(grant.lifetime_secs), lifetime_secs(days), "{bin}: {name}");
                 }
             }
         }

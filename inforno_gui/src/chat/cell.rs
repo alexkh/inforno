@@ -136,7 +136,10 @@ pub(super) fn render_welcome(
 
 /// A note cell (`MsgRole::Cell`): rendered like any message in View mode, editable
 /// as Markdown/Rhai in Edit mode. Saved on switching back to View, on focus
-/// loss, or on Ctrl+S; Esc returns to View, discarding the edit.
+/// loss, or on Ctrl+S; Esc returns to View, discarding the edit. A note
+/// still empty when Edit mode ends is removed, as the appender never saves
+/// empty text. A note just inserted (`ChatMsgUi::open_in_edit`) opens in
+/// Edit mode.
 pub(super) fn render_note_cell(
     ui: &mut egui::Ui,
     ctx: &mut RenderCtx,
@@ -153,12 +156,18 @@ pub(super) fn render_note_cell(
     let edit_mode_id = ui.scope_id().with(format!("note_edit_mode_{}", msg.id));
     let mut is_edit_mode = ui.data(|d| d.get_temp::<bool>(edit_mode_id).unwrap_or(false));
 
+    if msg_ui.open_in_edit {
+        msg_ui.open_in_edit = false;
+        enter_edit_mode(ui, edit_mode_id, &note_content);
+        is_edit_mode = true;
+    }
+
     let max_w = cell_width(ctx);
 
     cell_row(ui, max_w, |ui| {
         note_frame(ui).show(ui, |ui| {
             ui.horizontal(|ui| {
-                render_msg_menu(ui, msg.id, &mut actions.delete_requests, Some(&mut actions.cell_conversions));
+                render_msg_menu(ui, msg.id, actions, true);
 
                 ui.label(RichText::new("📝 Note Cell").weak().small());
                 if msg.is_unsaved {
@@ -179,6 +188,10 @@ pub(super) fn render_note_cell(
                     {
                         if is_edit_mode {
                             enter_edit_mode(ui, edit_mode_id, &note_content);
+                        } else if note_content.trim().is_empty() {
+                            // Nothing in it: the note goes
+                            leave_edit_mode(ui, edit_mode_id);
+                            actions.delete_requests.push(msg.id);
                         } else {
                             // Explicitly save when switching back to View mode
                             leave_edit_mode(ui, edit_mode_id);
@@ -237,10 +250,16 @@ fn render_note_editor(
     // egui drops the focus on Esc itself, so it shows up as a focus loss
     // here, and must be caught before the focus-loss save below. The old
     // text is written to the database too, since a focus loss earlier in
-    // this edit may have saved a draft.
+    // this edit may have saved a draft. A note that was empty before (one
+    // just inserted) goes.
     if response.lost_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         let original = ui.data(|d| d.get_temp::<String>(edit_mode_id.with("original")))
             .unwrap_or_else(|| note_content.clone());
+        if original.trim().is_empty() {
+            leave_edit_mode(ui, edit_mode_id);
+            actions.delete_requests.push(msg_id);
+            return;
+        }
         msg_ui.is_rhai = Some(is_likely_rhai(&original));
         actions.db_updates.push((msg_id, original.clone()));
         actions.content_updates.push((msg_id, original.clone(), false));
@@ -261,6 +280,12 @@ fn render_note_editor(
         force_save = true;
         response.surrender_focus();
         leave_edit_mode(ui, edit_mode_id);
+    }
+
+    // Leaving Edit mode with nothing in the note: it goes
+    if force_save && note_content.trim().is_empty() {
+        actions.delete_requests.push(msg_id);
+        return;
     }
 
     // Commit to the database and mark as saved on focus loss
@@ -335,17 +360,19 @@ pub(super) fn render_appender(
     });
 }
 
-/// Saves `draft_content` as a new note cell at the end of the chat.
+/// Saves `draft_content` as a new note cell at the end of the chat, in
+/// every talker.
 ///
-/// A temporary chat (id <= 0) is first promoted to a saved one, titled
-/// after the draft's first non-empty line. Its tab is retargeted through
-/// the `tab_upgrades` queue in egui memory, because the pane tree is
-/// borrowed by the layout engine right now (see `ui_chat`).
+/// A temporary chat (id <= 0) is first saved as it is, talkers and all
+/// (e.g. from "New chat copying talkers"), titled after the draft's first
+/// non-empty line. Its tab is retargeted through the `tab_upgrades` queue
+/// in egui memory, because the pane tree is borrowed by the layout engine
+/// right now (see `ui_chat`).
 pub(super) fn commit_draft(ui: &mut egui::Ui, state: &mut State, chat_id: i64, draft_content: String) {
     let mut actual_chat_id = chat_id;
 
     if actual_chat_id <= 0 {
-        let mut new_chat = Chat::default();
+        let mut new_chat = state.open_chats.get(&chat_id).cloned().unwrap_or_default();
 
         let title = draft_content.lines()
             .find(|l| !l.trim().is_empty())
@@ -357,7 +384,7 @@ pub(super) fn commit_draft(ui: &mut egui::Ui, state: &mut State, chat_id: i64, d
             title.to_string()
         };
 
-        // Chat::default() + mk_chat() already create Omnis (talker 0)
+        // mk_chat() saves its talkers, Omnis (talker 0) included
         if let Ok(()) = inforno_core::db::mk_chat(&state.db_conn, &mut new_chat) {
             actual_chat_id = new_chat.id;
             state.open_chats.insert(actual_chat_id, new_chat);
@@ -383,10 +410,17 @@ pub(super) fn commit_draft(ui: &mut egui::Ui, state: &mut State, chat_id: i64, d
     if let Ok(()) = inforno_core::db::mk_msg(&state.db_conn, &mut new_msg) {
         let new_id = new_msg.id;
         if let Some(target_chat) = state.open_chats.get_mut(&actual_chat_id) {
-            target_chat.msg_pool.insert(new_id, new_msg);
-            for talker in target_chat.talkers.iter_mut() {
-                talker.msg_ids.push(new_id);
-                let _ = inforno_core::db::mod_talker_msgs(&state.db_conn, talker.id, &talker.msg_ids);
+            let talker_ids: Vec<i64> = target_chat.talkers.iter().map(|t| t.id).collect();
+            match inforno_core::db::add_msg(&state.db_conn, actual_chat_id, new_id, &talker_ids) {
+                Ok(_) => {
+                    target_chat.msg_pool.insert(new_id, new_msg);
+                    for talker in target_chat.talkers.iter_mut() {
+                        talker.msg_ids.push(new_id);
+                    }
+                }
+                Err(e) => {
+                    state.error_msg = Some(format!("Couldn't save the note: {}", e));
+                }
             }
         }
     }

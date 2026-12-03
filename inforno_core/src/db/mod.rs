@@ -223,6 +223,7 @@ pub fn open_scratch_folio() -> rusqlite::Result<Connection> {
     let conn = Connection::open_in_memory()?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     create_database_schema(&conn)?;
+    seed_ids(&conn)?;
     Ok(conn)
 }
 
@@ -1380,6 +1381,39 @@ pub(crate) const CHAT_TABLE_SQL: &str =
     );
     create index rno_chat_parent on rno_chat(parent);";
 
+/// The `rno_talker` table: a talker's view of a chat, and its model preset.
+/// `rno_msg_map` says which messages it sees.
+pub(crate) const TALKER_TABLE_SQL: &str =
+    "create table rno_talker (
+        id integer primary key,
+        name text not null default '',
+        chat_id integer not null,
+        talker_ind integer not null,
+        model_preset_id integer not null default 0,
+        model_preset_json text,
+        muted integer not null default 0,
+        hidden integer not null default 0,
+        deleted integer not null default 0,
+        ts_created datetime default current_timestamp,
+        unique(chat_id, talker_ind),
+        foreign key (chat_id) references rno_chat(id) on delete cascade
+    );";
+
+/// The `rno_model_preset` table.
+pub(crate) const MODEL_PRESET_TABLE_SQL: &str =
+    "create table rno_model_preset (
+        id integer primary key,
+        title text not null unique,
+        tooltip text,
+        chat_router text,
+        model text,
+        options text,
+        hidden integer not null default 0,
+        deleted integer not null default 0,
+        ts_created datetime default current_timestamp,
+        ts_modified datetime default current_timestamp
+    );";
+
 /// Which messages each talker sees, and where they sit (`pos`, the same in
 /// every talker of one chat). A message still mapped can't be deleted: its
 /// foreign key has no cascade.
@@ -1401,20 +1435,7 @@ fn create_database_schema(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(CHAT_TIMESTAMP_TRIGGER)?;
     // a talker's view of a chat: its model preset; rno_msg_map says which
     // messages it sees
-    conn.execute("create table rno_talker (
-        id integer primary key,
-        name text not null default '',
-        chat_id integer not null,
-        talker_ind integer not null,
-        model_preset_id integer not null default 0,
-        model_preset_json text,
-        muted integer not null default 0,
-        hidden integer not null default 0,
-        deleted integer not null default 0,
-        ts_created datetime default current_timestamp,
-        unique(chat_id, talker_ind),
-        foreign key (chat_id) references rno_chat(id) on delete cascade
-    );", ())?;
+    conn.execute_batch(TALKER_TABLE_SQL)?;
     conn.execute_batch(MSG_MAP_TABLE_SQL)?;
     // this version is needed to update older tables to newer versions
     conn.execute("create table rno_schema_version (
@@ -1424,18 +1445,7 @@ fn create_database_schema(conn: &Connection) -> rusqlite::Result<()> {
         applied_on datetime default current_timestamp
     );", ())?;
     // model presets are for ease of use, to fine-tune settings and keep them handy
-    conn.execute("create table rno_model_preset (
-        id integer primary key,
-        title text not null unique,
-        tooltip text,
-        chat_router text,
-        model text,
-        options text,
-        hidden integer not null default 0,
-        deleted integer not null default 0,
-        ts_created datetime default current_timestamp,
-        ts_modified datetime default current_timestamp
-    )", ())?;
+    conn.execute_batch(MODEL_PRESET_TABLE_SQL)?;
     // the presets list is never empty: there's always a Manual preset
     ensure_manual_preset(conn)?;
 

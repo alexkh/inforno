@@ -12,6 +12,7 @@ Milestones 1 to 6 are done (`DESIGN.md` §16).
 | `vaultorno_client` | The only API apps use: `Vault::open`, `get`, `put`, `update`, `list`. Encrypts every locker inside the app's process, with a key made of the daemon's half and the user's half (§6), so the daemon only sees ciphertext. Also the `Local` backend, for when no daemon is installed, and `startup`, which an app calls first thing in `main` (§13). |
 | `vaultorno` | One executable, run in modes: `daemon`, `inspect`, `sweep`, and the admin commands `init`, `status`, `check`, `vaults`, `log`, `forget`, `revoke` (§3, §12). Depends on `vaultorno_client` with default features off, so none of the key code is linked into it. |
 | `vaultorno_inspect` | Which executable a process runs and which files it maps as code (§7). Depends only on `rustix` and `sha2`. |
+| `vaultorno_examples` | Example apps, each a client with its own signing key and vault, and `sign.sh`, which signs statements without Inforno's `xtask`. A workspace of its own, with one package per app. Its `README.md` says what each example does and how to run it. |
 
 `dist/` holds the units, the timer and the `sysusers.d` entry (§14), and
 `packaging/` at the workspace root holds the Arch packages.

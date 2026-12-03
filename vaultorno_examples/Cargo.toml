@@ -1,0 +1,33 @@
+# The vaultorno example apps (README.md): a workspace of its own, so their
+# dependencies stay out of the main workspace's Cargo.lock. One package per
+# app; each package's Cargo.toml lists only what that app needs.
+[workspace]
+members = ["checks", "hello_vault", "openrouter_chat", "mail_check"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+# Example apps, not crates to depend on.
+publish = false
+
+[workspace.dependencies]
+vaultorno_client = { path = "../vaultorno_client" }
+checks = { path = "checks" }
+base64 = "0.22"
+getrandom = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+# Its default TLS is rustls with Mozilla's roots built in (webpki-roots), so
+# no certificate file or folder from the environment is trusted.
+ureq = { version = "3", features = ["json"] }
+zeroize = "1"
+# mail_check: the passphrase, the file's encryption, and IMAP over TLS with
+# Mozilla's roots built in, as ureq does above.
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+rpassword = "7"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"

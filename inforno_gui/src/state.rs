@@ -10,6 +10,7 @@ use tokio::runtime::Handle;
 use egui::Color32;
 use inforno_core::common::{self, ChatRouter, ApiKey, ChatStreamEvent, DbChat, FileOp, FileOpMsg, ModelPresets, MyError, OllamaDownloading, load_model_presets};
 use inforno_core::db::{connect_folio_db, fetch_chat, fetch_chat_titles, folio_or_home_path, mod_msg_content_reasoning, open_scratch_folio};
+use inforno_core::db::migrate::OldFormat;
 use inforno_core::db::cache::{get_cache_db_conn, get_ollama_model_names, get_openr_model_names};
 use crate::talker_config::{TalkerConfigState, ui_talker_config};
 use crate::bottom_panel::{BottomPanelState, ui_bottom_panel};
@@ -73,6 +74,7 @@ pub fn router_color(router: &ChatRouter) -> Color32 {
     match router {
         ChatRouter::Ollama => local_color(),
         ChatRouter::Openrouter => cloud_color(),
+        ChatRouter::Manual => text_color(),
     }
 }
 
@@ -80,6 +82,9 @@ pub fn router_color(router: &ChatRouter) -> Color32 {
 pub struct ChatMsgUi {
     pub show_raw: bool,
     pub is_rhai: Option<bool>, // NEW: Caches the syntax detection per message
+    /// A note just inserted ("Insert note below"): opens in Edit mode the
+    /// next time it's drawn.
+    pub open_in_edit: bool,
 
     // Inline Diff Tracking (Index of the chunk -> Diff App State)
     pub inline_diffs: std::collections::HashMap<usize, bulat::DiffApp>,
@@ -200,6 +205,8 @@ pub struct State {
     /// Shown after a conversion: the new path, the backup, and the Realms
     /// that still link the old path.
     pub converted_folio_notice: Option<crate::folio_convert::ConvertedFolioNotice>,
+    /// "Delete…" on a chat: what it would delete, then what it did.
+    pub delete_chat_window: Option<crate::side_panel::DeleteChatWindow>,
 }
 
 impl State {
@@ -234,7 +241,17 @@ impl State {
                         "{} is in the older Folio format and isn't open.", path.display()
                     ));
                     legacy_folio = Some(crate::folio_convert::LegacyFolioPrompt::new(
-                        path.clone(), version, is_home,
+                        path.clone(), OldFormat::Legacy(version), is_home,
+                    ));
+                    (scratch(), path)
+                }
+                Err(MyError::OutdatedFolio) => {
+                    folio_unavailable = Some(format!(
+                        "{} was written by a development build and needs updating; it isn't open.",
+                        path.display()
+                    ));
+                    legacy_folio = Some(crate::folio_convert::LegacyFolioPrompt::new(
+                        path.clone(), OldFormat::OutdatedV3, is_home,
                     ));
                     (scratch(), path)
                 }
@@ -602,6 +619,7 @@ impl State {
             legacy_folio,
             folio_unavailable,
             converted_folio_notice: None,
+            delete_chat_window: None,
         }
     }
 

@@ -1,19 +1,20 @@
-//! A Folio in the older format (version 2): the offer to convert it, the
-//! banner while no Folio is open, and afterwards the Realms that still link
+//! A Folio in an older format (version 2, or a development build's
+//! version 3): the offer to convert it, the banner while no Folio is open,
+//! and afterwards what the conversion did and the Realms that still link
 //! the old path. Realm files are only shown here, never written.
 
 use std::path::{Path, PathBuf};
 
 use inforno_core::db::migrate::{
-    conversion_destination, convert_legacy_folio, legacy_backup_path, same_file,
+    backup_path, conversion_destination, convert_folio, same_file, ConversionReport, OldFormat,
 };
 
 use crate::state::State;
 
-/// A version 2 Folio that was asked for, and isn't open.
+/// A Folio in an older format that was asked for, and isn't open.
 pub struct LegacyFolioPrompt {
     pub path: PathBuf,
-    pub version: i32,
+    pub format: OldFormat,
     /// It's the Home Folio (the one opened when no Folio is named).
     pub was_home: bool,
     /// Where "Move into folios" puts it; None when it stays where it is.
@@ -26,14 +27,18 @@ pub struct LegacyFolioPrompt {
 }
 
 impl LegacyFolioPrompt {
-    pub fn new(path: PathBuf, version: i32, was_home: bool) -> Self {
-        let move_dest = if was_home { None } else { conversion_destination(&path) };
+    /// An outdated version 3 Folio is always updated where it is.
+    pub fn new(path: PathBuf, format: OldFormat, was_home: bool) -> Self {
+        let move_dest = match format {
+            OldFormat::Legacy(_) if !was_home => conversion_destination(&path),
+            _ => None,
+        };
         Self {
-            backup: legacy_backup_path(&path),
+            backup: backup_path(&path, format),
             move_into_folios: move_dest.is_some(),
             move_dest,
             path,
-            version,
+            format,
             was_home,
             open: true,
         }
@@ -47,6 +52,8 @@ pub struct ConvertedFolioNotice {
     pub backup: PathBuf,
     /// (Realm, Folio key) entries that still link `old_path`.
     pub links: Vec<(String, String)>,
+    /// What the conversion dropped or deleted, by the old ids.
+    pub report: ConversionReport,
 }
 
 /// Strip under the menu bar while no Folio is open. A scratch Folio in
@@ -68,7 +75,7 @@ pub fn ui_folio_banner(ui: &mut egui::Ui, state: &mut State) {
     });
 }
 
-/// The offer to convert a version 2 Folio. Modal while it's showing.
+/// The offer to convert a Folio in an older format. Modal while it's showing.
 pub fn ui_legacy_folio_prompt(ctx: &egui::Context, state: &mut State) {
     if !state.legacy_folio.as_ref().is_some_and(|p| p.open) {
         return;
@@ -85,10 +92,16 @@ pub fn ui_legacy_folio_prompt(ctx: &egui::Context, state: &mut State) {
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
             ui.set_max_width(520.0);
-            ui.label(format!(
-                "This Folio is in the older format (version {}), so Inforno can't open it as it is:",
-                prompt.version
-            ));
+            match prompt.format {
+                OldFormat::Legacy(version) => ui.label(format!(
+                    "This Folio is in the older format (version {}), so Inforno can't open it as it is:",
+                    version
+                )),
+                OldFormat::OutdatedV3 => ui.label(
+                    "A development build of this version wrote this Folio, before messages could be \
+                     shared between chats, so Inforno can't open it as it is:",
+                ),
+            };
             ui.monospace(prompt.path.display().to_string());
             ui.add_space(8.0);
             ui.label("Converting works on a copy. Once the copy is converted, the original is kept, unchanged, as:");
@@ -107,6 +120,9 @@ pub fn ui_legacy_folio_prompt(ctx: &egui::Context, state: &mut State) {
                             "Realms that link the old path are listed afterwards, for you to update by hand.",
                         ).weak());
                     }
+                }
+                None if prompt.format == OldFormat::OutdatedV3 => {
+                    ui.label("It's updated where it is.");
                 }
                 None if prompt.was_home => {
                     ui.label("This is the Home Folio, so it's converted where it is.");
@@ -148,8 +164,8 @@ fn convert_now(state: &mut State) {
     // Looked up first: the old path is gone afterwards.
     let links = if moved { realms_linking(&prompt.path) } else { Vec::new() };
 
-    match convert_legacy_folio(&prompt.path, &dest) {
-        Ok(backup) => {
+    match convert_folio(&prompt.path, &dest) {
+        Ok(converted) => {
             state.reload(if prompt.was_home { None } else { Some(dest.clone()) });
             if let Some((realm, _)) = links.first() {
                 open_realm_editor(state, realm);
@@ -157,8 +173,9 @@ fn convert_now(state: &mut State) {
             state.converted_folio_notice = Some(ConvertedFolioNotice {
                 old_path: prompt.path,
                 new_path: dest,
-                backup,
+                backup: converted.backup,
                 links,
+                report: converted.report,
             });
         }
         Err(e) => {
@@ -191,6 +208,8 @@ pub fn ui_converted_folio_notice(ctx: &egui::Context, state: &mut State) {
             ui.label("The original is kept, unchanged, as:");
             ui.monospace(notice.backup.display().to_string());
 
+            show_conversion_report(ui, &notice.report);
+
             if !notice.links.is_empty() {
                 ui.add_space(10.0);
                 ui.colored_label(ui.visuals().warn_fg_color, "These Realms still link the old path:");
@@ -218,6 +237,72 @@ pub fn ui_converted_folio_notice(ctx: &egui::Context, state: &mut State) {
     if close || !open {
         state.converted_folio_notice = None;
     }
+}
+
+/// What the conversion dropped or deleted, by the old ids (as in the
+/// backup). Nothing when it had nothing to say.
+fn show_conversion_report(ui: &mut egui::Ui, report: &ConversionReport) {
+    if *report == ConversionReport::default() {
+        return;
+    }
+    ui.add_space(10.0);
+    ui.label("While converting (ids as in the backup):");
+
+    if !report.orphans_deleted.is_empty() {
+        let ids = joined(&report.orphans_deleted);
+        id_list(ui, "orphans", &format!(
+            "{} messages no chat used were deleted (left behind by deleted chats):",
+            report.orphans_deleted.len()
+        ), &ids);
+    }
+    if !report.dangling.is_empty() {
+        let entries = joined(report.dangling.iter().map(|(chat, talker, msg)| {
+            format!("chat {} talker {} message {}", chat, talker, msg)
+        }));
+        id_list(ui, "dangling", &format!(
+            "{} list entries pointed at messages that no longer existed, and were dropped:",
+            report.dangling.len()
+        ), &entries);
+    }
+    if !report.talkers_without_chat.is_empty() {
+        let ids = joined(&report.talkers_without_chat);
+        id_list(ui, "talkers", &format!(
+            "{} talkers belonged to no chat, and were deleted:", report.talkers_without_chat.len()
+        ), &ids);
+    }
+    if !report.added_to_omnis.is_empty() {
+        let entries = joined(report.added_to_omnis.iter().map(|(chat, msg)| {
+            format!("chat {} message {}", chat, msg)
+        }));
+        id_list(ui, "added", &format!(
+            "{} messages a talker saw but Omnis didn't were added to Omnis, at the end of their chat:",
+            report.added_to_omnis.len()
+        ), &entries);
+    }
+}
+
+/// `items`, comma-separated.
+pub(crate) fn joined<T: ToString>(items: impl IntoIterator<Item = T>) -> String {
+    items.into_iter().map(|item| item.to_string()).collect::<Vec<_>>().join(", ")
+}
+
+/// A label, then `text` in a small read-only box you can select from, with
+/// a copy button.
+pub(crate) fn id_list(ui: &mut egui::Ui, salt: &str, label: &str, text: &str) {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        if ui.button("🗐").on_hover_text("Copy").clicked() {
+            ui.ctx().copy_text(text.to_string());
+        }
+    });
+    egui::ScrollArea::vertical()
+        .id_salt(("id_list", salt))
+        .max_height(80.0)
+        .show(ui, |ui| {
+            // `&str` makes it read-only while still selectable/copyable
+            let mut shown = text;
+            ui.add(egui::TextEdit::multiline(&mut shown).desired_width(f32::INFINITY));
+        });
 }
 
 /// (Realm, Folio key) for every Realm whose `folios:` links `folio`. A

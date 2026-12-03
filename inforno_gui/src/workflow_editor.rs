@@ -1021,6 +1021,8 @@ async fn run_llm_node(node: &InfornoNode, preset: &ModelPreset) -> Result<String
         ChatRouter::Openrouter => inforno_core::openr::do_openr_chat_que(query).await
             .map(|resp| resp.choices.first().and_then(|c| c.content()).unwrap_or_default().to_string())
             .map_err(|e| format!("OpenRouter error: {e}")),
+        // Never the case: the node's kind sets the router above.
+        ChatRouter::Manual => Err("a Manual preset sends nothing to a model".to_string()),
     }
 }
 

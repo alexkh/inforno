@@ -98,7 +98,7 @@ pub(super) fn render_user_msg(
                     .corner_radius(5.0)
                     .fill(ui.visuals().extreme_bg_color)
                     .show(ui, |ui| {
-                        render_msg_header(ui, msg_ui, msg.msg_role.label(), msg, &mut actions.delete_requests);
+                        render_msg_header(ui, msg_ui, msg.msg_role.label(), msg, actions);
                         render_msg_content(ui, ctx, actions, msg, msg_ui, (max_w - 20.0) as usize);
                         render_attachments(ui, msg, &ctx.math_cache);
                     });
@@ -129,7 +129,7 @@ fn render_assistant_msg(
                     ui.set_max_width(item_width - 25.0);
 
                     let label = format!("{}:", msg.name.as_deref().unwrap_or("assistant"));
-                    render_msg_header(ui, msg_ui, &label, msg, &mut actions.delete_requests);
+                    render_msg_header(ui, msg_ui, &label, msg, actions);
 
                     if let Some(reasoning) = msg.reasoning.as_deref().filter(|r| !r.is_empty()) {
                         if msg_ui.show_raw {
@@ -151,10 +151,10 @@ fn render_msg_header(
     msg_ui: &mut ChatMsgUi,
     label: &str,
     msg: &ChatMsg,
-    delete_requests: &mut Vec<i64>,
+    actions: &mut ChatActions,
 ) {
     ui.horizontal(|ui| {
-        render_msg_menu(ui, msg.id, delete_requests, None);
+        render_msg_menu(ui, msg.id, actions, false);
 
         ui.label(RichText::new(label).strong());
 
@@ -183,15 +183,15 @@ fn render_msg_header(
     });
 }
 
-/// The 🔧 button with its options popup: Delete, and for a note cell
-/// (`cell_conversions` given), turning it into an assistant message, which
-/// asks first since it can't be undone. Shared by message headers and note
-/// cells.
+/// The 🔧 button with its options popup: for a note cell (`is_cell`),
+/// turning it into an assistant message, which asks first since it can't be
+/// undone; inserting an empty note right below; and Delete. Shared by
+/// message headers and note cells.
 pub(super) fn render_msg_menu(
     ui: &mut egui::Ui,
     msg_id: i64,
-    delete_requests: &mut Vec<i64>,
-    mut cell_conversions: Option<&mut Vec<i64>>,
+    actions: &mut ChatActions,
+    is_cell: bool,
 ) {
     let popup_id = ui.make_persistent_id(format!("msg_wrench_{}", msg_id));
     let confirm_id = popup_id.with("confirm_convert");
@@ -206,7 +206,7 @@ pub(super) fn render_msg_menu(
         .show(|ui| {
             ui.set_min_width(140.0); // Prevent text wrapping
             ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
-                if let Some(cell_conversions) = cell_conversions.as_mut() {
+                if is_cell {
                     let confirming = ui.data(|d| d.get_temp::<bool>(confirm_id).unwrap_or(false));
                     if !confirming {
                         let convert_btn = egui::Button::new(RichText::new(t!("convert_cell_btn"))).frame(false);
@@ -220,7 +220,7 @@ pub(super) fn render_msg_menu(
                         ui.label(RichText::new(t!("convert_cell_confirm")).color(ui.visuals().warn_fg_color));
                         ui.horizontal(|ui| {
                             if ui.button(t!("convert_cell_confirm_btn")).clicked() {
-                                cell_conversions.push(msg_id);
+                                actions.cell_conversions.push(msg_id);
                                 ui.data_mut(|d| d.remove::<bool>(confirm_id));
                                 ui.close();
                             }
@@ -231,6 +231,15 @@ pub(super) fn render_msg_menu(
                     }
                     ui.separator();
                 }
+                let insert_btn = egui::Button::new(RichText::new("Insert note below")).frame(false);
+                if ui.add(insert_btn)
+                    .on_hover_text(RichText::new("Add an empty note right after this message, in every talker").strong().heading())
+                    .clicked()
+                {
+                    actions.insert_note_below.push(msg_id);
+                    ui.close();
+                }
+                ui.separator();
                 let delete_btn = egui::Button::new(
                     RichText::new(t!("delete_msg_btn")).color(ui.visuals().error_fg_color)
                 ).frame(false);
@@ -238,7 +247,7 @@ pub(super) fn render_msg_menu(
                     .on_hover_text(RichText::new(t!("delete_msg_tooltip")).strong().heading())
                     .clicked()
                 {
-                    delete_requests.push(msg_id);
+                    actions.delete_requests.push(msg_id);
                     ui.close();
                 }
             });

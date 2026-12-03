@@ -31,6 +31,7 @@ crate has one job, and several of them are useful on their own.
 | `vaultorno` | The vault: one executable, run as the daemon, the identity inspector and the admin commands. Linux now, a Windows service later; macOS needs none. |
 | `vaultorno_client` | The only API apps use to reach the vault. It encrypts every locker inside the app's own process, and falls back to per-user OS sealing when no daemon is installed. |
 | `vaultorno_inspect` | Tells the daemon which executable a process runs and which files it maps as code. |
+| `vaultorno_examples` | Example apps that keep a secret in vaultorno, each signed with its own key. A workspace of its own, not a member of this one, so its dependencies stay out of this `Cargo.lock`. See its `README.md`. |
 | `autorno` | An automated harness, in early planning (see below). |
 | `xtask` | Build tasks: checking, building and signing releases (see below). |
 
@@ -110,6 +111,7 @@ builds are used.
 | `make release` | `cargo xtask build`: checks, builds Inforno and autorno, and signs their vaultorno statements. |
 | `make sign` | `cargo xtask sign`: checks, then signs binaries already built. |
 | `make check` | `cargo xtask check`: only the checks. |
+| `make examples` | Builds and tests the vaultorno example apps (their own workspace, `vaultorno_examples/Cargo.toml`), and signs their statements with `vaultorno_examples/sign.sh` (`SIGN_ARGS`, e.g. `--days 30`). |
 | `make win`, `make xwin` | Checks, then builds for Windows (GNU, or MSVC through `cargo xwin`) and sets the icon. These builds get no statements: vaultorno has no Windows daemon yet. |
 | `make test` | Runs the tests of every crate in the workspace, then vaultorno's with all its features. The tests that need root are in `vaultorno/README.md`. |
 | `make test_vfsmask` | Runs the Realm VFS permission test on its own. |
