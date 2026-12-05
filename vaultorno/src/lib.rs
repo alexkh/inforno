@@ -25,9 +25,11 @@ pub mod identity;
 pub mod init;
 pub mod log;
 pub mod master_key;
+pub mod memory;
 pub mod server;
 pub mod signing;
 pub mod store;
+pub mod swap;
 pub mod sweep;
 
 pub use vaultorno_client::time;

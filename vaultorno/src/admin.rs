@@ -37,6 +37,7 @@ use crate::signing::{KeyFingerprint, KeyListFiles};
 use crate::store::{
     dir_flags, entries, lock_vault_at, open_dir_beneath, read_header, running_as_root,
 };
+use crate::swap;
 use crate::sweep::STALE_VAULT_SECS;
 
 /// The `vaultorno` user's home, its state folder (§6).
@@ -212,9 +213,13 @@ pub fn status(args: &[String]) -> Result<(), String> {
         },
     );
     row("master key", &master_key_line(&a.state_dir));
+    row("daemon memory", &daemon_memory_line());
+    swap_rows();
     if running_as_root() {
         key_lists(&a.state_dir);
     }
+
+    account_rows();
 
     println!("\napps");
     row("package manifests", &listing(DEFAULT_MANIFESTS_DIR, ".json"));
@@ -301,6 +306,147 @@ fn state_line(dir: &Path) -> String {
             m.mode() & 0o7777
         ),
     }
+}
+
+/// Whether the running daemon locked its memory (§2): `VmLck` in its
+/// `/proc/<pid>/status`, which anyone may read. Its only locking is
+/// `mlockall`, so any locked memory means all of it is.
+fn daemon_memory_line() -> String {
+    let pid = Command::new("/usr/bin/systemctl")
+        .env_clear()
+        .args(["show", "--property=MainPID", "--value", "vaultorno.service"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u32>().ok());
+    let pid = match pid {
+        None => return "unknown: systemctl doesn't say whether the daemon runs".into(),
+        Some(0) => return "the daemon isn't running; it starts with the first app".into(),
+        Some(p) => p,
+    };
+    let locked = fs::read_to_string(format!("/proc/{pid}/status"))
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find_map(|l| l.strip_prefix("VmLck:"))
+                .and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<u64>().ok())
+        });
+    match locked {
+        None => format!("unknown: can't read /proc/{pid}/status"),
+        Some(0) => "NOT locked: its keys can be swapped out; see journalctl -u vaultorno".into(),
+        Some(_) => "locked: never swapped out".into(),
+    }
+}
+
+/// Swap areas and hibernation (§2): where memory, keys included, can be
+/// written to disk.
+fn swap_rows() {
+    let sys = Path::new("/sys");
+    let areas = match fs::read_to_string("/proc/swaps") {
+        Ok(text) => swap::swap_areas(sys, &text),
+        Err(e) => {
+            row("swap", &format!("unknown: can't read /proc/swaps: {e}"));
+            return;
+        }
+    };
+    row("swap", &swap::swap_line(&areas));
+    for area in &areas {
+        println!("    {:<20} {}", area.path, swap::area_line(area));
+    }
+    let can_hibernate = swap::can_hibernate(sys);
+    row(
+        "hibernation",
+        &swap::hibernation_line(can_hibernate, &areas),
+    );
+    if areas.iter().any(|a| !a.backing.is_safe()) {
+        println!("    swap that isn't encrypted keeps whatever was swapped out, and a");
+        println!("    hibernation image holds all of memory; as root, either:");
+        println!("      encrypt it: full-disk encryption, or a random key in /etc/crypttab");
+        println!("        (random-key swap can't be resumed from, so no hibernation)");
+        println!("      or replace it with zram (zram-generator) and turn the disk swap off");
+    }
+}
+
+/// Groups that let their members become root, or read what only root may
+/// (§2), and how.
+const ROOT_GROUPS: &[(&str, &str)] = &[
+    ("sudo", "sudo and polkit, with your password"),
+    ("wheel", "sudo, su or polkit, with your password"),
+    ("admin", "sudo and polkit, with your password"),
+    ("docker", "containers run as root, given any folder"),
+    ("lxd", "containers run as root, given any folder"),
+    ("incus-admin", "containers run as root, given any folder"),
+    ("libvirt", "virtual machines given the machine's disks"),
+    ("disk", "reading disks directly, the state included"),
+];
+
+/// The groups in `gids` that lead to root, by `/etc/group` (`group`): each
+/// group's name and how.
+fn root_routes(group: &str, gids: &[u32]) -> Vec<(String, &'static str)> {
+    let mut out: Vec<(String, &'static str)> = group
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split(':');
+            let name = fields.next()?;
+            let gid: u32 = fields.nth(1)?.parse().ok()?;
+            let how = ROOT_GROUPS.iter().find(|(n, _)| *n == name)?.1;
+            gids.contains(&gid).then(|| (name.to_owned(), how))
+        })
+        .collect();
+    out.dedup();
+    out
+}
+
+/// Whether the account running `status` can become root (§2): if it can,
+/// so can anything running as it, and vaultorno protects nothing from that.
+/// Only its groups are checked; a sudoers rule naming the account, or a
+/// root password typed in its session, can't be seen from here.
+fn account_rows() {
+    let uid = rustix::process::getuid().as_raw();
+    println!("\nyour account (uid {uid})");
+    if uid == 0 {
+        row(
+            "route to root",
+            "run `vaultorno status` as the user who runs the apps to check their account",
+        );
+        return;
+    }
+    let mut gids: Vec<u32> = rustix::process::getgroups()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|g| g.as_raw())
+        .collect();
+    gids.push(rustix::process::getgid().as_raw());
+    let routes = match fs::read_to_string("/etc/group") {
+        Ok(group) => root_routes(&group, &gids),
+        Err(e) => {
+            let why = format!("unknown: can't read /etc/group: {e}");
+            row("route to root", &why);
+            return;
+        }
+    };
+    if routes.is_empty() {
+        row(
+            "route to root",
+            "none through its groups (a sudoers rule naming it, or a root password typed in its \
+             session, would still be one)",
+        );
+        return;
+    }
+    let names: Vec<&str> = routes.iter().map(|(n, _)| n.as_str()).collect();
+    let line = format!(
+        "YES, through {}: vaultorno can't protect this account",
+        names.join(", ")
+    );
+    row("route to root", &line);
+    for (name, how) in &routes {
+        println!("    {name:<20} {how}");
+    }
+    println!("    anything running as you can do the same, and so read every vault; where");
+    println!("    a password is asked, it waits for you to type it or shows a fake prompt.");
+    println!("    Run your apps from an account in none of these groups, and do admin");
+    println!("    work from another account's session, never with sudo or su inside this one");
 }
 
 /// As root, unseals `master_key.cred` the way systemd does at every start,
@@ -689,6 +835,19 @@ fn remove_at(dir: &OwnedFd, name: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn groups_that_lead_to_root_are_found() {
+        let group = "root:x:0:\nwheel:x:10:alice\nsudo:x:27:alice\nusers:x:100:\n\
+                     docker:x:968:alice\ndisk:x:6:\nalice:x:1000:\n";
+        assert_eq!(root_routes(group, &[1000, 100]), vec![]);
+        let found = root_routes(group, &[1000, 27, 968, 100]);
+        let names: Vec<&str> = found.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["sudo", "docker"]);
+        assert_eq!(root_routes(group, &[6])[0].0, "disk");
+        // Malformed lines are skipped, not fatal.
+        assert_eq!(root_routes("wheel\nwheel:x:ten:\n", &[10]), vec![]);
+    }
 
     fn args(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| (*s).to_owned()).collect()

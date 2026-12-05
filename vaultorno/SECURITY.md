@@ -31,10 +31,14 @@ example:
 - a binary using a locker its statement or manifest doesn't grant, or
   outliving its statement;
 - a link or file planted in the state folder steering root's admin
-  commands elsewhere.
+  commands elsewhere;
+- the daemon's master key or halves reaching swap while `vaultorno
+  status` reports its memory locked.
 
-Things the second list already names aren't, for example root, a
-compromised genuine binary, or Windows' same-user memory access.
+Things the second list already names aren't, for example root or an
+account that can become root (sudo, su, polkit, `docker`), a
+compromised genuine binary, swap or hibernation that isn't encrypted, or
+Windows' same-user memory access.
 
 ## Status
 

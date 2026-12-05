@@ -41,3 +41,6 @@ SystemCallArchitectures=native
 SystemCallFilter=@system-service
 MemoryDenyWriteExecute=yes
 LimitCORE=0
+# The daemon locks all its memory so no key is ever swapped out (§2). With a
+# limit, its next thread could fail to start once the limit was reached.
+LimitMEMLOCK=infinity

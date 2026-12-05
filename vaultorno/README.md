@@ -10,6 +10,10 @@ only; Windows and macOS are designed, not built (§16). Only disposable data
 belongs in it: lockers expire and have no backup or recovery (§1).
 `SECURITY.md` says how to report a problem.
 
+**The account that runs your apps must not be able to become root.** If it
+can, through sudo, su, polkit or a group like `docker`, so can any malware
+running as it, and root reads every vault. See "Your account" below.
+
 **Apps don't use this crate.** They use `vaultorno_client`, which also
 works where the daemon isn't installed. This crate is the daemon, the
 inspector and the admin commands, in one executable; its library exists
@@ -91,6 +95,51 @@ echo 'kernel.yama.ptrace_scope = 2' | sudo tee /etc/sysctl.d/60-ptrace-scope.con
 `vaultorno status` shows the current setting and what it allows. That
 file is the only thing vaultorno asks you to put in `/etc`.
 
+### Swap and hibernation
+
+The daemon locks its memory, so its keys are never swapped out. Apps'
+memory, and a hibernation image, which holds all of memory, can still reach
+the disk. If your swap isn't encrypted, a stolen disk can hold an app's keys
+in the clear. Use full-disk encryption, random-key swap (`/etc/crypttab`;
+it rules out hibernation), or zram instead of swap on disk. `vaultorno
+status` lists each swap area, whether it is encrypted, and whether the
+kernel can hibernate.
+
+### Your account
+
+Vaultorno keeps your apps' keys from other programs running as you, but
+not from root (§2). So if your account can become root, malware running as
+you can too, and then reads every vault:
+
+- **Passwordless sudo** (`NOPASSWD`) needs no one at the keyboard: any
+  program can run `sudo -n`.
+- **sudo with a password** isn't much better. For some minutes after you
+  type it, anything run in that terminal gets root without asking. And
+  malware can put a fake `sudo` in your `~/.bashrc`, or show a fake password
+  dialog, and take the password as you type it.
+- **su, doas and polkit's admin prompts** fall to the same fake prompt,
+  even when they ask for another account's password: it's still typed
+  inside your session.
+- **Some groups are root by another name:** `docker`, `lxd` and
+  `incus-admin` (containers that run as root and mount any folder),
+  `libvirt` (virtual machines given the machine's disks), and `disk`
+  (reading the disks directly).
+
+So on a machine where vaultorno guards anything:
+
+1. Run your apps from an account that is in none of those groups and has
+   no sudoers or doas rule.
+2. Do admin work from a separate account, in its own session (another
+   virtual console, a separate login, or SSH from another machine), never
+   with sudo or su from inside your everyday session.
+
+Uninstalling sudo doesn't do this by itself: su, polkit and those groups
+remain. Keeping sudo for the admin account is fine.
+
+`vaultorno status`, run as you, checks your account's groups and says
+whether one leads to root. It can't see a sudoers rule naming you, nor
+whether you type an admin password in your session.
+
 ### Your app
 
 Apps use `vaultorno_client`, and each binary carries a statement signed
@@ -136,7 +185,7 @@ none can show contents, even as root.
 
 | Command | Root | What it does |
 |---|---|---|
-| `vaultorno status` | no | Version, constants, reject list, `ptrace_scope` and how to raise it, how the master key is sealed. As root, it also unseals the master key and lists revoked keys and successions. |
+| `vaultorno status` | no | Version, constants, reject list, `ptrace_scope` and how to raise it, how the master key is sealed, whether the daemon's memory is locked, swap encryption and hibernation; run as a user, whether their groups lead to root. As root, it also unseals the master key and lists revoked keys and successions. |
 | `vaultorno check BINARY` | no | Which statement or manifest a binary would use, its vault, level and lockers, and which check fails. |
 | `vaultorno vaults --user U` | yes | A user's vaults and their lockers: size classes, revisions, expiries. |
 | `vaultorno log --user U` | yes | A user's log (§11), as printable ASCII only. |

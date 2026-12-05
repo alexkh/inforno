@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use vaultorno::{activation, admin, check};
+use vaultorno::{activation, admin, check, memory};
 use vaultorno::identity::{Inspector, ManifestIdentity, SignedIdentity, SocketInspector};
 use vaultorno::master_key::{CREDENTIAL_FILE, MasterKey};
 use vaultorno::server::{DEFAULT_BACKOFF_BASE, Server};
@@ -78,8 +78,16 @@ fn main() -> ExitCode {
         "inspect" => inspect(rest),
         "sweep" => run_sweep(rest),
         "revoke" => revoke(rest),
-        "init" => init(rest),
-        "status" => finish(admin::status(rest)),
+        // Both hold the master key: `init` a new one, root's `status` the
+        // one it unseals to check it. Never swapped out (§2).
+        "init" => {
+            let _ = memory::lock_all();
+            init(rest)
+        }
+        "status" => {
+            let _ = memory::lock_all();
+            finish(admin::status(rest))
+        }
         "check" => match check::check(rest) {
             Ok(true) => ExitCode::SUCCESS,
             Ok(false) => ExitCode::FAILURE,
@@ -175,6 +183,14 @@ fn serve(opts: Options) -> ExitCode {
         );
     }
 
+    // Before the master key is read: none of the daemon's memory is ever
+    // swapped out (§2).
+    match memory::lock_all() {
+        Ok(()) => eprintln!("vaultorno daemon: memory locked, never swapped out"),
+        Err(e) => eprintln!(
+            "vaultorno daemon: WARNING: memory not locked, so keys can be swapped out: {e}"
+        ),
+    }
     // Before anything touches the state or the socket: no master key, no
     // daemon (§6).
     let key = match MasterKey::from_credentials_directory() {

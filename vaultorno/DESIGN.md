@@ -133,7 +133,10 @@ By design, therefore:
   app keeps them for good (§6).
 - Leaks of the stored files (backups, git, stolen disks): a copy of the home
   folder holds only the user's half; the daemon's half and the lockers are
-  sealed to the machine, with TPM2 when available.
+  sealed to the machine, with TPM2 when available. Sealed with the host key
+  alone, they are only as safe as `/var/lib/systemd/credential.secret`,
+  which is on the same disk: a stolen disk then needs disk encryption too
+  (§6).
 - Other users on the machine.
 - **A process that connects, then lets a genuine binary be inspected in its
   place,** e.g. by exec'ing it while another process keeps the socket and
@@ -144,6 +147,16 @@ By design, therefore:
 
 - Root, or anyone who can change the unit files, the package manifests or
   the installed binaries (including the client library inside apps).
+- **An account that can become root, and so any program running as it.**
+  Passwordless sudo needs no one at the keyboard. A password doesn't hold
+  either: sudo caches it per terminal for some minutes, and malware running
+  as the user can put a fake `sudo` or `su` in their shell's startup files,
+  or show a fake polkit dialog, and take it as it is typed, even when it is
+  another account's. Some groups are root by another name: `docker`, `lxd`,
+  `incus-admin`, `libvirt`, `disk`. Vaultorno protects only accounts with
+  no route to root; admin work belongs to a separate account, in its own
+  session. `vaultorno status` checks the account's groups (§12); a sudoers
+  rule or a password typed in the session can't be seen.
 - A compromised genuine binary: it gets exactly what its statement allows.
 - **A still-valid old statement.** Until it expires, an old build keeps its
   access. Keep statement lifetimes short (§8).
@@ -161,6 +174,14 @@ By design, therefore:
   built binary before the developer signs it (§8).
 - On Windows, programs running as the user reading or changing the app's
   memory (§7).
+- **Swap and hibernation that aren't encrypted.** The daemon locks all of
+  its memory, so its keys are never swapped out. Apps' memory isn't locked:
+  while an app holds its key, the daemon's half or a locker's contents, the
+  kernel may write them to swap. A hibernation image holds all of memory,
+  the daemon's included. Where swap isn't encrypted, a stolen disk can give
+  them away, around everything sealing the master key achieves. Encrypted
+  swap (full-disk encryption, or random-key swap) or zram closes this;
+  `vaultorno status` reports which a machine has (§12).
 - **Copies made before expiry.** Snapshots, backups or a stolen disk taken
   while a locker was live still hold it, under both encryption layers.
   Expiry bounds how long data sits there to be stolen; it doesn't erase
@@ -240,6 +261,14 @@ Defence in depth around that:
   other processes' memory.
 - **No plaintext in the daemon.** It removes only its own outer layer, which
   yields the client's ciphertext. Core dumps are off anyway.
+- **Never swapped out.** The daemon locks all of its memory, present and
+  future, each page as it is first used (`mlockall` with `MCL_ONFAULT`).
+  The master key, every key and HKDF state derived from it, and the halves
+  in its messages never reach swap, however briefly they live. Its unit
+  lifts the locked-memory limit for that (§14); without it, the daemon
+  starts anyway and logs that its memory isn't locked. `init` and root's
+  `status`, which also hold the master key, lock theirs too. Locking
+  doesn't keep memory out of a hibernation image (above).
 - **Identity bound into both layers.** Each layer's key and associated data
   include the user, vault and locker name, so a mix-up bug fails to decrypt
   instead of handing one user's locker to another (§6).
@@ -828,7 +857,13 @@ Every `daemon_half` and locker file has the same fixed layout:
 3. **The daemon** derives each file's outer key from it. Its files are
    therefore useless on any other machine, and so is a copy of
    `master_key.cred`. Even with the master key, they hold only the client's
-   ciphertext and the daemon's halves, never a user's half.
+   ciphertext and the daemon's halves, never a user's half. The key lives
+   in the daemon's locked memory, never swapped out (§2).
+
+With the host key alone, "any other machine" includes one that reads this
+machine's disk: `/var/lib/systemd/credential.secret` is there, readable to
+whoever has the disk unless it is encrypted. With TPM2, the TPM's part
+stays in the machine.
 
 The XChaCha20 + HKDF code was already written and tested for an earlier
 version of `inforno_core::vault`; both layers reuse it.
@@ -1233,7 +1268,7 @@ half, so none can read contents, even as root.
 
 | Command | Root | What it does |
 |---|---|---|
-| `vaultorno status` | no | Everything vaultorno does on this machine: version, built-in constants and reject list, platform checks (`ptrace_scope`, TPM2, how the master key is sealed). As root, also revoked keys and recorded successions. Also the input for apps' security reports. |
+| `vaultorno status` | no | Everything vaultorno does on this machine: version, built-in constants and reject list, platform checks (`ptrace_scope`, TPM2, how the master key is sealed, whether the daemon's memory is locked, each swap area and whether it is encrypted, whether the kernel can hibernate). Run as a user, whether their account's groups lead to root (§2). As root, also revoked keys and recorded successions. Also the input for apps' security reports. |
 | `vaultorno check <binary>` | no | Dry run: which statement or manifest it would use, which vault, level and lockers, and which check fails. |
 | `vaultorno vaults --user U` | yes | Vaults (label, key fingerprint) and their lockers: size classes, revisions, expiries. Never contents or halves. |
 | `vaultorno log --user U` | yes | Show the log (§11). |
@@ -1309,7 +1344,14 @@ genuine app does is the app's responsibility:
   API key's allowed hosts, not in a config file.
 - **Offer no way to export secrets** that a config file or argument can
   trigger without the user.
-- **Keep plaintext briefly** and zeroize it.
+- **Keep plaintext briefly** and zeroize it. `vaultorno_client` wipes what
+  it holds when dropped, but doesn't lock memory: the app key, the daemon's
+  half and locker contents sit in the app's ordinary memory, which the
+  kernel may swap out, as can HTTP and TLS buffers a key passes through.
+  Locking all of a large app's memory is rarely possible (the default
+  locked-memory limit is 8 MiB). Encrypted swap or zram is what keeps it off
+  the disk (§2); show `vaultorno status`'s swap line in your security
+  report.
 - **Keep no secret in a `memfd`.** Its file is open to everyone (mode
   `0777`), and the inspector can follow an app's `/proc/<pid>/fd/*`.
 - **Never hand the vaultorno socket to less trusted code** (sandboxes,
@@ -1419,9 +1461,11 @@ RestrictAddressFamilies=AF_UNIX
 SystemCallFilter=@system-service
 MemoryDenyWriteExecute=yes
 LimitCORE=0
-```
+# The daemon locks all its memory, so no key is ever swapped out (§2).
+LimitMEMLOCK=infinity
+````
 
-```ini
+````ini
 # vaultorno_inspect.service (its core)
 [Service]
 ExecStart=/usr/bin/vaultorno inspect

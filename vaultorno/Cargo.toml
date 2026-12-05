@@ -42,7 +42,8 @@ vaultorno_inspect = { version = "0.1.0", path = "../vaultorno_inspect" }
 serde_json = "1"
 zeroize = "1"
 # `thread`: root's sweep becomes the state folder's owner (§12).
-rustix = { version = "1", features = ["fs", "net", "process", "thread"] }
+# `mm`: the daemon's memory is locked, never swapped out (§2).
+rustix = { version = "1", features = ["fs", "mm", "net", "process", "thread"] }
 getrandom = "0.3"
 # The daemon's outer layer (§6): XChaCha20-Poly1305 under per-file keys
 # derived from the master key with HKDF-SHA256.
