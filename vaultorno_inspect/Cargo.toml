@@ -1,9 +1,19 @@
 [package]
 name = "vaultorno_inspect"
 description = "Process identity inspector for vaultorno (design doc §3, §7, §14)"
-version.workspace = true
+# Its own version, not the workspace's: vaultorno is released by itself.
+version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
+license = "MIT"
+# The Inforno workspace, where vaultorno is developed.
+repository = "https://github.com/alexkh/inforno"
+keywords = ["process", "pidfd", "linux", "vaultorno"]
+categories = ["os::linux-apis"]
+
+# Linux only (§7): there is nothing to document for other targets.
+[package.metadata.docs.rs]
+targets = ["x86_64-unknown-linux-gnu"]
 
 [dependencies]
 rustix = { version = "1", features = ["fs", "net", "process"] }

@@ -16,8 +16,13 @@ use zeroize::Zeroizing;
 use crate::names::is_valid_name;
 use crate::time::{DAY, parse_rfc3339};
 
-/// Protocol version spoken by this build.
-pub const PROTOCOL: u32 = 1;
+/// Protocol version this build speaks. Bumped to 2 for the `Hello`
+/// confirmation step (§7, §9).
+pub const PROTOCOL: u32 = 2;
+/// Oldest protocol this build still serves. No released version predates 2,
+/// so the range is `MIN_PROTOCOL..=PROTOCOL`; it exists so a later daemon can
+/// keep serving apps built against an older client without a flag day (§9).
+pub const MIN_PROTOCOL: u32 = 2;
 /// Largest frame, in bytes of JSON.
 pub const MAX_FRAME: usize = 512 * 1024;
 /// Where the daemon listens on Linux.
@@ -87,6 +92,15 @@ pub enum Request {
         /// trusts them only from a process holding no foreign code.
         environment: Vec<String>,
     },
+    /// Returns the daemon's challenge nonce (§7), sent once right after
+    /// `Hello`. Only a message from the very process the daemon inspected
+    /// carries the credentials the daemon checks here, so a process that
+    /// connected and then exec'd a genuine binary, while another process
+    /// spoke on the socket, can't complete it.
+    Confirm {
+        #[serde(with = "b64")]
+        nonce: Vec<u8>,
+    },
     List,
     Get {
         locker: String,
@@ -118,6 +132,12 @@ pub enum Response {
         statement_expires: u64,
         /// Refused opens of this vault since its last successful open.
         refused: u32,
+    },
+    /// A nonce the caller must return in `Confirm` before the daemon sends
+    /// `Welcome` (§7).
+    Challenge {
+        #[serde(with = "b64")]
+        nonce: Vec<u8>,
     },
     Lockers {
         lockers: Vec<LockerInfo>,
@@ -162,6 +182,10 @@ impl fmt::Debug for Response {
                 .field("half", &"<redacted>")
                 .field("refused", refused)
                 .finish_non_exhaustive(),
+            Response::Challenge { nonce } => f
+                .debug_struct("Challenge")
+                .field("nonce_len", &nonce.len())
+                .finish(),
             Response::Lockers { lockers } => {
                 f.debug_struct("Lockers").field("lockers", lockers).finish()
             }
@@ -220,6 +244,10 @@ pub enum ErrorCode {
     /// `ptrace_scope` too low, or no Yama (§9). Unlike `NotAllowed`, it is
     /// about the machine, not the caller, and retrying won't help.
     Unavailable,
+    /// The vault's key changed since this connection opened it: the sweep
+    /// deleted it as stale, or an administrator emptied it (§6). Nothing was
+    /// written; open the vault again.
+    VaultChanged,
 }
 
 mod b64 {
@@ -953,6 +981,7 @@ mod tests {
         for (code, name) in [
             (ErrorCode::NotAllowed, "not_allowed"),
             (ErrorCode::Unavailable, "unavailable"),
+            (ErrorCode::VaultChanged, "vault_changed"),
         ] {
             let json = serde_json::to_string(&code).unwrap();
             assert_eq!(json, format!("\"{name}\""));

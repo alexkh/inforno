@@ -60,7 +60,7 @@ pub fn pane_scope_id(tile_id: TileId) -> egui::Id {
 /// Where `apply_actions` leaves the view rect of the chat a score popup was
 /// asked from, keyed by the score's text, for `open_score` to center it on.
 pub fn score_popup_over_id(source: &str) -> egui::Id {
-    egui::Id::new(("score_popup_over", source))
+    egui::Id::unique(("score_popup_over", source))
 }
 
 /// Where a score asked for from a chat opens.

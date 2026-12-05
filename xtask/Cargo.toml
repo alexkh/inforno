@@ -7,9 +7,8 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-# The daemon's own signature check, and the statement types without the
-# sealing code.
-vaultorno = { path = "../vaultorno" }
-vaultorno_client = { path = "../vaultorno_client", default-features = false }
+# The statement types without the sealing code, and (`verify`) the daemon's
+# own signature check, shared through vaultorno_client.
+vaultorno_client = { path = "../vaultorno_client", default-features = false, features = ["verify"] }
 serde_json = "1"
 sha2 = "0.10"

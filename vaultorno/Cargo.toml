@@ -1,10 +1,20 @@
 [package]
 name = "vaultorno"
 description = "Locker room for disposable secrets: daemon, inspector and admin commands in one executable"
-version.workspace = true
+# Its own version, not the workspace's: vaultorno is released by itself.
+version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
+license = "MIT"
+# The Inforno workspace, where vaultorno is developed.
+repository = "https://github.com/alexkh/inforno"
+keywords = ["secrets", "vault", "daemon", "api-keys", "linux"]
+categories = ["authentication", "cryptography", "command-line-utilities", "os::linux-apis"]
 default-run = "vaultorno"
+
+# Linux only (§7): there is nothing to document for other targets.
+[package.metadata.docs.rs]
+targets = ["x86_64-unknown-linux-gnu"]
 
 [[bin]]
 name = "vaultorno"
@@ -27,11 +37,12 @@ doc = false
 test_identity = ["vaultorno_client/testing"]
 
 [dependencies]
-vaultorno_client = { path = "../vaultorno_client", default-features = false }
-vaultorno_inspect = { path = "../vaultorno_inspect" }
+vaultorno_client = { version = "0.1.0", path = "../vaultorno_client", default-features = false, features = ["verify"] }
+vaultorno_inspect = { version = "0.1.0", path = "../vaultorno_inspect" }
 serde_json = "1"
 zeroize = "1"
-rustix = { version = "1", features = ["fs", "net", "process"] }
+# `thread`: root's sweep becomes the state folder's owner (§12).
+rustix = { version = "1", features = ["fs", "net", "process", "thread"] }
 getrandom = "0.3"
 # The daemon's outer layer (§6): XChaCha20-Poly1305 under per-file keys
 # derived from the master key with HKDF-SHA256.
@@ -44,7 +55,7 @@ sha2 = "0.10"
 ssh-key = { version = "0.6", default-features = false, features = ["std", "ed25519", "ecdsa"] }
 
 [dev-dependencies]
-vaultorno_client = { path = "../vaultorno_client", features = ["testing"] }
+vaultorno_client = { version = "0.1.0", path = "../vaultorno_client", features = ["testing"] }
 tempfile = "3"
 base64 = "0.22"
 

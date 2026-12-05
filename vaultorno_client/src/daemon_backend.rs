@@ -99,6 +99,14 @@ impl DaemonConn {
             succession_signature,
             environment: started_environment()?,
         })?;
+        // The daemon challenges us to prove this process is the one it
+        // inspected (§7): we return the nonce, and the kernel stamps this
+        // process's pid on the message. A process that merely shared the
+        // socket couldn't send it under our pid.
+        let reply = match reply {
+            Response::Challenge { nonce } => conn.request(Request::Confirm { nonce })?,
+            other => other,
+        };
         let Response::Welcome {
             protocol,
             app: got_app,

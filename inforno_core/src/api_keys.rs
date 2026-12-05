@@ -101,6 +101,20 @@ impl KeysError {
         }
     }
 
+    /// Worth opening the vault again for, then retrying: the connection
+    /// failed ([`is_transient`](Self::is_transient)), or the vault was
+    /// deleted or emptied while Inforno held it open (vaultorno's daily sweep
+    /// removes one with no filled locker for 90 days; `vaultorno forget`
+    /// empties one). In that case nothing was written, and opening again
+    /// gives a new, empty vault (vaultorno design doc §6, §9).
+    fn needs_reopen(&self) -> bool {
+        self.is_transient()
+            || matches!(
+                self,
+                KeysError::Vault(vaultorno_client::Error::VaultChanged(_))
+            )
+    }
+
     /// Worth reconnecting for: the daemon went away or was busy. Never a
     /// refusal, whether about the binary or about the machine.
     fn is_transient(&self) -> bool {
@@ -229,9 +243,20 @@ impl KeyStore {
         (store, opened)
     }
 
-    /// Runs `f` on the vault, reconnecting once if the connection was lost.
+    /// Runs `f` on the vault, opening it again and retrying once if the
+    /// connection was lost or the vault changed since it was opened
+    /// ([`KeysError::needs_reopen`]).
     pub fn with_vault<T>(
         &self,
+        f: impl FnMut(&Vault) -> Result<T, KeysError>,
+    ) -> Result<T, KeysError> {
+        self.with_vault_from(open_vault, f)
+    }
+
+    /// [`with_vault`](Self::with_vault), opening with `open`; tests pass their own.
+    fn with_vault_from<T>(
+        &self,
+        open: impl FnOnce() -> Result<Vault, KeysError>,
         mut f: impl FnMut(&Vault) -> Result<T, KeysError>,
     ) -> Result<T, KeysError> {
         let mut slot = self.slot.lock().unwrap_or_else(|p| p.into_inner());
@@ -241,11 +266,11 @@ impl KeyStore {
             Slot::Closed => None,
         };
         match first {
-            Some(Err(e)) if e.is_transient() => *slot = Slot::Closed,
+            Some(Err(e)) if e.needs_reopen() => *slot = Slot::Closed,
             Some(result) => return result,
             None => {}
         }
-        match open_vault() {
+        match open() {
             Ok(vault) => {
                 let result = f(&vault);
                 *slot = Slot::Open(vault);
@@ -531,6 +556,66 @@ mod tests {
         assert_eq!(caller.platform_reason(), None);
         assert!(!caller.is_transient());
         assert!(KeysError::Vault(Error::Busy("x".into())).is_transient());
+        // A vault deleted or emptied since it was opened: open it again, but
+        // it's no reason to stop trying, and nothing about the machine.
+        let changed = KeysError::Vault(Error::VaultChanged("swept".into()));
+        assert!(changed.needs_reopen());
+        assert!(!changed.is_transient());
+        assert_eq!(changed.platform_reason(), None);
+        assert!(!caller.needs_reopen());
+        assert!(!machine.needs_reopen());
+    }
+
+    /// `with_vault` opens the vault again and retries once when the vault
+    /// changed under it, and keeps the new one; a refusal isn't retried.
+    #[test]
+    fn a_changed_vault_is_opened_again_once() {
+        use std::cell::Cell;
+        use std::sync::Arc;
+        use vaultorno_client::time::FakeClock;
+        use vaultorno_client::{Error, FakeSealer, LocalOptions};
+
+        const NOW: u64 = 1_792_108_800; // 2026-10-16
+        let dir = tempfile::tempdir().unwrap();
+        let opens = Cell::new(0);
+        let open = || {
+            opens.set(opens.get() + 1);
+            Ok(Vault::local(LocalOptions {
+                base: Some(dir.path().join("vaultorno")),
+                sealer: Arc::new(FakeSealer::new()),
+                statement: Some(dev_statement(NOW).statement),
+                clock: Arc::new(FakeClock::new(NOW)),
+                ..LocalOptions::new(APP)
+            })?)
+        };
+        let store = KeyStore {
+            slot: Mutex::new(Slot::Closed),
+        };
+        store.with_vault_from(open, |_| Ok(())).unwrap();
+        assert_eq!(opens.get(), 1);
+
+        // The vault changed: one more open, and `f` runs again on it.
+        let calls = Cell::new(0);
+        let changed_once = |_: &Vault| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 1 {
+                Err(Error::VaultChanged("swept".into()).into())
+            } else {
+                Ok(calls.get())
+            }
+        };
+        assert_eq!(store.with_vault_from(open, changed_once).unwrap(), 2);
+        assert_eq!(opens.get(), 2);
+        // The new vault is kept: the next use doesn't open.
+        store.with_vault_from(open, |_| Ok(())).unwrap();
+        assert_eq!(opens.get(), 2);
+
+        // A refusal comes back as it is, without opening again.
+        let refused = store.with_vault_from(open, |_| -> Result<(), KeysError> {
+            Err(Error::NotAllowed("no".into()).into())
+        });
+        assert!(matches!(refused, Err(KeysError::Vault(Error::NotAllowed(_)))));
+        assert_eq!(opens.get(), 2);
     }
 
     #[test]
@@ -582,7 +667,7 @@ mod tests {
         assert_eq!(keys.len(), 2);
         assert_eq!(expires, first);
 
-        // Renewing starts a new 30 days, with only the key just entered.
+        // Renewing starts a new 90 days, with only the key just entered.
         clock.advance(18 * DAY);
         let renewed = renew_key(&vault, OPENROUTER, &key("sk-3")).unwrap();
         assert_eq!(renewed, NOW + 118 * DAY);

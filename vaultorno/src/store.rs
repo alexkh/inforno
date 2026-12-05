@@ -182,43 +182,27 @@ impl Store {
     /// Locks one vault, creating its folder if needed.
     pub fn lock_vault(&self, uid: u32, vault: &str) -> io::Result<VaultLock> {
         mkdir_private(&self.user_dir(uid))?;
-        let dir = self.vault_dir(uid, vault);
-        mkdir_private(&dir)?;
-        let f = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(dir.join(LOCK_FILE))?;
-        // The sweep may run as root (§12): a lock file it makes must still
-        // be the daemon's to open.
-        if running_as_root() {
-            own_like_dir(
-                rustix::fs::open(dir.as_path(), dir_flags(), Mode::empty())?,
-                &f,
-            )?;
-        }
-        flock(&f, FlockOperation::LockExclusive).map_err(io::Error::from)?;
-        Ok(VaultLock(f))
+        mkdir_private(&self.vault_dir(uid, vault))?;
+        // The lock is reached folder by folder and never through a link,
+        // as `forget` reaches it (§12): whoever runs this, a link planted
+        // in the state opens nothing else.
+        let user = uid.to_string();
+        let dir = open_dir_beneath(&self.root, &["users", user.as_str(), vault])?;
+        lock_vault_at(&dir)
     }
 
     /// The daemon's half of the vault's app key, created on first use. A
     /// half that doesn't decrypt is an error, never replaced (§6).
     pub fn daemon_half(
         &self,
-        _lock: &VaultLock,
+        lock: &VaultLock,
         uid: u32,
         vault: &str,
     ) -> io::Result<Zeroizing<[u8; HALF_LEN]>> {
-        let mut half = Zeroizing::new([0u8; HALF_LEN]);
-        if let Some((_, body)) = self.read_sealed(uid, vault, HALF_FILE)? {
-            if body.len() != HALF_LEN {
-                return Err(invalid("daemon_half has the wrong size"));
-            }
-            half.copy_from_slice(&body);
+        if let Some(half) = self.existing_daemon_half(lock, uid, vault)? {
             return Ok(half);
         }
+        let mut half = Zeroizing::new([0u8; HALF_LEN]);
         getrandom::fill(&mut half[..])
             .map_err(|e| io::Error::other(format!("no randomness: {e}")))?;
         self.write_sealed(
@@ -232,6 +216,25 @@ impl Store {
             &half[..],
         )?;
         Ok(half)
+    }
+
+    /// The daemon's half, if the vault has one; never creates it. `Put`
+    /// checks it against the half its connection was given (§6).
+    pub fn existing_daemon_half(
+        &self,
+        _lock: &VaultLock,
+        uid: u32,
+        vault: &str,
+    ) -> io::Result<Option<Zeroizing<[u8; HALF_LEN]>>> {
+        let Some((_, body)) = self.read_sealed(uid, vault, HALF_FILE)? else {
+            return Ok(None);
+        };
+        if body.len() != HALF_LEN {
+            return Err(invalid("daemon_half has the wrong size"));
+        }
+        let mut half = Zeroizing::new([0u8; HALF_LEN]);
+        half.copy_from_slice(&body);
+        Ok(Some(half))
     }
 
     /// A locker's header and contents (the client's envelope), with the

@@ -434,8 +434,9 @@ To set one up:
    `.cargo/config.toml`;
 2. copy `run`, `sign_binary`, `statement_text`, `expected_signer` and the
    helpers they call from Inforno's `xtask/src/main.rs`, and set `APP` and
-   `MEMBERS` to your app's. They use `vaultorno::signing`, so the xtask
-   depends on the `vaultorno` crate as well as on `vaultorno_client`;
+   `MEMBERS` to your app's. They use `vaultorno_client::signature`, so the
+   xtask depends on `vaultorno_client` with default features off and the
+   `verify` feature on, and not on the daemon;
 3. run `cargo xtask build`.
 
 ## Coming next

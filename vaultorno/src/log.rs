@@ -88,6 +88,7 @@ pub fn code_name(code: ErrorCode) -> &'static str {
         ErrorCode::Storage => "storage_error",
         ErrorCode::Busy => "busy",
         ErrorCode::Unavailable => "unavailable",
+        ErrorCode::VaultChanged => "vault_changed",
     }
 }
 

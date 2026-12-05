@@ -1,9 +1,18 @@
 [package]
 name = "vaultorno_client"
 description = "The only API apps use to keep disposable secrets in vaultorno"
-version.workspace = true
+# Its own version, not the workspace's: vaultorno is released by itself.
+version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
+license = "MIT"
+# The Inforno workspace, where vaultorno is developed.
+repository = "https://github.com/alexkh/inforno"
+keywords = ["secrets", "vault", "api-keys", "credentials", "keyring"]
+categories = ["authentication", "cryptography"]
+
+[package.metadata.docs.rs]
+targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
 
 [features]
 default = ["seal"]
@@ -20,7 +29,11 @@ seal = [
     "dep:getrandom",
     "dep:windows-sys",
 ]
-# The shared backend test suite (§17), run against both the daemon and Local.
+# Statement signatures (§8): SSHSIG verification and key fingerprints, for
+# the daemon and for build tools that sign statements. Apps don't need it.
+verify = ["dep:ssh-key"]
+# The shared backend test suite (§17), run against both the daemon and Local,
+# and the fakes it uses (`FakeSealer`, `FakeClock`). Not covered by semver.
 testing = ["seal"]
 
 [dependencies]
@@ -35,6 +48,8 @@ hkdf = { version = "0.12", optional = true }
 sha2 = { version = "0.10", optional = true }
 secrecy = { version = "0.10", optional = true }
 getrandom = { version = "0.3", optional = true }
+# Only Ed25519 verifies (§8); no RSA or ECDSA signature code is linked in.
+ssh-key = { version = "0.6", default-features = false, features = ["std", "ed25519"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }
@@ -49,5 +64,12 @@ windows-sys = { version = "0.59", optional = true, features = [
 ] }
 
 [dev-dependencies]
-vaultorno_client = { path = ".", features = ["testing"] }
+vaultorno_client = { path = ".", features = ["testing", "verify"] }
 tempfile = "3"
+
+# From the published crate the self dev-dependency above is gone, so the
+# suite needs `--features testing`; without it this test is skipped, not
+# broken.
+[[test]]
+name = "local"
+required-features = ["testing"]

@@ -6,12 +6,16 @@
 //! ciphertext (design doc §2, §6).
 //!
 //! Without the default `seal` feature, this crate is just the protocol and
-//! statement types shared with the daemon.
+//! statement types shared with the daemon. The `verify` feature adds
+//! [`signature`]: SSHSIG verification of statements, for the daemon and for
+//! build tools that sign statements.
 
 #![deny(unsafe_code)]
 
 pub mod names;
 pub mod protocol;
+#[cfg(feature = "verify")]
+pub mod signature;
 pub mod time;
 
 #[cfg(all(feature = "seal", unix))]
@@ -47,8 +51,10 @@ pub use error::Error;
 pub use local::Dpapi;
 #[cfg(all(feature = "seal", target_os = "linux"))]
 pub use local::SystemdCredsUser;
+#[cfg(feature = "testing")]
+pub use local::FakeSealer;
 #[cfg(feature = "seal")]
-pub use local::{FakeSealer, OsSealer, default_sealer};
+pub use local::{OsSealer, default_sealer};
 /// Re-exported so apps can read `Locker::data` without depending on
 /// `secrecy` themselves.
 #[cfg(feature = "seal")]

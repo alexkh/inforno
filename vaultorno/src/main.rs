@@ -14,7 +14,7 @@ use vaultorno::master_key::{CREDENTIAL_FILE, MasterKey};
 use vaultorno::server::{DEFAULT_BACKOFF_BASE, Server};
 use vaultorno::signing::{KeyFingerprint, KeyListFiles, edit_revoked_keys, parse_key_line};
 use vaultorno::store::Store;
-use vaultorno::sweep::sweep;
+use vaultorno::sweep::{become_state_owner, sweep};
 use vaultorno::time::{Clock, SystemClock};
 use vaultorno_inspect::{DEFAULT_INSPECT_SOCKET, serve_inspect};
 
@@ -299,6 +299,10 @@ fn run_sweep(args: &[String]) -> ExitCode {
         Ok(o) => o,
         Err(e) => return fail(&e),
     };
+    // Root sweeps as the state folder's owner, before touching it (§12).
+    if let Err(e) = become_state_owner(&opts.state_dir) {
+        return fail(&e);
+    }
     // Headers only: the sweep never needs the master key (§6).
     let store = match Store::open_without_key(&opts.state_dir) {
         Ok(s) => s,

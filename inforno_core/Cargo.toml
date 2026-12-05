@@ -34,6 +34,11 @@ hex = "0.4.3"
 tempfile = "3.27.0"
 vaultorno_client = { path = "../vaultorno_client" }
 
+[dev-dependencies]
+# FakeSealer and FakeClock, for api_keys' tests. Resolver 3 keeps this
+# feature out of normal builds, so the fakes never reach a release.
+vaultorno_client = { path = "../vaultorno_client", features = ["testing"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 fuser = "0.14.0"
 libc = "0.2.189"

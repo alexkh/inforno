@@ -9985,6 +9985,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "ssh-key",
  "tempfile",
  "thiserror 2.0.18",
  "vaultorno_client",
@@ -11195,7 +11196,6 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "sha2 0.10.9",
- "vaultorno",
  "vaultorno_client",
 ]
 

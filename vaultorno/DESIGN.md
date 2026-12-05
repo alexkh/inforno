@@ -135,6 +135,10 @@ By design, therefore:
   folder holds only the user's half; the daemon's half and the lockers are
   sealed to the machine, with TPM2 when available.
 - Other users on the machine.
+- **A process that connects, then lets a genuine binary be inspected in its
+  place,** e.g. by exec'ing it while another process keeps the socket and
+  speaks. The inspected process must itself return a challenge before the
+  daemon's half is sent (§7).
 
 ### Does not protect against
 
@@ -286,14 +290,19 @@ Rules:
 
 | Crate | Kind | Depends on | Used by |
 |---|---|---|---|
-| `vaultorno` | the executable | `vaultorno_client` (protocol and statement types, without the sealing code), `vaultorno_inspect`, `serde_json`, minimal crypto, SSHSIG and OpenSSH key parsing, OS bindings | the system services and admins |
+| `vaultorno` | the executable | `vaultorno_client` (protocol and statement types and, with `verify`, SSHSIG verification; without the sealing code), `vaultorno_inspect`, `serde_json`, minimal crypto, OpenSSH key parsing, OS bindings | the system services and admins |
 | `vaultorno_inspect` | library | `rustix`, `sha2` | `vaultorno` |
-| `vaultorno_client` | library | `serde`, `serde_json`, `secrecy`, `zeroize`, `thiserror`, `chacha20poly1305`, `hkdf`, `sha2`, OS sealing bindings; later a FIDO2 library | apps (`inforno_core`, `autorno`), `vaultorno` |
+| `vaultorno_client` | library | `serde`, `serde_json`, `secrecy`, `zeroize`, `thiserror`, `chacha20poly1305`, `hkdf`, `sha2`, OS sealing bindings; with `verify`, `ssh-key`; later a FIDO2 library | apps (`inforno_core`, `autorno`), `vaultorno`, build tools that sign statements (`xtask`) |
 
 - `vaultorno` must **not** depend on `inforno_core` or any GUI crate. Each
   mode must stay small enough to review completely.
 - Protocol and statement types live in `vaultorno_client::protocol`, shared
   by both sides so they can't drift apart.
+- **Signature verification lives in `vaultorno_client::signature`,** behind
+  the `verify` feature, which the daemon turns on. A build tool that signs
+  statements checks each new signature with exactly the daemon's code
+  without depending on the daemon. The `vaultorno` library itself exists
+  for its executable and tests, and is not a stable API.
 - **Locker encryption lives only in the client** (`vaultorno_client::seal`,
   behind a default feature). `vaultorno` depends on `vaultorno_client` with
   default features off, so the code that reads the user's half and derives
@@ -528,7 +537,7 @@ not machine configuration.
 - **Signature first, parsing second.** The daemon verifies a statement's
   signature over the file's exact bytes before it parses them, so the parser
   only ever sees input signed by some key. (The key may still be anyone's;
-  the parser must be robust anyway, and is fuzzed, §17.)
+  the parser must be robust anyway, and is to be fuzzed, §17.)
 - **Key lists** (`revoked_keys`, `successions`) are parsed line by line with
   the same OpenSSH key parser that verifies signatures. Blank lines and lines
   starting with `#` are ignored; any other line that doesn't parse makes the
@@ -701,7 +710,9 @@ vault a binary opens.
   in the same directory as the lockers, so the same copies would hold both.
 - **Stale vaults:** a vault with no filled locker for 90 days is deleted, its
   daemon's half included. The user's half becomes unused; the client deletes
-  it when it finds no daemon's half for it.
+  it when it finds no daemon's half for it. An app still connected to it
+  gets `VaultChanged` at its next `Put` (§9), never a locker sealed under a
+  key that no longer exists.
 - **The clock** is the system clock, which only root can change.
 
 ### Locker envelope (client layer)
@@ -798,8 +809,10 @@ version of `inforno_core::vault`; both layers reuse it.
 
 1. **Transport:** Unix socket `/run/vaultorno.sock`, mode `0666`. Access is
    decided per connection, not by file permissions.
-2. **Process:** `SO_PEERCRED` gives the user and process ID; `SO_PEERPIDFD`
-   (Linux 6.5+) pins the check to that exact process.
+2. **Process:** `SO_PEERCRED` gives the user and process ID, and the daemon
+   opens a pidfd for that process at once (`pidfd_open`), which pins the
+   check to it. (`SO_PEERPIDFD`, Linux 6.5+, would close the short window
+   between the two; §18.)
 3. **Inspection:** the daemon passes the pidfd to the inspector over
    `/run/vaultorno_inspect.sock` (§14), and the inspector:
    - opens `/proc/<pid>/exe`, which is the inode actually running even if
@@ -810,6 +823,8 @@ version of `inforno_core::vault`; both layers reuse it.
      loaded besides its executable. It can't read `/proc/<pid>/environ` or
      `/proc/<pid>/mem`: both are their owner's alone, and `CAP_SYS_PTRACE`
      doesn't override file permissions (§18);
+   - refuses a caller in another PID or user namespace than its own: a
+     process ID or user ID from another namespace means something else;
    - confirms through the pidfd that the process is still alive, which
      rules out process-ID reuse.
 4. **Identity, in this order:**
@@ -862,7 +877,18 @@ version of `inforno_core::vault`; both layers reuse it.
    compare it with the level's minimum. This is checked last. A shortfall,
    or a kernel without Yama, is refused with `Unavailable` rather than
    `NotAllowed` (§9).
-7. **Vault, binary and lockers** all come from the identity; the client
+7. **Confirmation.** The identity checks are about the process that
+   connected, but a socket can be shared: a process could connect, exec a
+   genuine binary to be inspected, and let another process that shares the
+   socket speak for it. So once every check above has passed, and before any
+   vault state is created, the daemon sets `SO_PASSCRED`, sends `Challenge`
+   with 32 random bytes, and reads `Confirm`. The kernel stamps each message
+   with its sender's process and user ID, which a process can't forge
+   without `CAP_SETUID`. The daemon sends `Welcome` (and its half) only if
+   the confirmation comes from the inspected process ID and the caller's
+   user ID, and returns the same bytes. Otherwise it refuses with
+   `NotAllowed`, counted and slowed down like any refusal about the caller.
+8. **Vault, binary and lockers** all come from the identity; the client
    doesn't choose them. A binary opens only its own app's vault (access to
    another app's vault is deferred, Appendix A).
 
@@ -996,7 +1022,17 @@ ssh-keygen -Y sign -f ~/.ssh/vaultorno_sign_sk -n vaultorno/statement \
 - **Framing:** 4-byte big-endian length, then UTF-8 JSON; binary fields are
   base64. At most 512 KiB; a violation closes the connection.
 - **Requests carry an `id`; responses echo it.** Identity is checked once,
-  at `Hello`. One connection opens one vault.
+  at `Hello` and its confirmation (§7.7). One connection opens one vault.
+- **A connection starts `Hello` → `Challenge` → `Confirm` → `Welcome`.**
+  `Challenge` echoes the `Hello`'s id; `Welcome`, or a refusal of the
+  confirmation, echoes the `Confirm`'s. The client sends `Confirm` from the
+  process that connected, so it needs nothing from the app.
+- **Versions:** `Hello.protocol` is the client's version. The daemon serves
+  `MIN_PROTOCOL..=PROTOCOL` (2 to 2 today: version 1, without the
+  confirmation, was never released) and refuses anything else with
+  `ProtocolMismatch`; `Welcome.protocol` is the version in use. A daemon
+  that bumps `PROTOCOL` keeps serving older clients while their version is
+  in its range.
 - **On the wire,** a frame is `{"id": 1, "body": {"type": "get", "locker":
   "api_keys"}}`: the variant name in snake_case as `type`, unknown fields
   refused.
@@ -1013,6 +1049,7 @@ enum Request {
             succession: Option<String>,                    // a succession statement, after a key rotation (§8)
             succession_signature: Option<String>,          // its SSHSIG, by the old key
             environment: Vec<String> },                    // names of the variables set at start (§7.5)
+    Confirm { nonce: Vec<u8> },                            // the challenge's bytes, from the inspected process (§7.7)
     List,
     Get { locker: String },
     Put { locker: String, data: Vec<u8>, expected: u64 },  // a client envelope (§6); empty data empties the locker
@@ -1024,6 +1061,7 @@ enum Response {
               half: Vec<u8>,                               // the daemon's half of the app key (§6)
               statement_expires: u64,                      // Unix seconds; 0 for manifests
               refused: u32 },                              // refused opens since the last success
+    Challenge { nonce: Vec<u8> },                          // 32 random bytes to return in Confirm (§7.7)
     Lockers { lockers: Vec<LockerInfo> },
     Locker { data: Vec<u8>, revision: u64, expires: u64 },  // empty locker: no data, revision 0
     Stored { revision: u64, expires: u64 },
@@ -1037,6 +1075,7 @@ enum ErrorCode {
     ProtocolMismatch, NotAllowed, UnknownLocker,
     Conflict, TooLarge, NotSealed, Storage, Busy,
     Unavailable,                                       // the machine can't serve this level
+    VaultChanged,                                      // deleted or emptied since Welcome: reopen
 }
 ```
 
@@ -1053,7 +1092,11 @@ enum ErrorCode {
   create), and returns the new revision and the locker's expiry. Otherwise
   `Conflict`: re-read, merge, retry. Data that isn't shaped like a client
   envelope gets `NotSealed` (§6). The first `Put` into an empty locker sets
-  its expiry (§6).
+  its expiry (§6). If the vault no longer holds the daemon's half this
+  connection was given (the sweep deleted it, or `forget` emptied it, while
+  the app stayed connected), `Put` writes nothing and answers
+  `VaultChanged`: the app opens the vault again, which makes a new key for
+  the new, empty vault.
 - **`Welcome.half`** is the daemon's half of this vault's app key, sent only
   after every identity check has passed. **`Welcome.sealer`** names the
   daemon's outer layer. Nothing in `Welcome` can turn the client's
@@ -1160,7 +1203,7 @@ half, so none can read contents, even as root.
 | `vaultorno log --user U` | yes | Show the log (§11). |
 | `vaultorno revoke <public key or .pub file>` | yes | Append a key to `revoked_keys`; new connections with statements signed by it are refused at once, and the keys that succeed it are listed (§8). `--undo` removes it. |
 | `vaultorno forget <vault> [--locker L] [--user U]` | yes | Delete lockers. Without `--locker`, deletes the whole vault, the daemon's half included. |
-| `vaultorno sweep` | yes | Delete expired lockers and stale vaults now (the daily timer does the same, §14). |
+| `vaultorno sweep` | yes | Delete expired lockers and stale vaults now (the daily timer does the same, §14). Run as root, it first becomes the state folder's owner. |
 | `vaultorno init` | yes | Create the state directory and the sealed master key (§6). Run once, by the package's install script. |
 
 `vaultorno daemon` and `vaultorno inspect` are run only by their systemd
@@ -1171,7 +1214,9 @@ units (§14).
 - **Root in the `vaultorno` user's folder.** The state belongs to
   `vaultorno`, so whatever root creates there gets its folder's owner, and
   the daemon can still use it: a lock file, the log, a folder the sweep
-  makes. `forget` works within the state folder only:
+  makes. `sweep` run by root first gives up root for the state folder's
+  owner, so a link planted there reaches only what that user could reach
+  anyway. `forget` works within the state folder only:
   - it opens every folder without following a symlink;
   - it takes the vault's lock, like the daemon and the sweep;
   - it deletes each file through the folder it found it in;
@@ -1245,9 +1290,15 @@ genuine app does is the app's responsibility:
   `~vaultorno`:
 
   ```
-  u vaultorno          - "vaultorno daemon"    /var/lib/vaultorno  /usr/bin/nologin
-  u vaultorno_inspect  - "vaultorno inspector" -                   /usr/bin/nologin
+  u vaultorno          - "vaultorno daemon"    /var/lib/vaultorno
+  u vaultorno_inspect  - "vaultorno inspector"
   ```
+  u vaultorno          - "vaultorno daemon"    /var/lib/vaultorno
+  u vaultorno_inspect  - "vaultorno inspector"
+  ```
+
+  The shell is left out, so systemd uses its own nologin path, which
+  differs between distributions (`/usr/bin` on Arch, `/usr/sbin` on Debian).
 - **Units:** `vaultorno.socket` → `vaultorno.service`, and
   `vaultorno_inspect.socket` → `vaultorno_inspect.service`, both
   socket-activated, on `/run/vaultorno.sock` and
@@ -1574,7 +1625,8 @@ Inforno's realm store (§15) is planned separately, once settled.
   set.
 - **Formats and names:** statements and manifests with unknown fields, bad
   times, duplicate locker names, or names outside `[a-z0-9_]{1,32}` are
-  refused; the statement and manifest parsers are fuzzed; a line in
+  refused; the statement and manifest parsers are to be fuzzed (no fuzz
+  target exists yet); a line in
   `revoked_keys` or `successions` that doesn't parse makes the daemon refuse
   everything; a daemon file with a bad magic, version or length is refused.
 - **Vaults and lockers:** a statement signed by another key opens a
@@ -1620,7 +1672,9 @@ Inforno's realm store (§15) is planned separately, once settled.
 
 - **Process-ID reuse on older kernels:** is `pidfd_open(pid)` right after
   accept good enough, or should the daemon require Linux 6.5+
-  (`SO_PEERPIDFD`)? The inspector gets the process ID from the pidfd through
+  (`SO_PEERPIDFD`)? The confirmation (§7.7) narrows the window: the process
+  that confirms must have the connecting process's ID while the pidfd says
+  it is still alive. The inspector gets the process ID from the pidfd through
   `/proc/self/fdinfo`, or `PIDFD_GET_INFO` on Linux 6.13+.
 - **Hardening, verified in M4** by `tests/hardening.rs`, which runs probes
   under each unit's own settings:

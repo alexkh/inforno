@@ -1,6 +1,7 @@
 //! Clocks and the one time format statements use (design doc §5):
 //! RFC 3339 in UTC, exactly `YYYY-MM-DDTHH:MM:SSZ`.
 
+#[cfg(any(test, feature = "testing"))]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -26,10 +27,12 @@ impl Clock for SystemClock {
     }
 }
 
-/// A clock tests can set and advance.
+/// A clock tests can set and advance. Feature `testing`.
+#[cfg(any(test, feature = "testing"))]
 #[derive(Debug)]
 pub struct FakeClock(AtomicU64);
 
+#[cfg(any(test, feature = "testing"))]
 impl FakeClock {
     pub fn new(start: u64) -> Self {
         FakeClock(AtomicU64::new(start))
@@ -44,6 +47,7 @@ impl FakeClock {
     }
 }
 
+#[cfg(any(test, feature = "testing"))]
 impl Clock for FakeClock {
     fn now(&self) -> u64 {
         self.0.load(Ordering::SeqCst)

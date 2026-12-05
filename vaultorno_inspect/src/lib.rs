@@ -5,6 +5,9 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(not(target_os = "linux"))]
+compile_error!("vaultorno_inspect reads /proc and pidfds: Linux only (design doc §7).");
+
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, IoSlice, IoSliceMut, Read, Write};
@@ -96,6 +99,7 @@ pub fn peer_pidfd(stream: &UnixStream) -> io::Result<(u32, i32, OwnedFd)> {
 pub fn inspect_pidfd(pidfd: BorrowedFd<'_>) -> Result<Inspected, String> {
     let pid = pid_from_fdinfo(pidfd)?;
     let proc_dir = PathBuf::from(format!("/proc/{pid}"));
+    same_namespaces(&proc_dir)?;
 
     let uid = read_proc_uid(&proc_dir.join("status"))?;
     let exe_link = proc_dir.join("exe");
@@ -144,6 +148,57 @@ pub fn inspect_pidfd(pidfd: BorrowedFd<'_>) -> Result<Inspected, String> {
         sha256,
         code,
     })
+}
+
+/// Refuses a caller in a different PID or user namespace than the
+/// inspector's own (§7). A PID from another PID namespace names a different
+/// process in ours, and a UID from another user namespace means something
+/// else; the daemon's later credential check and the whole identity rest on
+/// both matching. Both services run in the initial namespaces.
+fn same_namespaces(proc_dir: &Path) -> Result<(), String> {
+    for ns in ["pid", "user"] {
+        let theirs = fs::read_link(proc_dir.join("ns").join(ns))
+            .map_err(|e| format!("can't read the caller's {ns} namespace: {e}"))?;
+        let ours = fs::read_link(format!("/proc/self/ns/{ns}"))
+            .map_err(|e| format!("can't read my own {ns} namespace: {e}"))?;
+        if theirs != ours {
+            return Err(format!(
+                "the caller is in a different {ns} namespace than vaultorno"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Turns on `SO_PASSCRED`, so [`recv_with_peer_creds`] gets the sender's
+/// credentials. The daemon sets it before its challenge (§7).
+pub fn set_passcred(stream: &UnixStream) -> io::Result<()> {
+    sockopt::set_socket_passcred(stream, true).map_err(io::Error::from)
+}
+
+/// Reads one message from `stream` into `buf`, returning how many bytes
+/// arrived and the kernel-attested `(pid, uid)` of the process that sent
+/// them. `SO_PASSCRED` must be set first ([`set_passcred`]). The daemon uses
+/// this to check that the process it inspected is the one returning the
+/// challenge nonce, which a process that merely shares the socket can't fake
+/// without `CAP_SETUID` (§7).
+pub fn recv_with_peer_creds(
+    stream: &UnixStream,
+    buf: &mut [u8],
+) -> io::Result<(usize, Option<(i32, u32)>)> {
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmCredentials(1))];
+    let mut cmsg = RecvAncillaryBuffer::new(&mut space);
+    let bytes = {
+        let mut iov = [IoSliceMut::new(buf)];
+        recvmsg(stream, &mut iov, &mut cmsg, RecvFlags::CMSG_CLOEXEC)?.bytes
+    };
+    let mut creds = None;
+    for item in cmsg.drain() {
+        if let RecvAncillaryMessage::ScmCredentials(cred) = item {
+            creds = Some((cred.pid.as_raw_nonzero().get(), cred.uid.as_raw()));
+        }
+    }
+    Ok((bytes, creds))
 }
 
 /// Asks the inspector listening at `socket` to inspect `pidfd`, and refuses
@@ -250,6 +305,12 @@ pub fn handle_client(mut stream: UnixStream, allowed_daemon_uid: u32) -> io::Res
     let cred = sockopt::socket_peercred(&stream).map_err(io::Error::from)?;
     let peer_uid = cred.uid.as_raw();
     if peer_uid != allowed_daemon_uid {
+        // Take the request before refusing, and drop its pidfd unused.
+        // Answering first races the caller's send (`EPIPE` once we've
+        // closed), and closing with the request unread resets the
+        // connection; either way the caller would see a socket error instead
+        // of the reason.
+        let _ = recv_request(&stream);
         let _ = write_reply(
             &mut stream,
             Err(format!("peer uid {peer_uid} isn't allowed")),

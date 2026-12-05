@@ -21,7 +21,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 use sha2::{Digest, Sha256};
-use vaultorno::signing::{KeyFingerprint, STATEMENT_NAMESPACE, parse_key_line, verify_signature};
+use vaultorno_client::signature::{
+    KeyFingerprint, STATEMENT_NAMESPACE, parse_key_line, verify_signature,
+};
 use vaultorno_client::names::is_valid_name;
 use vaultorno_client::protocol::{Access, LockerGrant, MAX_STATEMENT_DAYS, Statement};
 use vaultorno_client::time::{Clock, DAY, SystemClock, format_date, format_rfc3339};

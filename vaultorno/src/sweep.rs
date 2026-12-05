@@ -4,14 +4,17 @@
 
 use std::fs;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
+use rustix::process::{Gid, Uid, geteuid, getuid};
+use rustix::thread::{set_thread_groups, set_thread_res_gid, set_thread_res_uid};
 use vaultorno_client::names::{is_valid_name, is_valid_vault_name};
 use vaultorno_client::time::DAY;
 
 use crate::log;
-use crate::store::{Store, entries, read_header};
+use crate::store::{Store, entries, read_header, running_as_root};
 
 /// A vault with no filled locker for this long is deleted.
 pub const STALE_VAULT_SECS: u64 = 90 * DAY;
@@ -24,6 +27,48 @@ pub struct SweepReport {
     pub expired_lockers: usize,
     pub stale_vaults: usize,
     pub temp_files: usize,
+}
+
+/// Root runs the sweep as the state folder's owner (§12). The folder is the
+/// `vaultorno` user's and the sweep reaches its files by path, so run as
+/// root a link planted there could steer it elsewhere. As the folder's
+/// owner, a link reaches only what that user could reach anyway.
+///
+/// Call it before anything else, while the process has one thread: Linux
+/// changes these IDs per thread. It does nothing for anyone but root, or
+/// while the folder is still root's (before the daemon first starts) or
+/// isn't there yet.
+pub fn become_state_owner(state_dir: &Path) -> Result<(), String> {
+    if !running_as_root() {
+        return Ok(());
+    }
+    let meta = match fs::symlink_metadata(state_dir) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("can't check {}: {e}", state_dir.display())),
+    };
+    if !meta.file_type().is_dir() {
+        return Err(format!("{} isn't a folder", state_dir.display()));
+    }
+    if meta.uid() == 0 {
+        return Ok(());
+    }
+    let (uid, gid) = (Uid::from_raw(meta.uid()), Gid::from_raw(meta.gid()));
+    // Groups first: once the user ID is given up, they can't be changed.
+    set_thread_groups(&[])
+        .and_then(|()| set_thread_res_gid(gid, gid, gid))
+        .and_then(|()| set_thread_res_uid(uid, uid, uid))
+        .map_err(|e| {
+            format!(
+                "can't become uid {}, the owner of {}: {e}",
+                meta.uid(),
+                state_dir.display()
+            )
+        })?;
+    if getuid().is_root() || geteuid().is_root() {
+        return Err("still root after becoming the state folder's owner".into());
+    }
+    Ok(())
 }
 
 /// Sweeps every user's vaults as of `now`.

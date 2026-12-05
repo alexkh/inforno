@@ -24,13 +24,11 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
 use secrecy::SecretBox;
 use zeroize::Zeroizing;
 
 use crate::Error;
-use crate::files::{ensure_private_dir, lock_file, new_revision, random_bytes, write_atomic};
+use crate::files::{ensure_private_dir, lock_file, new_revision, write_atomic};
 use crate::names::is_valid_name;
 use crate::protocol::{Grant, LockerInfo, MAX_DATA};
 use crate::time::Clock;
@@ -235,65 +233,80 @@ impl OsSealer for Unsupported {
     }
 }
 
-/// A sealer for tests: XChaCha20-Poly1305 under a key that lives only in
-/// this object.
-pub struct FakeSealer {
-    key: Zeroizing<[u8; 32]>,
-}
+#[cfg(feature = "testing")]
+pub use fake::FakeSealer;
 
-impl FakeSealer {
-    pub fn new() -> FakeSealer {
-        FakeSealer {
-            key: Zeroizing::new(random_bytes::<32>().expect("randomness")),
+/// Feature `testing` only: not a sealer to ship.
+#[cfg(feature = "testing")]
+mod fake {
+    use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+    use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
+    use zeroize::Zeroizing;
+
+    use super::OsSealer;
+    use crate::Error;
+    use crate::files::random_bytes;
+
+    /// A sealer for tests: XChaCha20-Poly1305 under a key that lives only in
+    /// this object.
+    pub struct FakeSealer {
+        key: Zeroizing<[u8; 32]>,
+    }
+
+    impl FakeSealer {
+        pub fn new() -> FakeSealer {
+            FakeSealer {
+                key: Zeroizing::new(random_bytes::<32>().expect("randomness")),
+            }
+        }
+
+        fn cipher(&self) -> XChaCha20Poly1305 {
+            XChaCha20Poly1305::new(Key::from_slice(&self.key[..]))
         }
     }
 
-    fn cipher(&self) -> XChaCha20Poly1305 {
-        XChaCha20Poly1305::new(Key::from_slice(&self.key[..]))
-    }
-}
-
-impl Default for FakeSealer {
-    fn default() -> Self {
-        FakeSealer::new()
-    }
-}
-
-impl OsSealer for FakeSealer {
-    fn name(&self) -> &str {
-        "fake sealer (tests only)"
-    }
-
-    fn seal(&self, label: &str, plain: &[u8]) -> Result<Vec<u8>, Error> {
-        let nonce = random_bytes::<24>()?;
-        let sealed = self
-            .cipher()
-            .encrypt(
-                XNonce::from_slice(&nonce),
-                Payload {
-                    msg: plain,
-                    aad: label.as_bytes(),
-                },
-            )
-            .map_err(|_| Error::Corrupt)?;
-        Ok([&nonce[..], &sealed].concat())
-    }
-
-    fn unseal(&self, label: &str, blob: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
-        if blob.len() < 24 + 16 {
-            return Err(Error::Corrupt);
+    impl Default for FakeSealer {
+        fn default() -> Self {
+            FakeSealer::new()
         }
-        let plain = self
-            .cipher()
-            .decrypt(
-                XNonce::from_slice(&blob[..24]),
-                Payload {
-                    msg: &blob[24..],
-                    aad: label.as_bytes(),
-                },
-            )
-            .map_err(|_| Error::Corrupt)?;
-        Ok(Zeroizing::new(plain))
+    }
+
+    impl OsSealer for FakeSealer {
+        fn name(&self) -> &str {
+            "fake sealer (tests only)"
+        }
+
+        fn seal(&self, label: &str, plain: &[u8]) -> Result<Vec<u8>, Error> {
+            let nonce = random_bytes::<24>()?;
+            let sealed = self
+                .cipher()
+                .encrypt(
+                    XNonce::from_slice(&nonce),
+                    Payload {
+                        msg: plain,
+                        aad: label.as_bytes(),
+                    },
+                )
+                .map_err(|_| Error::Corrupt)?;
+            Ok([&nonce[..], &sealed].concat())
+        }
+
+        fn unseal(&self, label: &str, blob: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
+            if blob.len() < 24 + 16 {
+                return Err(Error::Corrupt);
+            }
+            let plain = self
+                .cipher()
+                .decrypt(
+                    XNonce::from_slice(&blob[..24]),
+                    Payload {
+                        msg: &blob[24..],
+                        aad: label.as_bytes(),
+                    },
+                )
+                .map_err(|_| Error::Corrupt)?;
+            Ok(Zeroizing::new(plain))
+        }
     }
 }
 

@@ -7,11 +7,11 @@ use std::io;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use vaultorno_client::protocol::{
-    ErrorCode, Frame, FrameError, LockerInfo, MAX_ENVIRONMENT, MAX_LOCKERS_PER_APP, PROTOCOL,
-    Request, Response, ShapeError, check_envelope_shape, read_frame,
+    ErrorCode, Frame, FrameError, LockerInfo, MAX_ENVIRONMENT, MAX_FRAME, MAX_LOCKERS_PER_APP,
+    MIN_PROTOCOL, PROTOCOL, Request, Response, ShapeError, check_envelope_shape, read_frame,
     write_frame,
 };
 use vaultorno_client::time::{Clock, format_date};
@@ -27,11 +27,127 @@ pub const MAX_CONNECTIONS_PER_USER: usize = 32;
 pub const MAX_VAULTS_PER_USER: usize = 64;
 /// How long a new connection has to say `Hello`.
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+/// Length of the challenge nonce the caller must return (§7).
+const CHALLENGE_NONCE_LEN: usize = 32;
+
+/// Why the challenge/confirm step failed (§7). `id` is the confirm frame's
+/// id when the caller sent one, so the refusal can be answered on it; `None`
+/// when there was nothing well-formed to answer, and the connection closes.
+struct ConfirmFail {
+    id: Option<u32>,
+    reason: String,
+}
+
+impl ConfirmFail {
+    fn closed(reason: String) -> ConfirmFail {
+        ConfirmFail { id: None, reason }
+    }
+}
+
+/// Decides a confirmation (§7): the credentials the kernel stamped on the
+/// confirm message must be the inspected process's pid and uid, and the body
+/// must be `Confirm` carrying the challenge nonce. Pure, so every rejection
+/// branch is unit-tested without a socket.
+///
+/// The pid is the crux. The kernel stamps the real sender's pid on the
+/// message and a process can't forge another's without `CAP_SETUID`, so a
+/// process that connected and then exec'd a genuine binary, while another
+/// process shares the socket and speaks, can't return the nonce under the
+/// inspected pid: the daemon inspected the connector, but the confirmation
+/// carries the speaker's pid.
+fn check_confirmation(
+    want_pid: i32,
+    want_uid: u32,
+    nonce: &[u8],
+    creds: Option<(i32, u32)>,
+    body: &Request,
+) -> Result<(), String> {
+    let Request::Confirm { nonce: got } = body else {
+        return Err("the caller's second message wasn't a confirmation".into());
+    };
+    match creds {
+        None => return Err("the confirmation carried no credentials".into()),
+        Some((pid, _)) if pid != want_pid => {
+            return Err(format!(
+                "the confirmation came from pid {pid}, not the inspected pid {want_pid}: \
+                 the process that was checked isn't the one on the socket"
+            ));
+        }
+        Some((_, uid)) if uid != want_uid => {
+            return Err(format!(
+                "the confirmation came from uid {uid}, not {want_uid}"
+            ));
+        }
+        Some(_) => {}
+    }
+    // Full compare; the nonce is the daemon's own fresh random.
+    if got.len() != nonce.len() || got.iter().zip(nonce).fold(0u8, |a, (x, y)| a | (x ^ y)) != 0 {
+        return Err("the confirmation nonce doesn't match the challenge".into());
+    }
+    Ok(())
+}
+
+/// Decodes one length-prefixed frame from a buffer already read with its
+/// credentials (§7). Unlike [`read_frame`], it doesn't read from the stream:
+/// the daemon must take the confirm frame and its `SO_PASSCRED` credentials
+/// in one `recvmsg`.
+fn parse_frame(buf: &[u8]) -> Result<Frame<Request>, String> {
+    if buf.len() < 4 {
+        return Err("the confirmation frame is too short".into());
+    }
+    let len = u32::from_be_bytes(buf[..4].try_into().expect("4 bytes")) as usize;
+    if len > MAX_FRAME {
+        return Err("the confirmation frame is too large".into());
+    }
+    if buf.len() < 4 + len {
+        return Err("the confirmation frame didn't arrive in one message".into());
+    }
+    serde_json::from_slice(&buf[4..4 + len])
+        .map_err(|e| format!("malformed confirmation frame: {e}"))
+}
 
 /// Base delay for progressive refusal back-off in production (§10).
 pub const DEFAULT_BACKOFF_BASE: Duration = Duration::from_millis(25);
 /// Maximum delay for progressive refusal back-off (§10).
 pub const MAX_BACKOFF: Duration = Duration::from_secs(1);
+/// A process refused nothing for this long starts its back-off over (§10).
+const BACKOFF_FORGET: Duration = Duration::from_secs(10 * 60);
+/// At most this many processes are remembered for back-off (§10).
+const MAX_BACKOFF_ENTRIES: usize = 4096;
+
+/// Refusal streaks per process, for the back-off (§10). Bounded: a streak
+/// is forgotten after [`BACKOFF_FORGET`] without a refusal, and the table
+/// holds at most [`MAX_BACKOFF_ENTRIES`]. A refused process that exits never
+/// says `Hello` again, so without these its entry would stay forever, and a
+/// stream of refused processes would grow the table without end.
+#[derive(Default)]
+struct Backoff(HashMap<(u32, Option<i32>), (u32, Instant)>);
+
+impl Backoff {
+    /// Records a refusal for `key` at `now` and returns its streak.
+    fn refused(&mut self, key: (u32, Option<i32>), now: Instant) -> u32 {
+        if self.0.len() >= MAX_BACKOFF_ENTRIES && !self.0.contains_key(&key) {
+            self.0
+                .retain(|_, (_, at)| now.saturating_duration_since(*at) < BACKOFF_FORGET);
+            if self.0.len() >= MAX_BACKOFF_ENTRIES {
+                // Still full of recent refusals: start everyone over. The
+                // connection limit per user (§10) still holds.
+                self.0.clear();
+            }
+        }
+        let (streak, at) = self.0.entry(key).or_insert((0, now));
+        if now.saturating_duration_since(*at) >= BACKOFF_FORGET {
+            *streak = 0;
+        }
+        *streak = streak.saturating_add(1);
+        *at = now;
+        *streak
+    }
+
+    fn clear(&mut self, key: (u32, Option<i32>)) {
+        self.0.remove(&key);
+    }
+}
 
 /// The daemon.
 pub struct Server {
@@ -41,7 +157,7 @@ pub struct Server {
     backoff_base: Duration,
     connections: Mutex<HashMap<u32, usize>>,
     refused: Mutex<HashMap<(u32, String), u32>>,
-    backoff_streaks: Mutex<HashMap<(u32, Option<i32>), u32>>,
+    backoff_streaks: Mutex<Backoff>,
 }
 
 fn error(code: ErrorCode, message: impl Into<String>) -> Response {
@@ -91,19 +207,14 @@ impl Server {
             backoff_base,
             connections: Mutex::new(HashMap::new()),
             refused: Mutex::new(HashMap::new()),
-            backoff_streaks: Mutex::new(HashMap::new()),
+            backoff_streaks: Mutex::new(Backoff::default()),
         })
     }
 
     /// Computes and sleeps the progressive back-off for a refused request
     /// from `peer`, returning the delay applied (§10).
     fn apply_backoff(&self, peer: &Peer) -> Duration {
-        let streak = {
-            let mut map = lock(&self.backoff_streaks);
-            let n = map.entry((peer.uid, peer.pid)).or_default();
-            *n = n.saturating_add(1);
-            *n
-        };
+        let streak = lock(&self.backoff_streaks).refused((peer.uid, peer.pid), Instant::now());
         if self.backoff_base.is_zero() {
             return Duration::ZERO;
         }
@@ -117,7 +228,7 @@ impl Server {
     }
 
     fn clear_backoff(&self, peer: &Peer) {
-        lock(&self.backoff_streaks).remove(&(peer.uid, peer.pid));
+        lock(&self.backoff_streaks).clear((peer.uid, peer.pid));
     }
 
     /// Appends one event to `uid`'s log (§11).
@@ -270,10 +381,12 @@ impl Server {
                 succession_signature,
                 environment,
             } => {
-                if protocol != PROTOCOL {
+                if !(MIN_PROTOCOL..=PROTOCOL).contains(&protocol) {
                     return reply(error(
                         ErrorCode::ProtocolMismatch,
-                        format!("this daemon speaks protocol {PROTOCOL}"),
+                        format!(
+                            "this daemon speaks protocol {MIN_PROTOCOL}..={PROTOCOL}, not {protocol}"
+                        ),
                     ));
                 }
                 if environment.len() > MAX_ENVIRONMENT {
@@ -358,6 +471,46 @@ impl Server {
                 }
             };
         let label = log::vault_label(Some(&ident.app), &ident.vault);
+
+        // Prove the process the daemon inspected is the one on the socket
+        // (§7): it must return a fresh nonce in a message whose kernel-stamped
+        // pid and uid are the inspected ones. A process that connected, exec'd
+        // a genuine binary and then let another process speak can't, because
+        // that other process's messages carry its own pid. Done before any
+        // vault state is created for the caller, and every reply from here on
+        // echoes the confirm frame's id.
+        let session_id = match self.confirm_caller(stream, id, &peer) {
+            Ok(confirm_id) => confirm_id,
+            Err(fail) => {
+                self.log_hello(
+                    &peer,
+                    &label,
+                    &ident.binary,
+                    "refused",
+                    &[("check", fail.reason.as_str())],
+                );
+                if !is_key_vault(&ident.vault) || self.store.vault_exists(peer.uid, &ident.vault) {
+                    *lock(&self.refused)
+                        .entry((peer.uid, ident.vault.clone()))
+                        .or_default() += 1;
+                }
+                self.apply_backoff(&peer);
+                return match fail.id {
+                    // The caller sent a confirm frame; answer it on its id.
+                    Some(cid) => write_frame(
+                        &mut &*stream,
+                        &Frame {
+                            id: cid,
+                            body: error(ErrorCode::NotAllowed, fail.reason),
+                        },
+                    ),
+                    // Nothing well-formed to answer: close the connection.
+                    None => Ok(()),
+                };
+            }
+        };
+        let reply = |body: Response| write_frame(&mut &*stream, &Frame { id: session_id, body });
+
         let half = match self.open_vault(&peer, &ident) {
             Ok(Ok(half)) => half,
             Ok(Err(refused)) => {
@@ -382,7 +535,7 @@ impl Server {
             .remove(&(peer.uid, ident.vault.clone()))
             .unwrap_or(0);
         let mut welcome = Frame {
-            id,
+            id: session_id,
             body: Response::Welcome {
                 protocol: PROTOCOL,
                 app: ident.app.clone(),
@@ -414,10 +567,65 @@ impl Server {
 
         stream.set_read_timeout(None)?;
         while let Some(frame) = read_frame::<_, Request>(&mut io)? {
-            let body = self.handle(&peer, &ident, frame.body);
+            let body = self.handle(&peer, &ident, &half, frame.body);
             write_frame(&mut io, &Frame { id: frame.id, body })?;
         }
         Ok(())
+    }
+
+    /// The challenge/confirm step (§7). Sends a fresh nonce, then reads one
+    /// message and checks the credentials the kernel stamped on it: the
+    /// sender's pid and uid must be the ones the daemon inspected, and the
+    /// body must be `Confirm` carrying the same nonce. Returns the confirm
+    /// frame's id, which the rest of the session echoes.
+    ///
+    /// Skipped for a caller with no pinned process (a development daemon's
+    /// test fallback, or a Peer built by hand in a unit test): there is
+    /// nothing inspected to attest against. The real daemon always inspects
+    /// through a pidfd, so it always confirms.
+    fn confirm_caller(
+        &self,
+        stream: &UnixStream,
+        challenge_id: u32,
+        peer: &Peer,
+    ) -> Result<u32, ConfirmFail> {
+        let (Some(_), Some(want_pid)) = (&peer.pidfd, peer.pid) else {
+            return Ok(challenge_id);
+        };
+        let mut nonce = [0u8; CHALLENGE_NONCE_LEN];
+        getrandom::fill(&mut nonce)
+            .map_err(|e| ConfirmFail::closed(format!("no randomness: {e}")))?;
+        vaultorno_inspect::set_passcred(stream).map_err(|e| {
+            ConfirmFail::closed(format!("can't ask for the caller's credentials: {e}"))
+        })?;
+        write_frame(
+            &mut &*stream,
+            &Frame {
+                id: challenge_id,
+                body: Response::Challenge {
+                    nonce: nonce.to_vec(),
+                },
+            },
+        )
+        .map_err(|e| ConfirmFail::closed(e.to_string()))?;
+
+        // The confirm frame is a few dozen bytes; one message carries it.
+        let mut buf = vec![0u8; 4 + 1024];
+        let (n, creds) = vaultorno_inspect::recv_with_peer_creds(stream, &mut buf)
+            .map_err(|e| ConfirmFail::closed(format!("reading the confirmation: {e}")))?;
+        if n == 0 {
+            return Err(ConfirmFail::closed(
+                "the caller closed the connection before confirming".into(),
+            ));
+        }
+        let frame = parse_frame(&buf[..n]).map_err(ConfirmFail::closed)?;
+        check_confirmation(want_pid, peer.uid, &nonce, creds, &frame.body).map_err(|reason| {
+            ConfirmFail {
+                id: Some(frame.id),
+                reason,
+            }
+        })?;
+        Ok(frame.id)
     }
 
     /// Creates the vault if needed (within the vault limit) and returns its
@@ -440,16 +648,20 @@ impl Server {
         Ok(Ok(self.store.daemon_half(&lock, peer.uid, &ident.vault)?))
     }
 
-    fn handle(&self, peer: &Peer, ident: &Identity, request: Request) -> Response {
+    /// `half` is the daemon's half this connection was given in `Welcome`.
+    fn handle(&self, peer: &Peer, ident: &Identity, half: &[u8; 32], request: Request) -> Response {
         // Get and Put are logged; List shows nothing Hello didn't grant.
         let logged = match &request {
             Request::Get { locker } => Some(("get", locker.clone())),
             Request::Put { locker, .. } => Some(("put", locker.clone())),
-            Request::Hello { .. } | Request::List => None,
+            Request::Hello { .. } | Request::Confirm { .. } | Request::List => None,
         };
         let result = match request {
-            Request::Hello { .. } => {
-                return error(ErrorCode::ProtocolMismatch, "already said hello");
+            Request::Hello { .. } | Request::Confirm { .. } => {
+                return error(
+                    ErrorCode::ProtocolMismatch,
+                    "hello and confirm come once, before anything else",
+                );
             }
             Request::List => self.list(peer, ident),
             Request::Get { locker } => self.get(peer, ident, &locker),
@@ -457,7 +669,7 @@ impl Server {
                 locker,
                 data,
                 expected,
-            } => self.put(peer, ident, &locker, &data, expected),
+            } => self.put(peer, ident, half, &locker, &data, expected),
         };
         let resp = result.unwrap_or_else(|e| error(ErrorCode::Storage, e.to_string()));
         if let Some((request, locker)) = &logged {
@@ -561,6 +773,7 @@ impl Server {
         &self,
         peer: &Peer,
         ident: &Identity,
+        half: &[u8; 32],
         locker: &str,
         data: &[u8],
         expected: u64,
@@ -590,6 +803,22 @@ impl Server {
         }
 
         let lock = self.store.lock_vault(peer.uid, &ident.vault)?;
+        // The client sealed `data` under a key made with the half this
+        // connection was given. If the vault no longer has that half (the
+        // sweep deleted it as stale, or `forget` emptied it, while the app
+        // stayed connected), the locker would be written under a key no
+        // later connection can make, and read as `KeyMismatch` forever.
+        // Refuse instead, and don't create a new half here: the app reopens.
+        let same_half = self
+            .store
+            .existing_daemon_half(&lock, peer.uid, &ident.vault)?
+            .is_some_and(|current| current.iter().zip(half).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0);
+        if !same_half {
+            return Ok(error(
+                ErrorCode::VaultChanged,
+                "this vault was deleted or emptied after this connection opened it; open it again",
+            ));
+        }
         let now = self.clock.now();
         let current = self.live(&lock, peer, ident, locker, now)?;
         let current_revision = current.as_ref().map_or(0, |(h, _)| h.revision);
@@ -709,5 +938,110 @@ fn new_revision(previous: u64) -> io::Result<u64> {
         if r != 0 && r != previous {
             return Ok(r);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        BACKOFF_FORGET, Backoff, CHALLENGE_NONCE_LEN, MAX_BACKOFF_ENTRIES, check_confirmation,
+    };
+    use std::time::{Duration, Instant};
+    use vaultorno_client::protocol::Request;
+
+    /// Streaks grow per process, start over after a quiet spell or a
+    /// success, and the table never outgrows its cap (§10).
+    #[test]
+    fn backoff_streaks_are_bounded() {
+        let t0 = Instant::now();
+        let mut b = Backoff::default();
+        assert_eq!(b.refused((1000, Some(7)), t0), 1);
+        assert_eq!(b.refused((1000, Some(7)), t0), 2);
+        // Another process has its own streak.
+        assert_eq!(b.refused((1000, Some(8)), t0), 1);
+        // Quiet for long enough: it starts over.
+        let later = t0 + BACKOFF_FORGET;
+        assert_eq!(b.refused((1000, Some(7)), later), 1);
+        // A success clears it.
+        b.clear((1000, Some(7)));
+        assert_eq!(b.refused((1000, Some(7)), later), 1);
+
+        // Many short-lived refused processes: old ones are dropped first...
+        let mut b = Backoff::default();
+        for pid in 0..MAX_BACKOFF_ENTRIES as i32 {
+            b.refused((1000, Some(pid)), t0);
+        }
+        assert_eq!(b.0.len(), MAX_BACKOFF_ENTRIES);
+        b.refused((1000, Some(-1)), later);
+        assert_eq!(b.0.len(), 1, "the stale entries went");
+        // ...and a table full of recent ones starts over rather than grow.
+        let mut b = Backoff::default();
+        for pid in 0..(3 * MAX_BACKOFF_ENTRIES) as i32 {
+            b.refused((1000, Some(pid)), t0 + Duration::from_millis(1));
+            assert!(b.0.len() <= MAX_BACKOFF_ENTRIES);
+        }
+    }
+
+    const PID: i32 = 4321;
+    const UID: u32 = 1000;
+
+    fn confirm(nonce: &[u8]) -> Request {
+        Request::Confirm {
+            nonce: nonce.to_vec(),
+        }
+    }
+
+    /// The whole point (§7): a confirmation accepted only when its kernel-
+    /// stamped pid is the one the daemon inspected. The connect-then-exec
+    /// bypass is exactly `creds.pid != want_pid` here: the daemon inspected
+    /// the connector, but a message from any other process carries that
+    /// process's pid.
+    #[test]
+    fn only_the_inspected_pid_may_confirm() {
+        let nonce = [7u8; CHALLENGE_NONCE_LEN];
+        // The inspected process itself, with the right nonce: accepted.
+        assert!(
+            check_confirmation(PID, UID, &nonce, Some((PID, UID)), &confirm(&nonce)).is_ok()
+        );
+        // Another process sharing the socket (the attack): its own pid is
+        // stamped on the message, so it is refused however right the nonce.
+        let err =
+            check_confirmation(PID, UID, &nonce, Some((PID + 1, UID)), &confirm(&nonce)).unwrap_err();
+        assert!(err.contains("not the inspected pid"), "{err}");
+    }
+
+    #[test]
+    fn a_wrong_uid_nonce_or_body_is_refused() {
+        let nonce = [7u8; CHALLENGE_NONCE_LEN];
+        // Right pid, wrong user.
+        assert!(
+            check_confirmation(PID, UID, &nonce, Some((PID, UID + 1)), &confirm(&nonce))
+                .unwrap_err()
+                .contains("not 1000")
+        );
+        // Right pid and user, wrong nonce.
+        assert!(
+            check_confirmation(PID, UID, &nonce, Some((PID, UID)), &confirm(&[0u8; CHALLENGE_NONCE_LEN]))
+                .unwrap_err()
+                .contains("nonce doesn't match")
+        );
+        // A truncated nonce can't pass by being a prefix.
+        assert!(
+            check_confirmation(PID, UID, &nonce, Some((PID, UID)), &confirm(&nonce[..16]))
+                .unwrap_err()
+                .contains("nonce doesn't match")
+        );
+        // No credentials at all (SO_PASSCRED somehow absent): refused.
+        assert!(
+            check_confirmation(PID, UID, &nonce, None, &confirm(&nonce))
+                .unwrap_err()
+                .contains("no credentials")
+        );
+        // The second message wasn't a confirmation.
+        assert!(
+            check_confirmation(PID, UID, &nonce, Some((PID, UID)), &Request::List)
+                .unwrap_err()
+                .contains("wasn't a confirmation")
+        );
     }
 }
