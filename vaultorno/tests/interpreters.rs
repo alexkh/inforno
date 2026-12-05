@@ -1,12 +1,16 @@
 //! An interpreter is never an app (design doc §5): every script it runs
-//! would share its identity. The daemon refuses one at inspection, before
-//! any statement or manifest is looked at, so nothing can vouch for it.
+//! would share its identity, so nothing can vouch for one. When the caller
+//! brings an app's signed statement, the refusal names that app's vault, so
+//! the attempt is counted there and the app warns its user (§10, §15).
 
 use std::path::PathBuf;
 
+use ssh_key::private::Ed25519Keypair;
+use ssh_key::{HashAlg, LineEnding, PrivateKey, SshSig};
 use vaultorno::identity::{
     FakeInspector, Identify, ManifestIdentity, Peer, Refusal, SignedIdentity,
 };
+use vaultorno::signing::{KeyFingerprint, STATEMENT_NAMESPACE};
 use vaultorno_client::time::{Clock, DAY, SystemClock, format_rfc3339};
 use vaultorno_inspect::Inspected;
 
@@ -82,4 +86,33 @@ fn an_app_passes_and_interpreters_are_refused() {
             );
         }
     }
+}
+
+/// The likeliest thief: a script sending an app's statement, copied from
+/// next to the app, with its valid signature. Refused, and counted against
+/// the app's own vault.
+#[test]
+fn a_script_with_an_apps_copied_statement_is_refused_against_that_vault() {
+    let state = tempfile::tempdir().unwrap();
+    let now = SystemClock.now();
+    let key = PrivateKey::from(Ed25519Keypair::from_seed(&[9; 32]));
+    let text = statement(now);
+    let signature = SshSig::sign(&key, STATEMENT_NAMESPACE, HashAlg::Sha512, text.as_bytes())
+        .unwrap()
+        .to_pem(LineEnding::LF)
+        .unwrap();
+    let apps_vault = KeyFingerprint::of(key.public_key()).hex();
+
+    let fake = FakeInspector::new();
+    fake.set_default(inspected("/usr/bin/python3.13"));
+    let ident = SignedIdentity::new(
+        ManifestIdentity::new(fake, true).without_manifests(),
+        state.path(),
+    );
+    let peer = Peer::without_pidfd(UID, Some(4321));
+    let refusal = ident
+        .identify(&peer, Some(&text), Some(&signature), None, now)
+        .unwrap_err();
+    assert!(refusal.message.contains("is an interpreter"), "{}", refusal.message);
+    assert_eq!(refusal.vault.as_deref(), Some(apps_vault.as_str()));
 }

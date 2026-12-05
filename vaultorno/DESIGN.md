@@ -545,9 +545,12 @@ that is evaluated.
   share their identity. A statement for one would open its vault to any
   script the user runs, while `vaultorno status` and the app's own report
   showed full protection. The daemon refuses an executable with an
-  interpreter's name, or the dynamic loader's, at inspection, before any
-  statement or manifest is read; signing tools (`sign.sh`, Inforno's
-  `xtask`) and `vaultorno check` refuse it too. The list
+  interpreter's name, or the dynamic loader's, whatever vouches for it. It
+  does so once it knows which vault the caller wants (after a statement's
+  signature checks out), so a script that sends an app's copied statement
+  is counted against that app's vault and the app warns its user (§10,
+  §15). Signing tools (`sign.sh`, Inforno's `xtask`) and `vaultorno check`
+  refuse an interpreter too. The list
   (`vaultorno_client::names::INTERPRETERS`) has only names that clearly
   belong to an interpreter, with an optional version (`python3.12`), so an
   app called, say, `dash` isn't refused for a shell's name.
@@ -857,8 +860,9 @@ version of `inforno_core::vault`; both layers reuse it.
    - confirms through the pidfd that the process is still alive, which
      rules out process-ID reuse.
 
-   The daemon then refuses an executable with an interpreter's name, whatever
-   vouches for it (§5).
+   The daemon refuses an executable with an interpreter's name, whatever
+   vouches for it, once step 4 has found the vault the caller wants, so the
+   attempt counts against that vault (§5).
 4. **Identity, in this order:**
    - **Signed statement:** the client sends a statement and its signature
      in `Hello` (§5). The daemon verifies the signature for namespace

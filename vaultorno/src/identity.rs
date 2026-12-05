@@ -111,6 +111,26 @@ fn refused(vault: Option<String>, message: impl Into<String>) -> Refusal {
     }
 }
 
+/// An interpreter is never an app (§5): every script it runs would share its
+/// identity, so nothing may vouch for one. Called once the caller has named
+/// the vault it wants (a statement whose signature checks out, or a matching
+/// manifest), so the attempt counts against that vault and the app can warn
+/// its user (§10, §15): a script that sends an app's copied statement is the
+/// likeliest thief of all.
+fn refuse_interpreter(inspected: &Inspected, vault: Option<String>) -> Result<(), Refusal> {
+    match inspected.exe_path.file_name().and_then(|n| n.to_str()) {
+        Some(name) if is_interpreter(name) => Err(refused(
+            vault,
+            format!(
+                "{} is an interpreter: every script it runs would share its identity, \
+                 so it can't be an app (§5)",
+                inspected.exe_path.display()
+            ),
+        )),
+        _ => Ok(()),
+    }
+}
+
 fn unavailable(vault: Option<String>, message: impl Into<String>) -> Refusal {
     Refusal {
         vault,
@@ -351,6 +371,7 @@ impl ManifestIdentity {
                 }
 
                 // Matched! Now verify binary ownership/permissions, env, and ptrace_scope.
+                refuse_interpreter(inspected, Some(vault.clone()))?;
                 check_safe_path(bin_path, &self.root_dir, self.trusted_uid, true)
                     .map_err(|msg| refused(Some(vault.clone()), msg))?;
 
@@ -399,21 +420,6 @@ impl ManifestIdentity {
                         ),
                     ));
                 }
-                // An interpreter runs whatever script it's given, so its
-                // identity is every script's (§5). Refused whatever vouches
-                // for it, statement or manifest.
-                if let Some(name) = inspected.exe_path.file_name().and_then(|n| n.to_str())
-                    && is_interpreter(name)
-                {
-                    return Err(refused(
-                        None,
-                        format!(
-                            "{} is an interpreter: every script it runs would share its \
-                             identity, so it can't be an app (§5)",
-                            inspected.exe_path.display()
-                        ),
-                    ));
-                }
                 Ok(Some(inspected))
             }
             Err(inspect_err) => {
@@ -434,6 +440,7 @@ impl ManifestIdentity {
         signature: Option<&str>,
         now: u64,
     ) -> Result<Identity, Refusal> {
+        refuse_interpreter(inspected, None)?;
         if let Some(ident) = self.match_manifest(inspected, &peer.environment)? {
             return Ok(ident);
         }
@@ -613,6 +620,7 @@ impl SignedIdentity {
         let checked = Statement::parse(text)
             .and_then(|s| s.check(now))
             .map_err(|e| refused(hint(), e.0))?;
+        refuse_interpreter(inspected, hint())?;
         let actual = inspected.sha256_hex();
         if checked.sha256 != actual {
             return Err(refused(

@@ -33,6 +33,11 @@ something fails. An app doesn't need it; leave it out if you copy an example.
 Versions are set once, under `[workspace.dependencies]` in
 `vaultorno_examples/Cargo.toml`.
 
+`attack_demos/` is apart from the workspace: four Python scripts that play
+malware running as the user, trying to steal an API key from a dotfile, from
+the system's own stores, and from vaultorno. Its `README.md` says how to run
+them, for a talk or to see the threat model from the other side.
+
 ## The rule every example follows
 
 **The program that vaultorno identified must use the secret itself.**
