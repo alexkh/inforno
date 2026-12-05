@@ -155,7 +155,8 @@ By design, therefore:
 - Anything that steers the genuine app beyond what the daemon checks (§7):
   config files, arguments, environment variables not on the reject list, and
   code the app loads from user-writable places. Apps must handle those
-  (§13).
+  (§13). That includes scripts: an interpreter is refused as an app (§5),
+  but an app that runs code it reads from the home folder can't be caught.
 - Malware written for one setup that wins a race, e.g. replacing a freshly
   built binary before the developer signs it (§8).
 - On Windows, programs running as the user reading or changing the app's
@@ -530,6 +531,34 @@ identity (§7). Its vault is `pkg_<app>`, separate from any signed vault. A
 manifest is part of the package that ships it, like a `.desktop` file; it is
 not machine configuration.
 
+### What a statement or manifest vouches for
+
+A statement or manifest names one executable by its hash, and in doing so
+asserts that **the executable runs only its own code**. The daemon checks
+what it can of that: the code mapped into the process comes from root's
+files (§7.5), and no variable that loads foreign code is set. It can't see
+code a program reads as data and then runs: scripts, plugins, configuration
+that is evaluated.
+
+- **An interpreter is never an app.** `python3`, `node`, `bash` and the like
+  run whatever script they're handed, so every script on the machine would
+  share their identity. A statement for one would open its vault to any
+  script the user runs, while `vaultorno status` and the app's own report
+  showed full protection. The daemon refuses an executable with an
+  interpreter's name, or the dynamic loader's, at inspection, before any
+  statement or manifest is read; signing tools (`sign.sh`, Inforno's
+  `xtask`) and `vaultorno check` refuse it too. The list
+  (`vaultorno_client::names::INTERPRETERS`) has only names that clearly
+  belong to an interpreter, with an optional version (`python3.12`), so an
+  app called, say, `dash` isn't refused for a shell's name.
+- **The list is a guard against a mistake, not the rule.** A compiled app
+  that loads plugins, Lua or Python from the user's home folder, or runs a
+  script the user can edit, has the same flaw, and no list can name it.
+  Don't sign such an app: its statement would vouch for code nobody
+  signed. A script-based app can use vaultorno only once it is its own
+  executable with all its code inside it or in root's folders, e.g. a
+  native binary that embeds an isolated interpreter and its scripts.
+
 ### Parsing
 
 - **JSON** with `serde_json` into typed structs that refuse unknown fields.
@@ -827,6 +856,9 @@ version of `inforno_core::vault`; both layers reuse it.
      process ID or user ID from another namespace means something else;
    - confirms through the pidfd that the process is still alive, which
      rules out process-ID reuse.
+
+   The daemon then refuses an executable with an interpreter's name, whatever
+   vouches for it (§5).
 4. **Identity, in this order:**
    - **Signed statement:** the client sends a statement and its signature
      in `Hello` (§5). The daemon verifies the signature for namespace

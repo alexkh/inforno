@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use ssh_key::PublicKey;
-use vaultorno_client::names::is_valid_name;
+use vaultorno_client::names::{is_interpreter, is_valid_name};
 use vaultorno_client::protocol::{
     DEFAULT_MANIFESTS_DIR, Grant, Manifest, Statement, SuccessionStatement, find_rejected_env,
 };
@@ -396,6 +396,21 @@ impl ManifestIdentity {
                         format!(
                             "inspected process uid {} doesn't match peer uid {}",
                             inspected.uid, peer.uid
+                        ),
+                    ));
+                }
+                // An interpreter runs whatever script it's given, so its
+                // identity is every script's (§5). Refused whatever vouches
+                // for it, statement or manifest.
+                if let Some(name) = inspected.exe_path.file_name().and_then(|n| n.to_str())
+                    && is_interpreter(name)
+                {
+                    return Err(refused(
+                        None,
+                        format!(
+                            "{} is an interpreter: every script it runs would share its \
+                             identity, so it can't be an app (§5)",
+                            inspected.exe_path.display()
                         ),
                     ));
                 }

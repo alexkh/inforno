@@ -84,6 +84,13 @@ statement is valid (at most 180 days). It sits next to the executable as
 `ssh-keygen -Y sign -n vaultorno/statement`. The signing key *is* the app:
 another key opens another, empty vault.
 
+**Scripts can't be apps.** The daemon identifies the executable, and for a
+script that's the interpreter (`python3`, `node`, `bash`), which every
+script shares; it refuses interpreters outright. Likewise, don't sign an
+app that runs code from places the user can write to, such as plugins or
+scripts in the home folder: the statement would vouch for code nobody
+signed (`DESIGN.md` §5).
+
 A statement names one exact executable, so every build needs signing
 again. vaultorno's examples have `sign.sh`, a short script to copy; a Rust
 workspace can sign from its build tool, as Inforno's `xtask` does.

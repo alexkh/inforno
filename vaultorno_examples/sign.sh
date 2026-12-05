@@ -100,6 +100,15 @@ for spec in "${SPECS[@]}"; do
   fi
   exe=$release/$bin
   [[ -f $exe ]] || die "$exe isn't built: cargo build --release, in $here"
+  # The daemon refuses an interpreter as an app (§5): every script it runs
+  # would share its identity. Keep in step with vaultorno_client's
+  # names::INTERPRETERS.
+  name=$(basename "$(readlink -f "$exe")")
+  name=${name,,}
+  if [[ $name =~ ^(python|pypy|perl|ruby|node|nodejs|deno|php|lua|luajit|java|tclsh|rscript|guile|pwsh|sh|bash|zsh|ksh|mksh|csh|tcsh|busybox)([.-]?[0-9][0-9.]*)?$ ||
+        $name == ld-linux* || $name == ld-musl* || $name == ld.so ]]; then
+    die "$exe is an interpreter ($name): every script it runs would share its identity, so vaultorno refuses it as an app"
+  fi
 
   key=$keys/$app
   if [[ ! -f $key ]]; then

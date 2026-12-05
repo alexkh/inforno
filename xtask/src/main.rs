@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 use vaultorno_client::signature::{
     KeyFingerprint, STATEMENT_NAMESPACE, parse_key_line, verify_signature,
 };
-use vaultorno_client::names::is_valid_name;
+use vaultorno_client::names::{is_interpreter, is_valid_name};
 use vaultorno_client::protocol::{Access, LockerGrant, MAX_STATEMENT_DAYS, Statement};
 use vaultorno_client::time::{Clock, DAY, SystemClock, format_date, format_rfc3339};
 
@@ -149,6 +149,14 @@ fn run(opts: &Options, build: bool) -> Result<(), String> {
                 package.name,
                 package.manifest.display(),
                 bad.replace('-', "_")
+            ));
+        }
+        if let Some(bad) = package.bins.iter().find(|b| is_interpreter(b)) {
+            return Err(format!(
+                "binary {bad:?} of package {} has an interpreter's name, which vaultorno \
+                 refuses as an app (§5); rename it in {}",
+                package.name,
+                package.manifest.display()
             ));
         }
         members.push((package, *lockers));
