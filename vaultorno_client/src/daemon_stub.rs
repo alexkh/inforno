@@ -15,7 +15,9 @@ pub(crate) struct Welcome {
     pub binary: String,
     pub level: String,
     pub sealer: String,
-    pub statement_expires: Option<u64>,
+    /// Unix seconds; 0 for none (a package manifest), as in
+    /// `daemon_backend.rs`, whose place this takes on Windows.
+    pub statement_expires: u64,
     pub refused: u32,
 }
 
