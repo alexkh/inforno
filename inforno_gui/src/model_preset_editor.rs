@@ -374,11 +374,12 @@ fn render_view_mode(ui: &mut egui::Ui, state: &mut State) {
                 if s { t!("yes").to_string() } else { t!("no").to_string() }
             }));
 
-            if preset.chat_router == ChatRouter::Openrouter {
-                let current_nickname = preset.options.openrouter_custom_url
-                    .clone()
-                    .unwrap_or_else(|| "Authentic Openrouter".to_string());
-                row("Backend:", current_nickname);
+            // Custom endpoints are gone: a preset that still names one
+            // doesn't send until it is edited.
+            if preset.chat_router == ChatRouter::Openrouter
+                && let Some(nickname) = &preset.options.openrouter_custom_url
+            {
+                row("Backend:", format!("{nickname} (a custom endpoint, no longer supported: edit the preset)"));
             }
         });
     }
@@ -907,42 +908,22 @@ pub fn render_common_options(
     substate: &mut ModelPresetEditorState,
     original_options: &ModelOptions,
 ) {
-    // --- Custom URL for OpenRouter ---
-    if substate.edited_preset.chat_router == ChatRouter::Openrouter {
-        ui.horizontal(|ui| {
-            ui.label("Backend:");
-
-            // Visualizing the original value
-            let orig_text = match &original_options.openrouter_custom_url {
-                Some(nickname) => nickname.clone(),
-                None => "Authentic Openrouter".to_string(),
-            };
-            show_original_value(ui, orig_text);
-
-            // Manual Revert Button
-            if ui.button("⟲").on_hover_text(t!("revert_to_initial_tooltip")).clicked() {
-                substate.edited_preset.options.openrouter_custom_url = original_options.openrouter_custom_url.clone();
+    // --- A custom endpoint from an earlier version ---
+    // Custom endpoints are gone, and a preset that still names one doesn't
+    // send (inforno_core::openr). Sending it to OpenRouter instead is the
+    // user's decision, made here.
+    if substate.edited_preset.chat_router == ChatRouter::Openrouter
+        && let Some(nickname) = substate.edited_preset.options.openrouter_custom_url.clone()
+    {
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(err_color(), format!(
+                "This preset was set to the custom endpoint '{nickname}'. This version of \
+                 Inforno has no custom endpoints, so the preset doesn't send."
+            ));
+            if ui.button("Use OpenRouter instead").clicked() {
+                substate.edited_preset.options.openrouter_custom_url = None;
                 substate.router_changed = true;
             }
-
-            let configs = inforno_core::common::get_custom_openr_configs();
-            let current_nickname = substate.edited_preset.options.openrouter_custom_url
-                .clone()
-                .unwrap_or_else(|| "Authentic Openrouter".to_string());
-
-            egui::ComboBox::from_id_salt("openr_backend_select")
-                .selected_text(&current_nickname)
-                .show_ui(ui, |ui| {
-                    if ui.selectable_value(&mut substate.edited_preset.options.openrouter_custom_url, None, "Authentic Openrouter").changed() {
-                        substate.router_changed = true;
-                    }
-                    for cfg in configs {
-                        // Store the nickname instead of the URL
-                        if ui.selectable_value(&mut substate.edited_preset.options.openrouter_custom_url, Some(cfg.nickname.clone()), cfg.nickname).changed() {
-                            substate.router_changed = true;
-                        }
-                    }
-                });
         });
     }
 

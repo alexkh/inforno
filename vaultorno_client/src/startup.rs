@@ -1,6 +1,10 @@
 //! What an app does first thing in `main`, while it is still its only
 //! thread (design doc §13). In this order:
 //!
+//! 0. Refuse to run with a connection to vaultorno as its standard input,
+//!    output or error. The daemon takes `Confirm` from whichever message
+//!    the inspected process writes to the connection (§7.7), and to the
+//!    kernel a line printed to such a standard output is one.
 //! 1. Record the names of the variables it was started with, which the
 //!    client sends in `Hello` (§7.5). They come from `/proc/self/environ`,
 //!    which a non-dumpable process can no longer open (it then belongs to
@@ -120,17 +124,35 @@ fn read_proc_environ() -> Result<Vec<String>, String> {
 #[cfg(target_os = "linux")]
 mod linux {
     use std::fs;
+    use std::io;
+    use std::os::fd::{AsFd, BorrowedFd};
     use std::os::unix::fs::MetadataExt;
+    use std::os::unix::net::UnixStream;
     use std::path::Path;
 
     use super::{NETWORK_ENV, STARTED, Startup, read_proc_environ};
     use crate::Error;
+    use crate::protocol::DEFAULT_SOCKET;
 
     /// Where the system's Vulkan driver manifests live; the loader's other
     /// places include the home folder.
     const VULKAN_DRIVER_DIRS: &[&str] = &["/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d"];
 
     pub(super) fn run(opts: &Startup<'_>) -> Result<(), Error> {
+        // Before this program prints anything (§7.7).
+        let socket = Path::new(DEFAULT_SOCKET);
+        let stdio = [
+            ("input", connected_to(io::stdin().as_fd(), socket)),
+            ("output", connected_to(io::stdout().as_fd(), socket)),
+            ("error", connected_to(io::stderr().as_fd(), socket)),
+        ];
+        if let Some((name, _)) = stdio.iter().find(|(_, on_socket)| *on_socket) {
+            return Err(Error::Startup(format!(
+                "standard {name} is a connection to vaultorno ({DEFAULT_SOCKET}); whatever \
+                 started this program that way could have it confirm a vault for another \
+                 process"
+            )));
+        }
         let threads = fs::read_dir("/proc/self/task")
             .map_err(|e| Error::Startup(format!("can't count this process's threads: {e}")))?
             .count();
@@ -165,6 +187,19 @@ mod linux {
                 })?;
         }
         Ok(())
+    }
+
+    /// Whether `fd` is a Unix socket connected to the one bound at `socket`.
+    /// Anything else, a descriptor that is closed included, isn't.
+    pub(super) fn connected_to(fd: BorrowedFd<'_>, socket: &Path) -> bool {
+        let Ok(copy) = fd.try_clone_to_owned() else {
+            return false;
+        };
+        // Asks nothing of the descriptor but its peer's address, which
+        // fails for whatever isn't a connected Unix socket.
+        UnixStream::from(copy)
+            .peer_addr()
+            .is_ok_and(|peer| peer.as_pathname() == Some(socket))
     }
 
     /// The system's driver manifests, joined for `VK_DRIVER_FILES`. With none,
@@ -219,5 +254,33 @@ mod linux {
         }
         // SAFETY: as in `set_env`.
         unsafe { std::env::remove_var(name) }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::os::fd::AsFd;
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    use super::linux::connected_to;
+
+    #[test]
+    fn a_connection_to_the_daemons_socket_is_recognised() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("vaultorno.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let client = UnixStream::connect(&socket).unwrap();
+        let (served, _) = listener.accept().unwrap();
+        assert!(connected_to(client.as_fd(), &socket));
+        // Not the daemon's own end, a connection elsewhere, a pair or a file.
+        assert!(!connected_to(served.as_fd(), &socket));
+        let other = dir.path().join("other.sock");
+        let _elsewhere = UnixListener::bind(&other).unwrap();
+        let stranger = UnixStream::connect(&other).unwrap();
+        assert!(!connected_to(stranger.as_fd(), &socket));
+        let (pair, _end) = UnixStream::pair().unwrap();
+        assert!(!connected_to(pair.as_fd(), &socket));
+        let file = std::fs::File::open("/dev/null").unwrap();
+        assert!(!connected_to(file.as_fd(), &socket));
     }
 }

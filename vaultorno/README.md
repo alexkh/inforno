@@ -5,7 +5,8 @@ app's API keys and tokens per user, opens them only to that app's genuine,
 signed binaries, and never sees them unencrypted. `DESIGN.md` is the
 authority; section numbers (§) refer to it.
 
-**Status:** 0.1, pre-1.0 and not independently audited. Linux with systemd
+**Status:** 0.1.0-rc.1, a release candidate: pre-1.0 and not independently
+audited. Linux with systemd
 only; Windows and macOS are designed, not built (§16). Only disposable data
 belongs in it: lockers expire and have no backup or recovery (§1).
 `SECURITY.md` says how to report a problem.
@@ -54,8 +55,8 @@ from there and give each mode its privileges (§3, §14). It needs systemd
 The crate ships the units in `dist/`, so its source is all you need:
 
 ```sh
-curl -L https://crates.io/api/v1/crates/vaultorno/0.1.0/download | tar xz
-cd vaultorno-0.1.0
+curl -L https://crates.io/api/v1/crates/vaultorno/0.1.0-rc.1/download | tar xz
+cd vaultorno-0.1.0-rc.1
 cargo build --release --locked
 sudo install -m 0755 target/release/vaultorno /usr/bin/vaultorno
 sudo install -m 0644 dist/vaultorno.conf /usr/lib/sysusers.d/vaultorno.conf
@@ -231,5 +232,7 @@ CREDENTIALS_DIRECTORY=$D/credentials target/release/vaultorno daemon \
 - The `fido2` option (Milestone 9).
 - `Vault::reset`.
 - A fuzz target for the statement and manifest parsers (§17).
-- The release pipeline for `inforno-bin`: the release key, and statements
+- The release pipeline for `inforno-bin`: the offline release key, and
+  statements re-signed monthly and shipped with updates (§8). Until then,
+  Inforno is released as source, for the `inforno` package (`watertight`).
 - Inforno's password mode, for machines vaultorno can't serve.

@@ -4,34 +4,25 @@ use std::sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc::Sender};
 use openrouter_rs::{OpenRouterClient, api::chat::*, types::{CompletionsResponse, Effort}};
 use secrecy::ExposeSecret;
 
-use crate::common::{ApiKey, ChatQue, ChatStreamEvent, DbOpenrModel, mask_key_secure};
+use crate::common::{ApiKey, ChatQue, ChatStreamEvent, DbOpenrModel};
 
 fn build_openr_client(query: &ChatQue) -> Result<OpenRouterClient, String> {
-    let mut builder = OpenRouterClient::builder();
-
+    // Custom endpoints are gone: they took their tokens from a variable. A
+    // preset that still names one was made for another server, so it is
+    // refused, never sent to OpenRouter with the saved key instead.
     if let Some(nickname) = &query.preset.options.openrouter_custom_url {
-        // A custom endpoint gets its own token from OPENROUTER_API_URLS, never
-        // a saved key: the environment is attacker-controlled (vaultorno §13).
-        let configs = crate::common::get_custom_openr_configs();
-        let Some(cfg) = configs.iter().find(|c| c.nickname == *nickname) else {
-            // Refuse to execute if the requested nickname isn't locally defined
-            return Err(format!("Custom URL nickname '{}' not found in OPENROUTER_API_URLS environment settings.", nickname));
-        };
-        let token = if cfg.token.trim().is_empty() { "dummy_token" } else { cfg.token.as_str() };
-        println!("using custom endpoint '{}' with key: {}", cfg.nickname, mask_key_secure(token));
-        builder.base_url(cfg.url.as_str());
-        builder.api_key(token);
-    } else {
-        // The saved key goes only to the hosts saved with it.
-        let key = &query.preset.api_key;
-        crate::api_keys::check_host(&key.hosts, crate::api_keys::OPENROUTER_API)?;
-        // print the first two and last two characters of the key in case we are not
-        // sure whether the right key is used
-        println!("using key: {}", mask_key_secure(key.key.expose_secret()));
-        builder.base_url(crate::api_keys::OPENROUTER_API);
-        builder.api_key(key.key.expose_secret());
+        return Err(format!(
+            "This preset was set to the custom endpoint '{nickname}', and this version of \
+             Inforno has no custom endpoints. To send it to OpenRouter instead, edit the preset."
+        ));
     }
 
+    // The saved key goes only to the hosts saved with it.
+    let key = &query.preset.api_key;
+    crate::api_keys::check_host(&key.hosts, crate::api_keys::OPENROUTER_API)?;
+    let mut builder = OpenRouterClient::builder();
+    builder.base_url(crate::api_keys::OPENROUTER_API);
+    builder.api_key(key.key.expose_secret());
     builder.build().map_err(|e| e.to_string())
 }
 
@@ -287,4 +278,27 @@ pub async fn openr_fetch_models(api_key: &ApiKey) -> Result<Vec<DbOpenrModel>,
         .collect();
 
     Ok(db_models)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api_keys::{OPENROUTER, default_hosts};
+
+    #[test]
+    fn a_preset_for_a_custom_endpoint_is_refused() {
+        let mut query = ChatQue::default();
+        query.preset.api_key = ApiKey::new("sk-test".to_string().into(), default_hosts(OPENROUTER));
+        assert!(build_openr_client(&query).is_ok());
+
+        // Never sent to OpenRouter instead.
+        query.preset.options.openrouter_custom_url = Some("lab".into());
+        let refused = build_openr_client(&query).unwrap_err();
+        assert!(refused.contains("'lab'"), "{refused}");
+
+        // And a key with no hosts goes nowhere.
+        query.preset.options.openrouter_custom_url = None;
+        query.preset.api_key = ApiKey::new("sk-test".to_string().into(), Vec::new());
+        assert!(build_openr_client(&query).is_err());
+    }
 }

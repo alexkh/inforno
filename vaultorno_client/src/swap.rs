@@ -1,8 +1,9 @@
-//! Where memory can be written to disk, for `vaultorno status` (design doc
-//! §2, §12): each swap area in `/proc/swaps`, whether Linux encrypts the
-//! device under it, and whether the kernel can hibernate.
+//! Where memory can be written to disk, for `vaultorno status` and for
+//! apps' security reports (design doc §2, §12, §13): each swap area in
+//! `/proc/swaps`, whether Linux encrypts the device under it, and whether
+//! the kernel can hibernate.
 //!
-//! The daemon's memory is locked (`memory.rs`), but apps' memory isn't, and
+//! The daemon's memory is locked (§2), but apps' memory isn't, and
 //! a hibernation image holds all of RAM, locked or not. Swap that isn't
 //! encrypted can therefore put keys on the disk, which is what sealing the
 //! master key to the machine is there to prevent.
@@ -15,7 +16,15 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use rustix::fs::{major, minor};
+/// The major number in a device ID, as Linux packs `st_dev` and `st_rdev`.
+fn major(dev: u64) -> u32 {
+    (((dev >> 32) & 0xffff_f000) | ((dev >> 8) & 0x0000_0fff)) as u32
+}
+
+/// The minor number in a device ID.
+fn minor(dev: u64) -> u32 {
+    (((dev >> 12) & 0xffff_ff00) | (dev & 0x0000_00ff)) as u32
+}
 
 /// Deepest stack of devices followed (a file on LVM on dm-crypt on a
 /// partition is three).
@@ -433,6 +442,24 @@ mod tests {
         assert!(hibernation_line(true, &[zram.clone(), enc.clone()]).contains("goes to encrypted"));
         assert!(hibernation_line(true, &[enc.clone(), plain]).contains("isn't encrypted"));
         assert!(hibernation_line(true, &[enc, unknown]).contains("may not be"));
+    }
+
+    #[test]
+    fn device_ids_are_unpacked() {
+        // The kernel's packing, the other way round.
+        let pack = |major: u64, minor: u64| {
+            (major & 0xffff_f000) << 32
+                | (major & 0x0fff) << 8
+                | (minor & 0xffff_ff00) << 12
+                | (minor & 0xff)
+        };
+        assert_eq!((major(0x0801), minor(0x0801)), (8, 1));
+        // An NVMe partition past minor 255.
+        assert_eq!((major(0x0011_0305), minor(0x0011_0305)), (259, 261));
+        for (a, b) in [(0, 0), (253, 3), (4095, 255), (4096, 256), (0xffff_ffff, 0xffff_ffff)] {
+            let dev = pack(a, b);
+            assert_eq!((u64::from(major(dev)), u64::from(minor(dev))), (a, b));
+        }
     }
 
     #[test]

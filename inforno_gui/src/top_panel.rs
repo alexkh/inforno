@@ -308,6 +308,33 @@ pub fn ui_top_panel(ui: &mut egui::Ui, state: &mut State) {
                 ui.colored_label(err_color(), key_icon);
             }
 
+            // Security report: vaultorno's notices about the saved keys, and
+            // what this machine allows that puts keys at risk. The marker
+            // stands out while there is something to look at; the report
+            // never opens by itself.
+            let attention = crate::security_report::attention(state);
+            if attention > 0 || !state.security_report.items.is_empty() {
+                // "monochrome": the marks take the text color.
+                let marker = if attention > 0 {
+                    RichText::new("⚠ Security")
+                        .family(egui::FontFamily::Name("monochrome".into()))
+                        .color(ui.visuals().warn_fg_color)
+                        .strong()
+                } else {
+                    RichText::new("🛡").family(egui::FontFamily::Name("monochrome".into()))
+                };
+                let security_btn = egui::Button::new(marker)
+                        .selected(state.show_security_report);
+                if ui.add(security_btn)
+                    .on_hover_text(
+                        egui::RichText::new(crate::security_report::summary(attention))
+                        .strong()
+                        .heading()
+                    )
+                    .clicked() {
+                    state.show_security_report = !state.show_security_report;
+                }
+            }
 
             if ui.button("🌙").clicked() {
                 ctx.set_theme(egui::Theme::Dark);

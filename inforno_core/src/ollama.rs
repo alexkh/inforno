@@ -78,12 +78,6 @@ pub async fn do_ollama_chat_sync(
                 return Ok(()); // User cancelled while waiting
             }
 
-            // --- ADD THESE DEBUG LINES ---
-            println!("\n--- DEBUG SYNC RESPONSE ---");
-            println!("{:#?}", response);
-            println!("---------------------------\n");
-            // -----------------------------
-
             let msg = response.message;
             if let Some(thinking) = &msg.thinking {
                 crate::common::emit_text(&tx, &*wakeup, ChatStreamEvent::Reasoning, query.talker_ind, thinking);
@@ -189,12 +183,6 @@ pub async fn do_ollama_chat_stream(
             break;
         }
         
-        // --- DEBUG ---
-        println!("\n--- DEBUG STREAM CHUNK ---");
-        println!("{:#?}", res);
-        println!("--------------------------\n");
-        // -----------------------------
-
         match res {
             Ok(response) => {
                 let msg = response.message;

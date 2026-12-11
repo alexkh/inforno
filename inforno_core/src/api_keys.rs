@@ -61,8 +61,17 @@ const ATTEMPTS: usize = 8;
 
 /// Variables Inforno removes at startup, besides vaultorno_client's
 /// network ones: wgpu's switches that make it ask the Vulkan loader for
-/// validation layers, which the loader also looks for in the home folder.
-const REMOVE_ENV: &[&str] = &["WGPU_VALIDATION", "WGPU_DEBUG", "WGPU_GPU_BASED_VALIDATION"];
+/// validation layers, which the loader also looks for in the home folder,
+/// and the two variables earlier versions took a key and endpoint tokens
+/// from. Inforno no longer reads those, but a shell profile may still set
+/// them, and every program Inforno starts would inherit them.
+const REMOVE_ENV: &[&str] = &[
+    "WGPU_VALIDATION",
+    "WGPU_DEBUG",
+    "WGPU_GPU_BASED_VALIDATION",
+    "OPENROUTER_API_KEY",
+    "OPENROUTER_API_URLS",
+];
 
 /// Inforno's startup steps (vaultorno design doc §13). Call it first thing
 /// in `main`, before the Tokio runtime or anything else starts a thread.
@@ -105,13 +114,18 @@ impl KeysError {
     /// failed ([`is_transient`](Self::is_transient)), or the vault was
     /// deleted or emptied while Inforno held it open (vaultorno's daily sweep
     /// removes one with no filled locker for 90 days; `vaultorno forget`
-    /// empties one). In that case nothing was written, and opening again
-    /// gives a new, empty vault (vaultorno design doc §6, §9).
+    /// empties one). A write then says `VaultChanged` and wrote nothing; a
+    /// read says `KeyMismatch` if another copy of Inforno has filled the new
+    /// vault since. Opening again gives the vault's current key (vaultorno
+    /// design doc §6, §9, §12).
     fn needs_reopen(&self) -> bool {
         self.is_transient()
             || matches!(
                 self,
-                KeysError::Vault(vaultorno_client::Error::VaultChanged(_))
+                KeysError::Vault(
+                    vaultorno_client::Error::VaultChanged(_)
+                        | vaultorno_client::Error::KeyMismatch
+                )
             )
     }
 
@@ -350,15 +364,24 @@ pub fn read_keys(vault: &Vault) -> Result<(BTreeMap<String, SavedKey>, u64), Key
 /// Saves `provider`'s key, or removes it (`None`), and returns when the saved
 /// keys expire, which this never changes. Removing the last key empties the
 /// locker. Keys that no longer decode are replaced rather than kept: they're
-/// disposable.
+/// disposable. So are keys that can't be read at all: sealed under an app
+/// key this vault no longer has (the user's half changed), or damaged.
 pub fn set_key(
     vault: &Vault,
     provider: &str,
     key: Option<&SavedKey>,
 ) -> Result<u64, KeysError> {
     for _ in 0..ATTEMPTS {
-        let current = vault.get(LOCKER)?;
-        let mut keys = decode(current.data.expose_secret()).unwrap_or_default();
+        let (mut keys, revision) = match vault.get(LOCKER) {
+            Ok(current) => (
+                decode(current.data.expose_secret()).unwrap_or_default(),
+                current.revision,
+            ),
+            Err(vaultorno_client::Error::KeyMismatch | vaultorno_client::Error::Corrupt) => {
+                (BTreeMap::new(), locker_revision(vault)?)
+            }
+            Err(e) => return Err(e.into()),
+        };
         match key {
             Some(key) => {
                 keys.insert(provider.to_owned(), key.clone());
@@ -368,13 +391,22 @@ pub fn set_key(
             }
         }
         let bytes = encode(&keys);
-        match vault.put(LOCKER, &bytes, current.revision) {
+        match vault.put(LOCKER, &bytes, revision) {
             Ok(stored) => return Ok(stored.expires),
             Err(vaultorno_client::Error::Conflict) => continue,
             Err(e) => return Err(e.into()),
         }
     }
     Err(vaultorno_client::Error::Conflict.into())
+}
+
+/// The locker's revision, from its header alone; 0 if it's empty.
+fn locker_revision(vault: &Vault) -> Result<u64, KeysError> {
+    Ok(vault
+        .list()?
+        .into_iter()
+        .find(|l| l.name == LOCKER)
+        .map_or(0, |l| l.revision))
 }
 
 /// Replaces every saved key with `key` alone, in a locker emptied and filled
@@ -564,6 +596,12 @@ mod tests {
         assert_eq!(changed.platform_reason(), None);
         assert!(!caller.needs_reopen());
         assert!(!machine.needs_reopen());
+        // A locker sealed under another app key: the vault may have been
+        // forgotten and filled again by another copy of Inforno.
+        let mismatch = KeysError::Vault(Error::KeyMismatch);
+        assert!(mismatch.needs_reopen());
+        assert!(!mismatch.is_transient());
+        assert!(!KeysError::Vault(Error::Corrupt).needs_reopen());
     }
 
     /// `with_vault` opens the vault again and retries once when the vault
@@ -616,6 +654,47 @@ mod tests {
         });
         assert!(matches!(refused, Err(KeysError::Vault(Error::NotAllowed(_)))));
         assert_eq!(opens.get(), 2);
+    }
+
+    /// Saved keys nobody can read any more don't stop new ones being saved.
+    #[test]
+    fn keys_that_cant_be_read_are_replaced() {
+        use std::sync::Arc;
+        use vaultorno_client::time::FakeClock;
+        use vaultorno_client::{Error, FakeSealer, LocalOptions};
+
+        const NOW: u64 = 1_792_108_800; // 2026-10-16
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(FakeClock::new(NOW));
+        // Each sealer has its own key, as after the user's half changed.
+        let open = || {
+            Vault::local(LocalOptions {
+                base: Some(dir.path().join("vaultorno")),
+                sealer: Arc::new(FakeSealer::new()),
+                statement: Some(dev_statement(clock.now()).statement),
+                clock: clock.clone(),
+                ..LocalOptions::new(APP)
+            })
+            .unwrap()
+        };
+        let key = |k: &str| SavedKey::new(OPENROUTER, SecretString::from(k.to_owned()));
+
+        let first = set_key(&open(), OPENROUTER, Some(&key("sk-1"))).unwrap();
+        let vault = open();
+        assert!(matches!(
+            read_keys(&vault),
+            Err(KeysError::Vault(Error::Corrupt))
+        ));
+        // Saving replaces them, in the same 90 days.
+        clock.advance(10 * DAY);
+        assert_eq!(set_key(&vault, OPENROUTER, Some(&key("sk-2"))).unwrap(), first);
+        let (keys, _) = read_keys(&vault).unwrap();
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[OPENROUTER].key.expose_secret(), "sk-2");
+        // Removing one that can't be read empties the locker.
+        let other = open();
+        assert_eq!(set_key(&other, OPENROUTER, None).unwrap(), 0);
+        assert!(read_keys(&other).unwrap().0.is_empty());
     }
 
     #[test]

@@ -18,6 +18,7 @@ use crate::chat::ui_chat;
 use crate::key_manager::ui_key_manager;
 use crate::model_preset_editor::{ModelPresetEditorState, ui_model_preset_editor};
 use crate::realm_config::{RealmConfigState, ui_realm_config};
+use crate::security_report::ui_security_report;
 use crate::side_panel::ui_side_panel;
 use crate::top_panel::ui_top_panel;
 use crate::workflow_editor::{WorkflowEditorState, ui_workflow_editor};
@@ -96,7 +97,7 @@ pub struct MyAppPermanent {
     /// Inforno's vault, opened once in main and kept across reloads.
     pub keys: inforno_core::api_keys::KeyStore,
     /// What startup found out about the vault; every `State::new` copies it
-    /// for the key manager to show.
+    /// for the key manager and the security report to show.
     pub vault_notices: Mutex<Option<Vec<String>>>,
     pub folio: Option<PathBuf>,
     pub active_realm_name: Mutex<Option<String>>,
@@ -150,8 +151,15 @@ pub struct State {
     pub vault_error: Option<String>,
     /// Which vaultorno backend holds saved keys, and until when.
     pub key_storage: crate::key_manager::KeyStorage,
-    /// Startup warnings about the vault, shown in the key manager.
+    /// Startup warnings about the vault, shown in the key manager and in the
+    /// security report.
     pub vault_notices: Vec<String>,
+    /// What this machine allows that puts keys at risk: whether the account
+    /// can become root, and whether swap is encrypted. Every `State::new`
+    /// checks again.
+    pub security_report: inforno_core::security_report::SecurityReport,
+    /// The security report's window, opened from the top panel's marker.
+    pub show_security_report: bool,
     pub preset_editor_state: ModelPresetEditorState,
     pub openr_model_names: Vec<String>,
     pub ollama_model_names: Vec<String>,
@@ -435,9 +443,10 @@ impl State {
         }
 
         // What startup found out about the vault, shown inside the key
-        // manager. The manager doesn't open on its own: a user who never
-        // uses OpenRouter needs no API keys at all. Cloned, not taken, so
-        // the notices are still there after a Folio reload.
+        // manager and the security report. Neither opens on its own (a user
+        // who never uses OpenRouter needs no API keys at all); the top
+        // panel's marker says when there is something to read. Cloned, not
+        // taken, so the notices are still there after a Folio reload.
         let vault_notices = permanent
             .vault_notices
             .lock()
@@ -569,6 +578,8 @@ impl State {
             vault_error,
             key_storage,
             vault_notices,
+            security_report: inforno_core::security_report::SecurityReport::current(),
+            show_security_report: false,
             preset_editor_state: ModelPresetEditorState {
                 ollama_downloading: Arc::new(
                 Mutex::new(OllamaDownloading::default())),
@@ -642,6 +653,8 @@ impl MyApp {
     pub fn new(cc: &eframe::CreationContext<'_>,
             permanent: MyAppPermanent) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
+        // Asked before the file loader: image links only load ordinary files.
+        cc.egui_ctx.add_bytes_loader(Arc::new(crate::image_guard::FileGuard));
         let (tx, rx) = channel();
         let folio = permanent.folio.clone();
         let perma_arc = Arc::new(permanent);
@@ -999,6 +1012,8 @@ impl eframe::App for MyApp {
         ui_side_panel(ui, state);
 
         ui_key_manager(ui, state);
+
+        ui_security_report(ui, state);
 
         ui_model_preset_editor(ui, state);
 

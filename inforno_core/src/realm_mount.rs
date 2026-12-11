@@ -228,7 +228,7 @@ mod tests {
         assert_eq!(err_trunc.kind(), std::io::ErrorKind::PermissionDenied, "Truncation should be denied by FUSE Layer");
 
         // 4c. Arbitrary offset write (e.g. overwriting the start of the file) should fail
-        let mut file_no_append = fs::OpenOptions::new().write(true).open(&append_vpath)?;
+        let file_no_append = fs::OpenOptions::new().write(true).open(&append_vpath)?;
         let err_over = file_no_append.write_at(b"hack", 0).unwrap_err();
         assert_eq!(err_over.raw_os_error(), Some(libc::EINVAL), "Non-EOF write should be denied with EINVAL");
 

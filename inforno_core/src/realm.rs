@@ -1215,104 +1215,332 @@ pub fn get_relative_path(
     file_path.display().to_string()
 }
 
+/// Resolves a path a model wrote in a reply (a code block's file header) to
+/// a file on this machine, for "open in editor", "Quick Merge" and "Undo".
+/// The model chooses the path, so it is confined:
+/// - a virtual path under a Realm mount stays inside that mount's host
+///   folder, and a path hidden from `duty_name` there (a dotfile, unless the
+///   duty's powers override that) gives `None`;
+/// - anything else stays inside `project_root`;
+/// - a host path copied whole is taken only if it lies inside one of those;
+/// - `..`, a root or a drive in the relative part, or a symlink leading out
+///   of the folder, gives `None`.
+///
+/// The `bool` is true when the file was found by name elsewhere in the
+/// folder rather than at the exact path.
 pub fn resolve_filepath(
     realm: &Option<ActiveRealm>,
-    _duty_name: &str,
+    duty_name: &str,
     project_root: &Option<std::path::PathBuf>,
     requested_path: &str
 ) -> Option<(std::path::PathBuf, bool)> {
-    let mut target_root = None;
-    let mut relative_path_str = requested_path.trim();
-
-    // 0. Direct Absolute Path Match (e.g. LLM hallucinates full host path)
-    let raw_path = std::path::Path::new(relative_path_str);
-    if raw_path.is_absolute() && raw_path.exists() && raw_path.is_file() {
-        return Some((raw_path.to_path_buf(), false));
+    let requested = requested_path.trim();
+    if requested.is_empty() {
+        return None;
     }
 
-    // 1. Attempt VFS Translation if we are in a Realm
-    if let Some(active_realm) = realm.as_ref() {
-        for mount in &active_realm.mounts {
-            if relative_path_str.starts_with(&mount.virtual_path) {
-                target_root = Some(mount.host_path.clone());
-                relative_path_str = relative_path_str
-                    .strip_prefix(&mount.virtual_path)
-                    .unwrap_or(relative_path_str)
-                    .trim_start_matches('/');
-                break;
-            }
-        }
-    }
-
-    // 2. Fallback to standard project_root if no valid Realm VFS match was found
-    let root_to_search = target_root.or_else(|| project_root.clone())?;
-
-    // Strip leading slashes so `Path::join` doesn't discard the root_to_search!
-    let safe_rel_path = relative_path_str.trim_start_matches('/');
-    let req_path = std::path::Path::new(safe_rel_path);
-
-    // 3. Standard Exact Match Check
-    let full_path = root_to_search.join(req_path);
-
-    // We return the path even if it doesn't exist yet, because the LLM might be creating a new file.
-    // The `is_file()` check is removed because a non-existent path isn't a file or a directory yet.
-    if !full_path.is_dir() {
-         return Some((full_path, false));
-    }
-
-    let target_name = req_path.file_name()?;
-
-    let mut best_match = None;
-    let mut best_score = -1;
-
-    let mut dirs_to_visit = vec![root_to_search.clone()];
-    let req_components: Vec<_> = req_path.components().rev().collect();
-
-    while let Some(dir) = dirs_to_visit.pop() {
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    let name = path.file_name().unwrap_or_default();
-                    if name != "target" && name != ".git" && name != ".inforno" {
-                        dirs_to_visit.push(path);
-                    }
-                } else if path.is_file() {
-                    let is_match = {
-                        let path_name = path.file_name().unwrap_or_default();
-                        if path_name == target_name {
-                            true
-                        } else {
-                            // fuzzy fallback: if the stem matches exactly!
-                            let path_stem = path.file_stem().unwrap_or_default();
-                            let target_stem = req_path.file_stem().unwrap_or_default();
-                            path_stem == target_stem && !path_stem.is_empty()
-                        }
-                    };
-
-                    if is_match {
-                        let path_components: Vec<_> = path.components().rev().collect();
-                        let mut score = 0;
-                        for (a, b) in req_components.iter().zip(path_components.iter()) {
-                            if a == b {
-                                score += 1;
-                            } else {
-                                break;
-                            }
-                        }
-                        if score > best_score {
-                            best_score = score;
-                            best_match = Some(path);
-                        }
-                    }
+    // 0. A host path the model copied whole (e.g. hallucinated from a
+    // listing): only if it lies inside a mount or the project root.
+    let raw_path = Path::new(requested);
+    if raw_path.is_absolute() && raw_path.is_file() {
+        if let Ok(canonical) = std::fs::canonicalize(raw_path) {
+            let mounts = realm.iter().flat_map(|r| r.mounts.iter())
+                .map(|m| (&m.host_path, Some(m.virtual_path.as_str())));
+            for (root, mount) in mounts.chain(project_root.iter().map(|p| (p, None))) {
+                let Ok(canonical_root) = std::fs::canonicalize(root) else { continue };
+                if let Ok(rel) = canonical.strip_prefix(&canonical_root) {
+                    return confined_path(realm, duty_name, root, mount, rel).map(|p| (p, false));
                 }
             }
         }
     }
 
-    if let Some(matched) = best_match {
-        return Some((matched, true));
+    // 1. A virtual path under a Realm mount; 2. otherwise one relative to
+    // the project root (a leading `/` is dropped, as before).
+    let under_realm = realm.as_ref().and_then(|r| {
+        r.mounts.iter().find_map(|m| {
+            under_mount(requested, &m.virtual_path)
+                .map(|rest| (m.host_path.clone(), Some(m.virtual_path.as_str()), rest))
+        })
+    });
+    let (root, mount, rel) = match under_realm {
+        Some(found) => found,
+        None => (project_root.clone()?, None, requested.trim_start_matches('/')),
+    };
+    let rel = plain_relative(Path::new(rel))?;
+
+    // 3. The exact path. It may not exist yet: the model may be creating it.
+    let full_path = confined_path(realm, duty_name, &root, mount, &rel)?;
+    if !full_path.is_dir() {
+        return Some((full_path, false));
     }
 
+    // 4. It names a folder: look for a file of that name elsewhere.
+    find_by_name(realm, duty_name, &root, mount, &rel).map(|p| (p, true))
+}
+
+/// The rest of `path` below the Realm mount `mount`, matching whole
+/// components: `/work` holds `/work/a`, but not `/workshop/a`.
+fn under_mount<'a>(path: &'a str, mount: &str) -> Option<&'a str> {
+    let rest = path.strip_prefix(mount)?;
+    (mount.ends_with('/') || rest.is_empty() || rest.starts_with('/'))
+        .then(|| rest.trim_start_matches('/'))
+}
+
+/// `rel` with `.` dropped, or `None` if it holds `..`, a root or a drive:
+/// anything that could make `join` leave the folder it is joined to.
+fn plain_relative(rel: &Path) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    for part in rel.components() {
+        match part {
+            std::path::Component::Normal(name) => out.push(name),
+            std::path::Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+/// `root` joined with `rel`, or `None` if `rel` is hidden from `duty_name`
+/// under the Realm mount `mount`, or if the result leads out of `root`.
+/// The deepest part of the path that exists must still be inside `root`
+/// once every symlink in it is followed; a dangling symlink is refused,
+/// since writing through it would create its target. What doesn't exist
+/// yet is plain names, which can't lead anywhere else.
+fn confined_path(
+    realm: &Option<ActiveRealm>,
+    duty_name: &str,
+    root: &Path,
+    mount: Option<&str>,
+    rel: &Path,
+) -> Option<PathBuf> {
+    let rel = plain_relative(rel)?;
+    if let (Some(realm), Some(mount)) = (realm, mount) {
+        if realm.is_path_hidden(&Path::new(mount).join(&rel), duty_name) {
+            return None;
+        }
+    }
+    let full_path = root.join(&rel);
+    let canonical_root = std::fs::canonicalize(root).ok()?;
+    for existing in full_path.ancestors() {
+        if std::fs::symlink_metadata(existing).is_ok() {
+            let canonical = std::fs::canonicalize(existing).ok()?;
+            return canonical.starts_with(&canonical_root).then_some(full_path);
+        }
+    }
     None
+}
+
+/// The file in `root` named like `rel`'s last part (or, failing that, with
+/// the same stem), preferring the one whose path ends in most of `rel`'s
+/// parts. Walks real folders only, never through a symlink, skips what is
+/// hidden from `duty_name` under a Realm mount, and stops after
+/// `MAX_ENTRIES` entries so a huge folder can't hang the GUI.
+fn find_by_name(
+    realm: &Option<ActiveRealm>,
+    duty_name: &str,
+    root: &Path,
+    mount: Option<&str>,
+    rel: &Path,
+) -> Option<PathBuf> {
+    const MAX_ENTRIES: usize = 100_000;
+    let target_name = rel.file_name()?;
+    let target_stem = rel.file_stem().unwrap_or_default();
+    let wanted: Vec<_> = rel.components().rev().collect();
+
+    let mut best: Option<(usize, PathBuf)> = None;
+    let mut seen = 0usize;
+    let mut dirs_to_visit = vec![PathBuf::new()];
+    'walk: while let Some(dir) = dirs_to_visit.pop() {
+        let Ok(entries) = std::fs::read_dir(root.join(&dir)) else { continue };
+        for entry in entries.flatten() {
+            seen += 1;
+            if seen > MAX_ENTRIES {
+                break 'walk;
+            }
+            // `DirEntry::file_type` doesn't follow symlinks, so a symlink is
+            // neither a folder to enter nor a file to match.
+            let Ok(kind) = entry.file_type() else { continue };
+            let name = entry.file_name();
+            let entry_rel = dir.join(&name);
+            if let (Some(realm), Some(mount)) = (realm, mount) {
+                if realm.is_path_hidden(&Path::new(mount).join(&entry_rel), duty_name) {
+                    continue;
+                }
+            }
+            if kind.is_dir() {
+                if name != "target" && name != ".git" && name != ".inforno" {
+                    dirs_to_visit.push(entry_rel);
+                }
+            } else if kind.is_file() {
+                let stem = Path::new(&name).file_stem().unwrap_or_default();
+                let is_match = name.as_os_str() == target_name
+                    || (!target_stem.is_empty() && stem == target_stem);
+                if is_match {
+                    let score = wanted.iter()
+                        .zip(entry_rel.components().rev())
+                        .take_while(|(a, b)| **a == *b)
+                        .count();
+                    if best.as_ref().is_none_or(|(s, _)| score > *s) {
+                        best = Some((score, entry_rel));
+                    }
+                }
+            }
+        }
+    }
+    best.map(|(_, found)| root.join(found))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fresh, empty folder under the system's temp folder.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir()
+            .join(format!("inforno_realm_test_{}_{}", std::process::id(), name));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write(path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "x").unwrap();
+    }
+
+    /// A Realm with one mount and a duty that holds no powers.
+    fn realm_with_mount(virtual_path: &str, host: &Path) -> ActiveRealm {
+        let raw_config = RealmConfig {
+            mounts: IndexMap::new(),
+            places: IndexMap::new(),
+            expressions: IndexMap::new(),
+            tiers: BTreeMap::new(),
+            duties: IndexMap::new(),
+            folios: IndexMap::new(),
+            bin: Vec::new(),
+            env: Vec::new(),
+        };
+        let mut duties = HashMap::new();
+        duties.insert("gui".to_string(), CompiledDuty {
+            tier: Tier::DUTY_ONLY,
+            boss: None,
+            powers: Vec::new(),
+            bin: None,
+            env: None,
+            env_vars: HashMap::new(),
+        });
+        ActiveRealm {
+            name: "test".to_string(),
+            mounts: vec![CompiledMount {
+                virtual_path: virtual_path.to_string(),
+                host_path: host.to_path_buf(),
+                read_only: false,
+            }],
+            raw_config,
+            duties,
+            tiers: BTreeMap::new(),
+            tier_bins: BTreeMap::new(),
+            tier_envs: BTreeMap::new(),
+            tier_env_vars: BTreeMap::new(),
+            bin: None,
+            env: None,
+            env_vars: HashMap::new(),
+            duty_capabilities: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn a_model_chosen_path_stays_in_the_project() {
+        let base = scratch("project");
+        let root = base.join("project");
+        let outside = base.join("outside");
+        write(&root.join("src/main.rs"));
+        write(&outside.join("secret.txt"));
+        let project = Some(root.clone());
+
+        let found = resolve_filepath(&None, "gui", &project, "src/main.rs");
+        assert_eq!(found, Some((root.join("src/main.rs"), false)));
+        let found = resolve_filepath(&None, "gui", &project, "src/new.rs");
+        assert_eq!(found, Some((root.join("src/new.rs"), false)));
+        let inside = root.join("src/main.rs");
+        let found = resolve_filepath(&None, "gui", &project, inside.to_str().unwrap());
+        assert_eq!(found, Some((inside, false)));
+
+        for escape in ["../outside/secret.txt", "src/../../outside/secret.txt", "/../outside/secret.txt"] {
+            assert_eq!(resolve_filepath(&None, "gui", &project, escape), None, "{escape}");
+        }
+
+        // A host path outside the project is never taken as it is.
+        let secret = outside.join("secret.txt");
+        let found = resolve_filepath(&None, "gui", &project, secret.to_str().unwrap());
+        assert!(found.is_none_or(|(p, _)| p.starts_with(&root)));
+
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_cant_lead_out_of_the_project() {
+        let base = scratch("links");
+        let root = base.join("project");
+        let outside = base.join("outside");
+        write(&root.join("src/main.rs"));
+        write(&outside.join("secret.txt"));
+        std::os::unix::fs::symlink(&outside, root.join("out")).unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.txt"), root.join("secret.txt")).unwrap();
+        std::os::unix::fs::symlink(outside.join("missing"), root.join("dangling")).unwrap();
+        std::os::unix::fs::symlink(root.join("src"), root.join("src_link")).unwrap();
+        let project = Some(root.clone());
+
+        for escape in ["out/secret.txt", "out/new.txt", "secret.txt", "dangling", "dangling/new.txt"] {
+            assert_eq!(resolve_filepath(&None, "gui", &project, escape), None, "{escape}");
+        }
+        // A link that stays inside is fine.
+        let found = resolve_filepath(&None, "gui", &project, "src_link/main.rs");
+        assert_eq!(found, Some((root.join("src_link/main.rs"), false)));
+
+        // The search by name doesn't walk through a link either.
+        std::fs::create_dir_all(root.join("found")).unwrap();
+        write(&outside.join("found/only_outside.rs"));
+        std::fs::create_dir_all(root.join("only_outside.rs")).unwrap();
+        assert_eq!(resolve_filepath(&None, "gui", &project, "only_outside.rs"), None);
+
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_realm_mount_holds_whole_components_and_hides_dotfiles() {
+        let base = scratch("realm");
+        let host = base.join("host");
+        write(&host.join("a.rs"));
+        write(&host.join(".env"));
+        let realm = Some(realm_with_mount("/work", &host));
+
+        let found = resolve_filepath(&realm, "gui", &None, "/work/a.rs");
+        assert_eq!(found, Some((host.join("a.rs"), false)));
+        // `/workshop` isn't under `/work`, and there's no project root.
+        assert_eq!(resolve_filepath(&realm, "gui", &None, "/workshop/a.rs"), None);
+        assert_eq!(resolve_filepath(&realm, "gui", &None, "/work/../host/a.rs"), None);
+        assert_eq!(resolve_filepath(&realm, "gui", &None, "/work/.env"), None);
+        let dotfile = host.join(".env");
+        assert_eq!(resolve_filepath(&realm, "gui", &None, dotfile.to_str().unwrap()), None);
+
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_folder_name_finds_the_file_elsewhere() {
+        let base = scratch("search");
+        let root = base.join("project");
+        write(&root.join("crate_a/src/lib.rs"));
+        write(&root.join("crate_b/src/lib.rs"));
+        std::fs::create_dir_all(root.join("lib.rs")).unwrap();
+        let project = Some(root.clone());
+
+        let found = resolve_filepath(&None, "gui", &project, "lib.rs");
+        assert!(matches!(&found, Some((p, true)) if p.ends_with("src/lib.rs")), "{found:?}");
+
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 }

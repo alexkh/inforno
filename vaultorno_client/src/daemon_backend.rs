@@ -1,8 +1,11 @@
 //! The `Daemon` backend: one connection to vaultorno, one vault.
 
+use std::io;
+use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use secrecy::SecretBox;
 use zeroize::Zeroizing;
@@ -10,12 +13,16 @@ use zeroize::Zeroizing;
 use crate::Error;
 use crate::names::{is_valid_name, is_valid_vault_name};
 use crate::protocol::{
-    Frame, HALF_LEN, LockerInfo, PROTOCOL, Request, Response, read_frame, write_frame,
+    Frame, FrameError, HALF_LEN, LockerInfo, PROTOCOL, Request, Response, read_frame, write_frame,
 };
 use crate::seal::AppKey;
 use crate::startup::started_environment;
 use crate::user_half;
 use crate::vault::{Locker, StatementFiles, Stored, SuccessionFiles};
+
+/// How long the daemon gets to answer one request. Its slowest answer is to
+/// `Hello`: hashing the executable, and up to a second of backoff (§10).
+const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 
 struct Conn {
     stream: UnixStream,
@@ -26,8 +33,40 @@ impl Conn {
     fn request(&mut self, body: Request) -> Result<Response, Error> {
         let id = self.next_id;
         self.next_id = self.next_id.checked_add(1).unwrap_or(1);
-        write_frame(&mut self.stream, &Frame { id, body })?;
-        let frame: Frame<Response> = read_frame(&mut self.stream)?
+        let body = match self.exchange(id, body) {
+            Ok(body) => body,
+            Err(e) => {
+                // An answer that arrives after this would be read as the
+                // answer to the next request: the connection is over.
+                let _ = self.stream.shutdown(Shutdown::Both);
+                return Err(e);
+            }
+        };
+        match body {
+            Response::Error { code, message } => Err(Error::from_daemon(code, message)),
+            other => Ok(other),
+        }
+    }
+
+    /// Sends one request and reads its answer, within the stream's timeouts.
+    fn exchange(&mut self, id: u32, body: Request) -> Result<Response, Error> {
+        let timed = |e: FrameError| match e {
+            FrameError::Io(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                Error::Io(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "vaultorno didn't answer in time",
+                ))
+            }
+            other => other.into(),
+        };
+        write_frame(&mut self.stream, &Frame { id, body }).map_err(timed)?;
+        let frame: Frame<Response> = read_frame(&mut self.stream)
+            .map_err(timed)?
             .ok_or_else(|| Error::Protocol("the daemon closed the connection".into()))?;
         if frame.id != id {
             return Err(Error::Protocol(format!(
@@ -35,10 +74,7 @@ impl Conn {
                 frame.id
             )));
         }
-        match frame.body {
-            Response::Error { code, message } => Err(Error::from_daemon(code, message)),
-            other => Ok(other),
-        }
+        Ok(frame.body)
     }
 
     fn list(&mut self) -> Result<Vec<LockerInfo>, Error> {
@@ -82,6 +118,10 @@ impl DaemonConn {
         home: &Path,
         uid: u32,
     ) -> Result<DaemonConn, Error> {
+        // A daemon that stops answering fails the request, rather than hang
+        // an app that opens its vault before it shows a window.
+        stream.set_read_timeout(Some(REPLY_TIMEOUT))?;
+        stream.set_write_timeout(Some(REPLY_TIMEOUT))?;
         let mut conn = Conn { stream, next_id: 1 };
         let (st_text, signature) = match statement {
             Some(s) => (Some(s.statement), s.signature),
@@ -222,5 +262,30 @@ impl DaemonConn {
 
     pub(crate) fn list(&self) -> Result<Vec<LockerInfo>, Error> {
         self.with_conn(|c| c.list())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_silent_daemon_times_out_and_ends_the_connection() {
+        let (stream, daemon) = UnixStream::pair().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_millis(50)))
+            .unwrap();
+        let mut conn = Conn { stream, next_id: 1 };
+        match conn.request(Request::List) {
+            Err(Error::Io(e)) => assert_eq!(e.kind(), io::ErrorKind::TimedOut),
+            other => panic!("{other:?}"),
+        }
+        // A late answer must not be taken for the next request's.
+        let late = Frame {
+            id: 1,
+            body: Response::Lockers { lockers: vec![] },
+        };
+        let _ = write_frame(&mut &daemon, &late);
+        assert!(matches!(conn.request(Request::List), Err(Error::Io(_))));
     }
 }

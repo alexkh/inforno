@@ -9,13 +9,22 @@
 //! statement types shared with the daemon. The `verify` feature adds
 //! [`signature`]: SSHSIG verification of statements, for the daemon and for
 //! build tools that sign statements.
+//!
+//! [`account`] and [`swap`] read what the machine around an app allows:
+//! whether the account can become root, and whether memory can reach the
+//! disk unencrypted. `vaultorno status` and apps' security reports show the
+//! same answers from them (§12, §13). Linux only, and no feature is needed.
 
 #![deny(unsafe_code)]
 
+#[cfg(target_os = "linux")]
+pub mod account;
 pub mod names;
 pub mod protocol;
 #[cfg(feature = "verify")]
 pub mod signature;
+#[cfg(target_os = "linux")]
+pub mod swap;
 pub mod time;
 
 #[cfg(all(feature = "seal", unix))]

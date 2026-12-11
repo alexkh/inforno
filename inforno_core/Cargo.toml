@@ -1,6 +1,6 @@
 [package]
 name = "inforno_core"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 edition = "2024"
 
 [dependencies]
@@ -11,8 +11,11 @@ globset = "0.4.18"
 toml = "1.1.2"
 rusqlite = { version = "0.39.0", features = ["bundled"] }
 openrouter-rs = "0.10.0"
-ollama-rs = { version = "0.3.4", features = ["stream"] }
-reqwest = { version = "0.13.4", features = ["json"] }
+# Without its default features: they turn on reqwest's "default-tls", and
+# since Cargo merges features, OpenRouter's requests would then go through
+# the system's OpenSSL and trust whatever its store and variables say. With
+# "rustls" they use rustls and the root certificates compiled in.
+ollama-rs = { version = "0.3.4", default-features = false, features = ["stream", "rustls"] }
 tokio = { version = "1.52.3", features = ["full"] }
 tokio-stream = { version = "0.1.18", features = ["io-util"] }
 directories = "6.0.0"

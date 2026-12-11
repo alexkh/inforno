@@ -1104,7 +1104,10 @@ pub fn ui_workflow_editor(ui: &mut egui::Ui, state: &mut State) {
     let wf = &mut state.workflow_editor_state;
     let loading = *wf.object_info_loading.lock().unwrap();
     let have_info = wf.object_info.lock().unwrap().is_some();
-    if !have_info && !loading {
+    // After a failed fetch, only "Refresh Nodes" tries again: retrying on
+    // every frame would start a thread per repaint while the server is down.
+    let failed = wf.object_info_error.lock().unwrap().is_some();
+    if !have_info && !loading && !failed {
         fetch_object_info(wf.comfy_url.clone(), wf.object_info.clone(), wf.object_info_error.clone(), wf.object_info_loading.clone());
     }
     if let Some(info) = wf.object_info.lock().unwrap().clone() {

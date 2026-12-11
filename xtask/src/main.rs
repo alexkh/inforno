@@ -57,7 +57,7 @@ tasks:
   build   build the release binaries, then sign their statements
   sign    sign the statements of release binaries already built
   check   check the build for what must not be in it (an http image
-          loader); build and sign run it first
+          loader, OpenSSL); build and sign run it first
 
 options:
   --key PATH   key for ssh-keygen -Y sign (default ~/.ssh/vaultorno_sign_sk)
@@ -206,9 +206,15 @@ fn run(opts: &Options, build: bool) -> Result<(), String> {
 /// names, and egui_commonmark's "fetch" turns that loader on.
 const FORBIDDEN_FEATURES: &[(&str, &str)] = &[("egui_extras", "http"), ("egui_commonmark", "fetch")];
 
-/// Crates that must not be in the build at all: the one that loader
-/// downloads with.
-const FORBIDDEN_CRATES: &[&str] = &["ehttp"];
+/// Crates that must not be in the build at all, each with why. `native-tls`
+/// is reqwest 0.12's "default-tls", which ollama-rs's default features turn
+/// on: OpenRouter's requests would then trust the system's OpenSSL store
+/// and `SSL_CERT_FILE` instead of the roots compiled in (vaultorno §15).
+const FORBIDDEN_CRATES: &[(&str, &str)] = &[
+    ("ehttp", "it downloads any image a message names"),
+    ("native-tls", "requests would go through the system's OpenSSL"),
+    ("openssl-sys", "it links the system's OpenSSL"),
+];
 
 /// `cargo xtask check`: what `build` and `sign` check first, for the
 /// workspace members they build.
@@ -226,8 +232,9 @@ fn check(root: &Path) -> Result<(), String> {
     check_no_fetch(root, &names)
 }
 
-/// Fails if an http image loader is in the build of `packages`, for any
-/// target: a forbidden feature turned on, or a forbidden crate pulled in.
+/// Fails if an http image loader or OpenSSL is in the build of `packages`,
+/// for any target: a forbidden feature turned on, or a forbidden crate
+/// pulled in.
 /// Cargo merges features across the whole dependency tree, so any crate can
 /// bring them back; the error shows the tree, and with it which crate did.
 fn check_no_fetch(root: &Path, packages: &[&str]) -> Result<(), String> {
@@ -239,12 +246,12 @@ fn check_no_fetch(root: &Path, packages: &[&str]) -> Result<(), String> {
             return Err(format!("{krate}'s \"{feature}\" is back in the build:\n{tree}"));
         }
     }
-    for krate in FORBIDDEN_CRATES {
+    for (krate, why) in FORBIDDEN_CRATES {
         if let Some(tree) = cargo_tree(root, packages, &["-i", krate])? {
-            return Err(format!("{krate} is back in the build:\n{tree}"));
+            return Err(format!("{krate} is back in the build, and {why}:\n{tree}"));
         }
     }
-    println!("OK: no http image loader in the build of {}", packages.join(", "));
+    println!("OK: no http image loader or OpenSSL in the build of {}", packages.join(", "));
     Ok(())
 }
 

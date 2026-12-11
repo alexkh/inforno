@@ -2,7 +2,7 @@
 name = "vaultorno_inspect"
 description = "Process identity inspector for vaultorno (design doc §3, §7, §14)"
 # Its own version, not the workspace's: vaultorno is released by itself.
-version = "0.1.0"
+version = "0.1.0-rc.1"
 edition.workspace = true
 rust-version.workspace = true
 license = "MIT"

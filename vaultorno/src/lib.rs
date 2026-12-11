@@ -29,7 +29,8 @@ pub mod memory;
 pub mod server;
 pub mod signing;
 pub mod store;
-pub mod swap;
 pub mod sweep;
 
+// Shared with apps' security reports (§12).
+pub use vaultorno_client::swap;
 pub use vaultorno_client::time;

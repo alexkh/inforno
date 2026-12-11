@@ -488,10 +488,11 @@ fn render_code_block(
                 );
             }
             (_, Some(path)) => {
-                // Has a filepath but no project root/realm to resolve it against
-                if ui.button(format!("📝 {}", path)).on_hover_text("Open file in editor").clicked() {
-                    send_open_editor(op_tx, PathBuf::from(path), FileOp::OpenEditor);
-                }
+                // No project root or Realm to resolve it in, or it leads out
+                // of them (`resolve_filepath`). The model chose this path, so
+                // nothing here opens or writes it.
+                ui.label(RichText::new(format!("📄 {}", path)).weak())
+                    .on_hover_text("Outside the project and the Realm, so it can't be opened from here");
             }
             (_, None) => {
                 ui.label(RichText::new(language_label(mime_type)).weak());

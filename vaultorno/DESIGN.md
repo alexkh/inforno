@@ -1350,10 +1350,17 @@ genuine app does is the app's responsibility:
   kernel may swap out, as can HTTP and TLS buffers a key passes through.
   Locking all of a large app's memory is rarely possible (the default
   locked-memory limit is 8 MiB). Encrypted swap or zram is what keeps it off
-  the disk (§2); show `vaultorno status`'s swap line in your security
-  report.
+  the disk (§2). Show in your security report what `vaultorno status` shows:
+  `vaultorno_client::swap` reads the swap areas and hibernation, and
+  `vaultorno_client::account` whether the account's groups lead to root.
 - **Keep no secret in a `memfd`.** Its file is open to everyone (mode
   `0777`), and the inspector can follow an app's `/proc/<pid>/fd/*`.
+- **Call `startup()`, or never print what others choose.** The daemon
+  takes `Confirm` from whichever message the inspected process writes to
+  the connection (§7.7). A program started with that connection as its
+  standard output confirms by printing the right bytes, so one that echoes
+  its input, a file or a reply could be made to. `startup()` refuses to
+  run that way.
 - **Never hand the vaultorno socket to less trusted code** (sandboxes,
   agents); give them only what they need.
 
@@ -1367,9 +1374,6 @@ genuine app does is the app's responsibility:
   user's home is its state directory, so everything it keeps is under
   `~vaultorno`:
 
-  ```
-  u vaultorno          - "vaultorno daemon"    /var/lib/vaultorno
-  u vaultorno_inspect  - "vaultorno inspector"
   ```
   u vaultorno          - "vaultorno daemon"    /var/lib/vaultorno
   u vaultorno_inspect  - "vaultorno inspector"
@@ -1463,9 +1467,9 @@ MemoryDenyWriteExecute=yes
 LimitCORE=0
 # The daemon locks all its memory, so no key is ever swapped out (§2).
 LimitMEMLOCK=infinity
-````
+```
 
-````ini
+```ini
 # vaultorno_inspect.service (its core)
 [Service]
 ExecStart=/usr/bin/vaultorno inspect
@@ -1643,13 +1647,21 @@ store may be visible inside a Realm; add a test for that.
 
 ### Related Inforno work (not part of vaultorno)
 
-- Enforce allowed hosts wherever a key is sent. Check that key-carrying
-  requests ignore `SSL_CERT_FILE`, `SSL_CERT_DIR` and proxy variables, or
-  pin their roots.
+- Allowed hosts are enforced wherever a key is sent (`check_host`, before
+  each OpenRouter client is built). Key-carrying requests go through rustls
+  with the root certificates compiled in (`webpki-roots`), so they ignore
+  `SSL_CERT_FILE`, `SSL_CERT_DIR` and the system's store; `startup` removes
+  the proxy variables. This lasts only while nothing turns reqwest's
+  `default-tls` back on: ollama-rs's default features do, so Inforno builds
+  it without them.
 - At startup, before wgpu: disable Vulkan implicit layers, pin the system
   drivers, and make the process non-dumpable in release builds (§13).
-- Remove `.env` support and `OPENROUTER_API_KEY`; `OPENROUTER_API_URLS`
-  stays for now.
+- Remove `.env` support and `OPENROUTER_API_KEY`. `OPENROUTER_API_URLS`
+  is gone, and a preset that still names one of its endpoints is refused
+  rather than sent to OpenRouter. Custom endpoints come back once they have
+  a store of their own, enabled per duty in a Realm. `startup` removes both
+  variables from the environment, so a profile that still sets them doesn't
+  hand them to the programs Inforno starts.
 - The realm store (above), once settled.
 - Statements in the release flow: re-signed monthly, shipped with updates,
   and refreshable by the app.
@@ -1657,8 +1669,13 @@ store may be visible inside a Realm; add a test for that.
   internal to Inforno and autorno.
 - Folio path translation: home-folder paths in pasted text become Realm
   paths, otherwise `~/…`, with an Undo.
-- Security report: backend and level, statement expiry, locker expiries,
-  sealer, refused count, Realm approval mode.
+- Security report, opened from a marker in the top panel that stands out
+  while there is something to read. It shows the refused count and the
+  statement's expiry (steps 3 and 4 above), and what the machine allows
+  (`inforno_core::security_report`, on §13's `vaultorno_client::account`
+  and `swap`): whether the account's groups lead to root, and whether swap
+  and a hibernation image are encrypted. Still to add: backend and level,
+  locker expiries, sealer, Realm approval mode.
 
 ---
 

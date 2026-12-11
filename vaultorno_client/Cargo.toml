@@ -2,7 +2,7 @@
 name = "vaultorno_client"
 description = "The only API apps use to keep disposable secrets in vaultorno"
 # Its own version, not the workspace's: vaultorno is released by itself.
-version = "0.1.0"
+version = "0.1.0-rc.1"
 edition.workspace = true
 rust-version.workspace = true
 license = "MIT"

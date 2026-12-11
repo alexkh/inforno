@@ -49,6 +49,7 @@ xwin: check
 # Every crate's tests, not only those of the default member (inforno_gui).
 test:
 	$(CARGO) test --release --workspace -- --nocapture
+	$(CARGO) test --release -p vaultorno --all-features -- --nocapture
 
 test_vfsmask:
 	$(CARGO) test --release -p inforno_core test_vfsmask_permissions -- --nocapture

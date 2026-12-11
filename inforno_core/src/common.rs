@@ -486,30 +486,11 @@ pub struct ModelOptions {
     pub min_p: Option<f64>,
     pub stop_sequences: Option<Vec<String>>,
     pub stream: Option<bool>,
+    /// The nickname of a custom endpoint, from when `OPENROUTER_API_URLS`
+    /// named them. Nothing sets it any more. It is still read, so that a
+    /// preset made for another server is refused (`openr.rs`) rather than
+    /// sent to OpenRouter with the saved key.
     pub openrouter_custom_url: Option<String>,
-}
-
-pub struct CustomOpenrConfig {
-    pub nickname: String,
-    pub url: String,
-    pub token: String,
-}
-
-pub fn get_custom_openr_configs() -> Vec<CustomOpenrConfig> {
-    let mut configs = Vec::new();
-    if let Ok(env_val) = std::env::var("OPENROUTER_API_URLS") {
-        let parts: Vec<&str> = env_val.split(',').collect();
-        for chunk in parts.chunks(3) {
-            if chunk.len() == 3 {
-                configs.push(CustomOpenrConfig {
-                    nickname: chunk[0].trim().to_string(),
-                    url: chunk[1].trim().to_string(),
-                    token: chunk[2].trim().to_string(),
-                });
-            }
-        }
-    }
-    configs
 }
 
 // A ModelPreset is a named set of LLM parameters: router, model and options
@@ -519,6 +500,8 @@ pub fn get_custom_openr_configs() -> Vec<CustomOpenrConfig> {
 pub struct ModelPreset {
     pub id: i64,
     pub title: String,
+    /// Every preset should have one, but a snapshot without it still loads.
+    #[serde(default)]
     pub tooltip: String,
     pub chat_router: ChatRouter,
     pub model: String,
@@ -763,33 +746,12 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
-pub fn mask_key_secure(key: &str) -> String {
-    let char_count = key.chars().count();
-
-    // If too short, don't even return it. Just return placeholders.
-    if char_count <= 4 {
-        return "***".to_string();
-    }
-
-    // 1. Grab first 2 chars (only allocates space for 2 chars)
-    let start: String = key.chars().take(2).collect();
-
-    // 2. Grab last 2 chars (only allocates space for 2 chars)
-    // We reverse, take 2, collect to vec to un-reverse them.
-    let end: String = key.chars().rev().take(2).collect::<Vec<_>>()
-    .into_iter().rev().collect();
-
-    format!("{}..{}", start, end)
-}
-
 pub async fn run_chat_stream_router(
     query: ChatQue,
     tx: Sender<ChatStreamEvent>,
     wakeup: Arc<dyn Fn() + Send + Sync>,
     abort_flag: Arc<AtomicBool>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    println!("Talker options: {:?}", &query.preset.options);
-
     // Default to streaming unless explicitly set to false
     let use_streaming = query.preset.options.stream.unwrap_or(true);
 
@@ -823,4 +785,17 @@ pub struct SearchResult {
 
 pub fn core_test() {
     println!("Core is linked!");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_snapshot_without_a_tooltip_loads() {
+        let json = r#"{"id":7,"title":"t","chat_router":"Openrouter","model":"m","options":{},"hidden":false,"deleted":false}"#.to_string();
+        let preset = ModelPreset::from_json(Some(&json)).expect("loads");
+        assert_eq!((preset.id, preset.chat_router), (7, ChatRouter::Openrouter));
+        assert!(preset.tooltip.is_empty());
+    }
 }

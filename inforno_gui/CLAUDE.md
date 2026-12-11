@@ -84,7 +84,7 @@ make xwin
 **`src/openr.rs`**
 - OpenRouter API integration using `openrouter-rs` crate
 - Streaming chat with abort capability
-- Sends a saved key only to the hosts saved with it (`api_keys::check_host`); custom endpoints from `OPENROUTER_API_URLS` use their own token, never a saved key
+- Sends a saved key only to the hosts saved with it (`api_keys::check_host`). There are no custom endpoints: `OPENROUTER_API_URLS` is no longer read, and a preset that still names one is refused, never sent to OpenRouter instead
 - Model fetching and caching
 
 **`src/ollama.rs`**

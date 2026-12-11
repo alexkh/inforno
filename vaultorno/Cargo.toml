@@ -2,7 +2,7 @@
 name = "vaultorno"
 description = "Locker room for disposable secrets: daemon, inspector and admin commands in one executable"
 # Its own version, not the workspace's: vaultorno is released by itself.
-version = "0.1.0"
+version = "0.1.0-rc.1"
 edition.workspace = true
 rust-version.workspace = true
 license = "MIT"
@@ -37,8 +37,10 @@ doc = false
 test_identity = ["vaultorno_client/testing"]
 
 [dependencies]
-vaultorno_client = { version = "0.1.0", path = "../vaultorno_client", default-features = false, features = ["verify"] }
-vaultorno_inspect = { version = "0.1.0", path = "../vaultorno_inspect" }
+# Exact versions: vaultorno, vaultorno_client and vaultorno_inspect are
+# released together.
+vaultorno_client = { version = "=0.1.0-rc.1", path = "../vaultorno_client", default-features = false, features = ["verify"] }
+vaultorno_inspect = { version = "=0.1.0-rc.1", path = "../vaultorno_inspect" }
 serde_json = "1"
 zeroize = "1"
 # `thread`: root's sweep becomes the state folder's owner (§12).
@@ -56,7 +58,7 @@ sha2 = "0.10"
 ssh-key = { version = "0.6", default-features = false, features = ["std", "ed25519", "ecdsa"] }
 
 [dev-dependencies]
-vaultorno_client = { version = "0.1.0", path = "../vaultorno_client", features = ["testing"] }
+vaultorno_client = { version = "=0.1.0-rc.1", path = "../vaultorno_client", features = ["testing"] }
 tempfile = "3"
 base64 = "0.22"
 

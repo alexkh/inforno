@@ -20,6 +20,7 @@ use std::process::{Command, Stdio};
 
 use rustix::fs::{AtFlags, Mode, fsync, openat, unlinkat};
 use rustix::io::Errno;
+use vaultorno_client::account::Account;
 use vaultorno_client::names::{is_valid_name, is_valid_vault_name};
 use vaultorno_client::protocol::{
     BUILTIN_REJECT_ENV, DEFAULT_LIFETIME_DAYS, DEFAULT_MANIFESTS_DIR, DEFAULT_SOCKET, MAX_DATA,
@@ -188,7 +189,7 @@ pub fn status(args: &[String]) -> Result<(), String> {
     if let Some(s) = scope.filter(|&s| s < AIRTIGHT_PTRACE_SCOPE) {
         if s == 0 {
             println!("    to serve package manifests, as root:");
-            println!("      echo 'kernel.yama.ptrace_scope = 1' > /etc/sysctl.d/50-ptrace_scope.conf");
+            println!("      echo 'kernel.yama.ptrace_scope = 1' > /etc/sysctl.d/60-ptrace-scope.conf");
             println!("      sysctl --system");
             println!("    after which a program can be traced only by those that started it");
         }
@@ -196,7 +197,7 @@ pub fn status(args: &[String]) -> Result<(), String> {
         println!("    to serve signed statements {also}, as root:");
         println!(
             "      echo 'kernel.yama.ptrace_scope = {AIRTIGHT_PTRACE_SCOPE}' \
-             > /etc/sysctl.d/50-ptrace_scope.conf"
+             > /etc/sysctl.d/60-ptrace-scope.conf"
         );
         println!("      sysctl --system");
         println!(
@@ -368,40 +369,11 @@ fn swap_rows() {
     }
 }
 
-/// Groups that let their members become root, or read what only root may
-/// (§2), and how.
-const ROOT_GROUPS: &[(&str, &str)] = &[
-    ("sudo", "sudo and polkit, with your password"),
-    ("wheel", "sudo, su or polkit, with your password"),
-    ("admin", "sudo and polkit, with your password"),
-    ("docker", "containers run as root, given any folder"),
-    ("lxd", "containers run as root, given any folder"),
-    ("incus-admin", "containers run as root, given any folder"),
-    ("libvirt", "virtual machines given the machine's disks"),
-    ("disk", "reading disks directly, the state included"),
-];
-
-/// The groups in `gids` that lead to root, by `/etc/group` (`group`): each
-/// group's name and how.
-fn root_routes(group: &str, gids: &[u32]) -> Vec<(String, &'static str)> {
-    let mut out: Vec<(String, &'static str)> = group
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.split(':');
-            let name = fields.next()?;
-            let gid: u32 = fields.nth(1)?.parse().ok()?;
-            let how = ROOT_GROUPS.iter().find(|(n, _)| *n == name)?.1;
-            gids.contains(&gid).then(|| (name.to_owned(), how))
-        })
-        .collect();
-    out.dedup();
-    out
-}
-
 /// Whether the account running `status` can become root (§2): if it can,
 /// so can anything running as it, and vaultorno protects nothing from that.
-/// Only its groups are checked; a sudoers rule naming the account, or a
-/// root password typed in its session, can't be seen from here.
+/// Only its groups are checked (`vaultorno_client::account`, which apps'
+/// security reports use too); a sudoers rule naming the account, or a root
+/// password typed in its session, can't be seen from here.
 fn account_rows() {
     let uid = rustix::process::getuid().as_raw();
     println!("\nyour account (uid {uid})");
@@ -412,26 +384,33 @@ fn account_rows() {
         );
         return;
     }
-    let mut gids: Vec<u32> = rustix::process::getgroups()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|g| g.as_raw())
-        .collect();
-    gids.push(rustix::process::getgid().as_raw());
-    let routes = match fs::read_to_string("/etc/group") {
-        Ok(group) => root_routes(&group, &gids),
-        Err(e) => {
-            let why = format!("unknown: can't read /etc/group: {e}");
-            row("route to root", &why);
+    let Account {
+        routes, unnamed, ..
+    } = match Account::current() {
+        Ok(account) => account,
+        Err(why) => {
+            row("route to root", &format!("unknown: {why}"));
             return;
+        }
+    };
+    // Groups from a directory service have no name in /etc/group: say so,
+    // rather than count them as safe.
+    let unchecked = || {
+        if !unnamed.is_empty() {
+            let ids: Vec<String> = unnamed.iter().map(u32::to_string).collect();
+            println!(
+                "    not checked: group IDs /etc/group doesn't name (a directory service?): {}",
+                ids.join(", ")
+            );
         }
     };
     if routes.is_empty() {
         row(
             "route to root",
-            "none through its groups (a sudoers rule naming it, or a root password typed in its \
-             session, would still be one)",
+            "none through the groups /etc/group names (a sudoers rule naming it, or a root \
+             password typed in its session, would still be one)",
         );
+        unchecked();
         return;
     }
     let names: Vec<&str> = routes.iter().map(|(n, _)| n.as_str()).collect();
@@ -443,6 +422,7 @@ fn account_rows() {
     for (name, how) in &routes {
         println!("    {name:<20} {how}");
     }
+    unchecked();
     println!("    anything running as you can do the same, and so read every vault; where");
     println!("    a password is asked, it waits for you to type it or shows a fake prompt.");
     println!("    Run your apps from an account in none of these groups, and do admin");
@@ -835,19 +815,6 @@ fn remove_at(dir: &OwnedFd, name: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn groups_that_lead_to_root_are_found() {
-        let group = "root:x:0:\nwheel:x:10:alice\nsudo:x:27:alice\nusers:x:100:\n\
-                     docker:x:968:alice\ndisk:x:6:\nalice:x:1000:\n";
-        assert_eq!(root_routes(group, &[1000, 100]), vec![]);
-        let found = root_routes(group, &[1000, 27, 968, 100]);
-        let names: Vec<&str> = found.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names, ["sudo", "docker"]);
-        assert_eq!(root_routes(group, &[6])[0].0, "disk");
-        // Malformed lines are skipped, not fatal.
-        assert_eq!(root_routes("wheel\nwheel:x:ten:\n", &[10]), vec![]);
-    }
 
     fn args(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| (*s).to_owned()).collect()

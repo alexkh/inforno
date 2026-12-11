@@ -30,7 +30,7 @@ pub fn ui_key_manager(ctx: &egui::Context, state: &mut State) {
             ui.label("You can still set a key for this session only; it stays in memory until Inforno closes.");
         }
 
-        // Within RENEW_DAYS of expiry, saving starts a new 30 days.
+        // Within RENEW_DAYS of expiry, saving starts a new 90 days.
         let renew_due = state.key_saved
             && api_keys::expires_within(state.key_storage.expires, RENEW_DAYS);
 
@@ -154,7 +154,7 @@ pub fn load_openrouter_key(keys: &KeyStore) -> Result<(Option<SavedKey>, KeyStor
 }
 
 /// Saves the OpenRouter key, or removes it (`None`). With `renew`, the saved
-/// keys are replaced by this one, which starts a new 30 days.
+/// keys are replaced by this one, which starts a new 90 days.
 pub fn store_openrouter_key(
     keys: &KeyStore,
     key: Option<&SavedKey>,
