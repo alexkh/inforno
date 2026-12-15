@@ -575,13 +575,12 @@ pub fn update_talker_model_preset_snapshot(
 
 // some LLMs produce code blocks where the initial triple tick is
 // indented. CommonMark creates squeezed boxes instead of a normal full-sized
-// box, which is annoying. This fix applies a regexp to remove any
-// indentation from triple backticks. In the database, we store verbatim original
-// data not to introduce any unforeseen issues.
+// box, which is annoying. This fix removes the indentation of the fences of
+// each fenced code block (not of fences inside one). In the database, we store
+// verbatim original data not to introduce any unforeseen issues.
 // We also use this to safely pad display math ($$) and blockquotes (>)
 // with newlines to force proper block rendering in egui_commonmark.
 pub fn normalize_code_blocks(markdown: &str) -> String {
-    static RE_CODE_UNINDENT: OnceLock<Regex> = OnceLock::new();
     static RE_BQ_UNINDENT: OnceLock<Regex> = OnceLock::new();
     static RE_MATH_UNINDENT: OnceLock<Regex> = OnceLock::new();
     static RE_TABLE_UNINDENT: OnceLock<Regex> = OnceLock::new();
@@ -594,26 +593,36 @@ pub fn normalize_code_blocks(markdown: &str) -> String {
 
     static RE_MATH_PAD: OnceLock<Regex> = OnceLock::new();
 
-    // NEW: Regexes to extract and restore code blocks
-    static RE_CODE_BLOCKS: OnceLock<Regex> = OnceLock::new();
+    // Shield code: inline spans, and the placeholders put back at the end
+    static RE_CODE_SPANS: OnceLock<Regex> = OnceLock::new();
     static RE_RESTORE: OnceLock<Regex> = OnceLock::new();
 
-    // 1. Unindent Code Blocks (Run on raw markdown so backticks are clean)
-    let re_code = RE_CODE_UNINDENT.get_or_init(|| Regex::new(r"(?m)^[ \t]+(`{3})").unwrap());
-    let step1 = re_code.replace_all(markdown, "\n$1");
+    // 1. Shield fenced code blocks: each one is swapped for a placeholder,
+    // so nothing below changes the code. Fences are found as parse_chunks
+    // finds them (`fenced_blocks`): a ```` block can hold ``` blocks, and
+    // only the outer fences lose their indentation (some LLMs indent them,
+    // and CommonMark then draws a squeezed box instead of a full-width one).
+    let mut fences = Vec::new();
+    let mut step1 = String::with_capacity(markdown.len());
+    let mut last_fence_end = 0;
+    for block in crate::parsing::fenced_blocks(markdown) {
+        step1.push_str(&markdown[last_fence_end..block.start]);
+        step1.push_str(&format!("\x00FENCE_{}\x00", fences.len()));
+        fences.push(block.unindented(markdown));
+        last_fence_end = block.end;
+    }
+    step1.push_str(&markdown[last_fence_end..]);
 
-    // --- NEW: Shield Code Blocks ---
-    // We extract all code blocks (both block and inline) and replace them
-    // with a placeholder. This guarantees that table and math formatting
-    // does not modify the content inside code blocks.
-    let re_code_blocks = RE_CODE_BLOCKS.get_or_init(|| {
+    // Then inline code spans the same way, so table and math formatting
+    // doesn't modify them either.
+    let re_code_spans = RE_CODE_SPANS.get_or_init(|| {
         Regex::new(r"(?s)(`{3}.*?`{3}|`[^`]*`)").unwrap()
     });
 
-    let mut code_blocks = Vec::new();
-    let step1_no_code = re_code_blocks.replace_all(&step1, |caps: &regex::Captures| {
-        code_blocks.push(caps[0].to_string());
-        format!("\x00CODEBLOCK_{}\x00", code_blocks.len() - 1)
+    let mut spans = Vec::new();
+    let step1_no_code = re_code_spans.replace_all(&step1, |caps: &regex::Captures| {
+        spans.push(caps[0].to_string());
+        format!("\x00SPAN_{}\x00", spans.len() - 1)
     });
 
     // 2. Unindent Blockquotes
@@ -712,18 +721,19 @@ pub fn normalize_code_blocks(markdown: &str) -> String {
 
     step7.push_str(&step6_6[last_end..]);
 
-    // 8. Restore Code Blocks
-    let re_restore = RE_RESTORE.get_or_init(|| Regex::new(r"\x00CODEBLOCK_(\d+)\x00").unwrap());
-    let final_result = re_restore.replace_all(&step7, |caps: &regex::Captures| {
-        if let Ok(idx) = caps[1].parse::<usize>() {
-            if let Some(code) = code_blocks.get(idx) {
-                return code.clone();
+    // 8. Restore the code. Spans first: a stray backtick can make a span
+    // swallow a fence's placeholder, never the other way round.
+    let re_restore = RE_RESTORE.get_or_init(|| Regex::new(r"\x00(SPAN|FENCE)_(\d+)\x00").unwrap());
+    let restore = |text: &str, kind: &str, saved: &[String]| -> String {
+        re_restore.replace_all(text, |caps: &regex::Captures| {
+            match caps[2].parse::<usize>().ok().and_then(|idx| saved.get(idx)) {
+                Some(code) if &caps[1] == kind => code.clone(),
+                _ => caps[0].to_string(),
             }
-        }
-        caps[0].to_string() // Fallback
-    });
-
-    final_result.into_owned()
+        }).into_owned()
+    };
+    let with_spans = restore(&step7, "SPAN", &spans);
+    restore(&with_spans, "FENCE", &fences)
 }
 
 pub fn mk_msg(conn: &rusqlite::Connection, msg: &mut ChatMsg)
@@ -1957,6 +1967,24 @@ talker_ind | name            | messages
 
         create_database_schema(&conn).unwrap();
         assert_eq!(schema_version(&conn).unwrap(), Some(CURRENT_FOLIO_VERSION));
+    }
+
+    #[test]
+    fn normalizing_leaves_nested_fences_alone() {
+        // The outer fences lose their indentation; the code inside, its
+        // fences, table and math included, is left as it is.
+        let md = "Intro\n  ````md\n| a | b |\n|---|---|\n$$x$$\n  ```rust\n  let x = 1;\n  ```\n  ````\n| c |\n|---|\nafter";
+        assert_eq!(
+            normalize_code_blocks(md),
+            "Intro\n````md\n| a | b |\n|---|---|\n$$x$$\n  ```rust\n  let x = 1;\n  ```\n````\n\n| c |\n|---|\n\nafter"
+        );
+    }
+
+    #[test]
+    fn normalizing_restores_a_fence_inside_a_stray_span() {
+        // The stray backticks pair up around the block's placeholder.
+        let md = "a ` b\n```\ncode\n```\nc ` d";
+        assert_eq!(normalize_code_blocks(md), md);
     }
 
 }

@@ -8,114 +8,139 @@ Inforno is a desktop application for exploring Large Language Models (LLMs), pro
 
 ## Build & Development Commands
 
+Only release builds are used (`--release`). Never rely on debug configuration (`debug_assertions`, debug-only code paths).
+
+Run everything from the workspace root (`..`) through `make`. The checks live in `cargo xtask check`, and every make target that builds runs them first. `../BUILDING.md` has the full list of targets.
+
 ### Build and Run
 ```bash
-# Build and run (release mode recommended for performance)
-make run
-# or without make:
-cargo run --release
-
-# Run with Russian language
-make rus
-# or:
-cargo run --release -- --la ru
-
-# Run with specific theme
-make run_dark    # Dark theme
-make run_light   # Light theme
+make run        # check, then build and run Inforno
+make build      # check, then build
+make release    # cargo xtask build: build, then sign the vaultorno statements
 ```
+
+Without make: `cargo run --release -p inforno`. `cargo run` sets `LD_LIBRARY_PATH`, which vaultorno refuses, so such a run only gets API keys set for the session. Saving keys needs a `make release` binary started directly (`target/release/inforno`).
+
+### Command-Line Options
+- `--la ru` or `--la en`: interface language (otherwise the saved one)
+- `--theme light` or `--theme dark`: overrides the saved theme
+- `--folio <path>`: open this Folio instead of the Home Folio
+- `--realm <name>`, or the name as the only positional argument: open a Realm and its default Folio. Without either, `default_realm` from `config.yml` in Inforno's config directory is used
 
 ### Testing
 ```bash
-make test
-# or:
-cargo test --release -- --nocapture
+make test       # every crate's tests, then vaultorno's with all its features
 ```
+
+One crate: `cargo test --release -p inforno_core -- --nocapture`.
 
 ### Cross-compilation for Windows
 ```bash
-# Using MinGW cross-compiler
-make win
-# or manually:
-cargo build --target=x86_64-pc-windows-gnu --release
-rcedit target/x86_64-pc-windows-gnu/release/inforno.exe --set-icon assets/icon.ico
-
-# Using cargo-xwin (MSVC target)
-make xwin
+make win        # MinGW (x86_64-pc-windows-gnu), then sets the icon with rcedit
+make xwin       # MSVC, through cargo-xwin
 ```
 
 ## Architecture Overview
 
 ### Core Modules
 
-**`src/main.rs`**
-- Entry point; sets up Tokio runtime (required for async LLM calls)
-- Parses CLI arguments (theme, sandbox file, language)
-- Configures fonts (Noto Sans Living/Historical for Unicode coverage)
-- Initializes egui application with persistence
+`inforno_core/src` (no egui in it):
 
-**`src/common.rs`**
-- Central data structures: `Chat`, `Agent`, `ChatMsg`, `Preset`, `MsgRole`
-- `ChatRouter` enum: routes requests to Ollama vs OpenRouter
-- Global theme colors (`THEME_COLORS`) for consistent UI
-- Type conversions between internal types and external API types (Ollama/OpenRouter)
+**`common.rs`**
+- Central types: `Chat`, `Talker`, `ChatMsg`, `MsgRole`, `ModelPreset` / `ModelPresets` / `ModelPresetSelection`, `ModelOptions`, `ChatQue`, `ChatStreamEvent`, `FileOp` / `FileOpMsg`, `MyError`
+- `ChatRouter` enum (`Ollama`, `Openrouter`, `Manual`): `run_chat_stream_router` sends a query to the matching backend. A `Manual` preset sends nothing anywhere
+- Conversions to the Ollama and OpenRouter message types (`WireRole`); note cells never reach a model
 
-**`src/gui/mod.rs`**
-- Main application state (`State` struct) holds:
-  - Active chat and message pool (HashMap)
-  - Database connections (sandbox + cache)
-  - Preset configurations
-  - Chat streaming state (buffers, abort flags)
-- `MyApp::update()`: event loop handling file operations, stream events, and UI rendering
-- Modular UI: delegates to specialized panels (top, side, bottom, chat, etc.)
+**`db/mod.rs`**
+- The Folio: a single-file SQLite database (`.rno`) holding chats, talkers, messages and presets
+- Schema creation and version checks (`connect_folio_db`), ids (`new_id`)
+- Functions: `mk_chat`, `mk_talker`, `mk_msg`, `add_msg`, `insert_msg_after`, `move_msg`, `remove_msg`, `fetch_chat`, `mod_msg_content_reasoning`, `delete_chat`, `search_chats`, exports
+- `normalize_code_blocks()`: prepares markdown for egui_commonmark (see Code Block Rendering)
 
-**`src/db/mod.rs`**
-- SQLite schema management with versioning (`CURRENT_SANDBOX_VERSION = 2`)
-- Tables: `msg`, `chat`, `agent`, `preset`, `schema_version`
-- Sandbox file format (`.rno` extension): single-file database containing all chats
-- Functions: `mk_chat`, `fetch_chat`, `mk_msg`, `mod_msg_content_reasoning`, etc.
-- `normalize_code_blocks()`: fixes indented code blocks for CommonMark rendering
+**`db/migrate.rs`**
+- Converts older Folios (version 2, and development builds of version 3) to the current format
 
-**`src/db/cache.rs`**
+**`db/cache.rs`**
 - Separate cache database for model metadata
 - Stores available Ollama and OpenRouter models
 - Populated asynchronously at startup
 
-**`src/openr.rs`**
+**`openr.rs`**
 - OpenRouter API integration using `openrouter-rs` crate
 - Streaming chat with abort capability
 - Sends a saved key only to the hosts saved with it (`api_keys::check_host`). There are no custom endpoints: `OPENROUTER_API_URLS` is no longer read, and a preset that still names one is refused, never sent to OpenRouter instead
 - Model fetching and caching
 
-**`src/ollama.rs`**
+**`ollama.rs`**
 - Ollama API integration using `ollama-rs` crate
 - Local model streaming with same interface as OpenRouter
 - Assumes Ollama running on default port (http://localhost:11434)
 
+**`parsing.rs`**
+- `fenced_blocks()` and `parse_chunks()`: split a message into markdown and fenced code blocks (see Code Block Rendering)
+
+**`realm.rs`, `realm_vfs.rs`, `realm_mount.rs`, `realm_spawn.rs`**
+- Realms: their config (`realm2.yml`), duties and powers, path resolution that never leads out of the project (`resolve_filepath`), the FUSE view of a Realm, and running commands inside it
+
+**`scripting.rs`**: Rhai scripts of note cells (`run_rhai`)
+
+**`api_keys.rs`**: API keys in vaultorno (see API Keys)
+
+**`security_report.rs`**: what on this machine puts saved keys at risk
+
+`inforno_gui/src`:
+
+**`main.rs`**
+- Entry point: `api_keys::startup()`, then the Tokio runtime, CLI arguments, the vault, and which Realm and Folio to open
+- Configures fonts (Noto Sans Living, Historical and CJK, and Noto Color Emoji, as fallbacks; a `monochrome` family without color emoji)
+
+**`state.rs`**
+- `State`: open chats, Folio and cache connections, presets, streaming state, the pane tree, and the windows' states
+- `MyAppPermanent`: what survives a Folio reload (runtime handle, vault, language)
+- `MyApp`: its `eframe::App::ui()` is the frame loop: file operations, stream events, then the panels and panes
+- `THEME_COLORS` and its color helpers
+
+**`chat.rs`** and **`chat/`**
+- A chat pane. `message.rs`: user and assistant frames; `content.rs`: a message body (markdown, math, code blocks with file, merge and inline-diff buttons, Rhai, ABC scores); `cell.rs`: note cells; `table.rs`: markdown tables; `latex.rs`: math to SVG with Typst and MiTeX
+
+**`panes.rs`**: the `egui_tiles` layout (chats, editors, merge tool, scores, search results) and floating panes
+
+**Panels**: `top_panel.rs`, `side_panel.rs` (chat list), `bottom_panel.rs` (prompt, talkers, `submit_prompt`)
+
+**Windows**: `key_manager.rs`, `model_preset_editor.rs`, `talker_config.rs`, `realm_config.rs`, `workflow_editor.rs` (ComfyUI workflows), `folio_convert.rs`, `security_report.rs`
+
+**Helpers**: `score.rs`, `image_guard.rs` (which local image files may load), `search_highlight.rs`, `autocomplete.rs`, `split_button.rs`
+
 ### Data Flow for Chat Interactions
 
-1. User types message → stored in `ChatMsg` with `MsgRole::User`
-2. Agent configuration determines which `Preset` to use (model + options)
-3. `ChatQue` created with agent index, preset, and full chat history
-4. Routed to `openr.rs` or `ollama.rs` based on `ChatRouter`
-5. Streaming response chunks sent via `mpsc::Sender<ChatStreamEvent>`
-6. GUI receives events in `MyApp::update()`, updates buffers and repaints
-7. On completion, message persisted to database
+1. `submit_prompt` (`bottom_panel.rs`) saves the user message (`mk_msg`) and maps it into the chat's talkers (`add_msg`)
+2. Each talker that replies gets an empty assistant message, mapped to Omnis and to that talker, and a `ChatQue` with its preset and the messages it sees
+3. The query runs on the Tokio runtime; `run_chat_stream_router` routes it to `openr.rs` or `ollama.rs` by its `ChatRouter`
+4. Streaming response chunks sent via `mpsc::Sender<ChatStreamEvent>`, with a `wakeup` closure that repaints the GUI
+5. `MyApp::ui()` receives the events and updates the streaming buffers and the message in `msg_pool`
+6. On `Finished`, content and reasoning are saved with `mod_msg_content_reasoning`
 
-### Agent System
+### Talkers
 
-- **Agent 0 ("Omnis")**: Hidden agent containing ALL messages (master history)
-- **Agents 1+**: User-visible agents with selective message subsets
-- Each agent maintains `msg_ids: Vec<i64>` referencing messages in shared `msg_pool`
-- Agents can have independent presets and be muted/hidden
-- Maximum 127 agents per chat
+- **Talker 0 ("Omnis")**: Hidden talker containing ALL messages (master history)
+- **Talkers 1+**: User-visible talkers with selective message subsets
+- Which messages each talker sees is stored in `rno_msg_map`. A message has one position (`pos`) in a chat, the same for every talker of that chat; order is `pos, msg_id`. A talker added later sees only what comes after it
+- `Talker::msg_ids` mirrors the map: after adding, moving or removing messages, update it or call `reload_msg_ids`
+- A message can be in several chats, with its own place in each. It's deleted only when no talker anywhere has it (`remove_msg`)
+- Note cells (`MsgRole::Cell`) are never sent to a model
+- Talkers can have independent presets and be muted/hidden
+- Maximum 127 talkers per chat (`bottom_panel.rs`); the streaming state flags them in a `u128`
+- Chats can sit under other chats (`parent`); deleting a chat deletes the chats under it (`plan_delete_chat` says what would go, for asking first)
 
 ### Database Schema
 
-- **Foreign Keys Enabled**: Cascading deletes maintain referential integrity
-- **Preset Snapshots**: Embedded in messages/agents as JSON to preserve exact parameters
-- **Timestamps**: Auto-updated via SQLite triggers
-- **Version Checking**: Prevents opening incompatible sandboxes
+- **Version**: `CURRENT_FOLIO_VERSION = 3`
+- **Tables**: `rno_msg`, `rno_chat`, `rno_talker`, `rno_msg_map`, `rno_model_preset`, `rno_schema_version`. Inforno's own tables, triggers and views all start with `rno_`. Anything else in the file belongs to the user and is left alone, even by Clear Folio (`reset_folio_db`)
+- **Ids**: from `new_id()`, the creation time in Unix microseconds, always increasing. Nothing uses SQLite's own numbering
+- **Foreign Keys Enabled**: Cascading deletes maintain referential integrity; a message still mapped to a talker can't be deleted
+- **Preset Snapshots**: Embedded in messages/talkers as JSON to preserve exact parameters
+- **Timestamps**: `rno_chat.ts_modified` kept current by a trigger
+- **Version Checking**: `connect_folio_db` refuses a Folio in another format before writing anything to it (`LegacyFolio`, `OutdatedFolio`, `FolioVersionMismatch`); `migrate::convert_legacy_folio` converts old ones
 
 ## Key Implementation Details
 
@@ -125,12 +150,14 @@ make xwin
 - Async tasks spawned via `tokio::spawn` using the runtime handle
 - Streaming uses `std::sync::mpsc` channels for GUI updates
 
-### Code Block Rendering Fix
-When rendering markdown from LLMs, some models produce indented triple backticks which break CommonMark rendering. The `normalize_code_blocks()` function (src/db/mod.rs:269) uses regex to strip leading whitespace from ` ``` ` markers, applied when:
-- Loading messages from database
-- Creating new messages
-
-This is stored in DB verbatim; fix applied only at read time.
+### Code Block Rendering
+- `parse_chunks()` (`inforno_core/src/parsing.rs`) splits a message into markdown and fenced code blocks. `chat/content.rs` draws the code blocks itself (file, merge and inline-diff buttons, Rhai, ABC scores); only the markdown goes to egui_commonmark, its tables through `chat/table.rs`
+- Fences are found by `fenced_blocks()`, as in CommonMark: 3 or more backticks or tildes, and a block closes only on a fence of the same character, at least as long as the opening one, with nothing after it. So a block fenced with four backticks shows the triple-backtick blocks inside it as code. Unlike CommonMark, a fence may be indented any amount (LLMs indent them in list items). A block that is never closed (a reply still streaming) is left to egui_commonmark
+- Anything else that looks for fences must use `fenced_blocks()`. A regex can't pair a closing fence with its opening one
+- `normalize_code_blocks()` (`inforno_core/src/db/mod.rs`) takes the indentation off each block's own fences (indented, CommonMark draws them as a squeezed box), and pads tables, display math and blockquotes so egui_commonmark renders them as blocks. Fenced blocks and inline code are shielded from those changes. Applied when:
+  - Loading messages from database (`fetch_chat`)
+  - Creating new messages (`mk_msg`)
+- This is stored in DB verbatim; fix applied only at read time. A reply being streamed is drawn from the raw buffer until the chat is loaded again
 
 ### API Keys
 - Saved in vaultorno's `api_keys` locker through `inforno_core::api_keys` (`vaultorno/DESIGN.md` §15), or set for the session only in the key manager. Never read from environment variables or `.env`.
@@ -146,44 +173,48 @@ This is stored in DB verbatim; fix applied only at read time.
 
 ### Theme Handling
 - egui native Light/Dark themes
-- Global `THEME_COLORS` synchronized from egui visuals each frame
+- Global `THEME_COLORS` (`state.rs`) synchronized from egui visuals each frame, in `MyApp::ui()`
+- Theme, zoom and the score paper mode are saved in eframe storage; `--theme` overrides the saved theme
 - Helper functions: `cloud_color()`, `local_color()`, `text_color()`, etc.
 - Cloud services (OpenRouter) render in hyperlink color, local (Ollama) in strong text color
 
 ### File Operations
-- **Open Sandbox**: Load existing `.rno` file
-- **Save As**: Move current sandbox to new location
-- **Save Copy**: Duplicate sandbox file
-- Uses `rfd` crate for native file dialogs
-- File ops sent via channel to avoid blocking UI thread
+- **Open Folio** (`FileOp::Open`): Load existing `.rno` file
+- **Save As** (`FileOp::SaveAs`): Move current Folio to new location
+- **Save Copy** (`FileOp::SaveCopy`): Duplicate Folio file
+- Also `Clear` (Clear Folio), `Attach` (files for the prompt), `ExportChat` (Markdown), `ExportNotebook` (`.ron`), and `OpenEditor` / `OpenMerge` with their `...Right` variants for the right pane
+- Uses `egui-file-dialog` crate for file dialogs (`state.file_dialog`)
+- File ops sent as `FileOpMsg` via channel (`op_tx`) to avoid blocking UI thread
 
 ## Common Patterns
 
 ### Adding New LLM Parameters
-1. Add field to `ModelOptions` in `src/common.rs`
-2. Update preset editor UI in `src/gui/preset_editor.rs`
-3. Apply in `src/openr.rs` and `src/ollama.rs` request builders
-4. Ensure JSON serialization works (test with preset import/export)
+1. Add field to `ModelOptions` in `inforno_core/src/common.rs`
+2. Update preset editor UI: `render_common_options` in `src/model_preset_editor.rs`
+3. Apply in the request builders: `build_chat_request` in `inforno_core/src/openr.rs`, `build_options` in `inforno_core/src/ollama.rs`
+4. Ensure JSON serialization works, also for presets and snapshots saved before the field existed (test with preset import/export)
 
 ### Creating Database Entities
-- Use `mk_*` functions which update the struct's `id` field after insertion
-- Always use transactions for multi-row operations
-- Call functions in correct order (chat → agents → messages)
+- Use `mk_*` functions, which take an id from `new_id()` and update the struct's `id` field after insertion
+- Multi-row operations go through `atomic()`, a savepoint, so they nest inside a caller's transaction
+- Call functions in correct order: chat (`mk_chat` saves its talkers too) → messages (`mk_msg`) → map them into talkers (`add_msg`, `insert_msg_after`)
 
 ### Streaming Pattern
 - Create abort flag: `Arc<AtomicBool>`
-- Spawn async task with `tokio::spawn`
-- Send chunks via `Sender<ChatStreamEvent>`
+- Spawn async task on the runtime handle (`state.perma.rt.spawn`)
+- Send chunks via `Sender<ChatStreamEvent>` (`emit_text`), then `Finished` or `Error`
 - Check abort flag in loop: `abort_flag.load(Ordering::Relaxed)`
-- GUI updates via `ctx.request_repaint()`
+- GUI updates via the `wakeup` closure passed in, which calls `ctx.request_repaint()`
 
 ## Dependencies Notes
 
-- **egui 0.33.2**: Immediate mode GUI framework
-- **egui_commonmark 0.22.0**: Markdown rendering with syntax highlighting
+- **egui / eframe 0.37.0**: Immediate mode GUI framework; **egui_tiles 0.18.0** for the pane layout
+- **egui_commonmark 0.26.0**: Markdown rendering with syntax highlighting. Its `fetch` feature, and `egui_extras`' `http`, must never come back: `cargo xtask check` fails the build if either is on (`../BUILDING.md`)
 - **rusqlite 0.39.0**: SQLite with bundled library
 - **ollama-rs 0.3.4**: Ollama API client with streaming
-- **openrouter-rs 0.6.1**: OpenRouter API client
-- **tokio 1.50.0**: Async runtime with full features
+- **openrouter-rs 0.10.0**: OpenRouter API client
+- **tokio 1.52.3**: Async runtime with full features
 - **typst 0.14.2 / mitex 0.2.4**: Math rendering (LaTeX to SVG)
-- Uses Rust edition 2024
+- **rhai 1.25.1**: Note cell scripts
+- **egui-file-dialog 0.16.0**: File dialogs
+- Uses Rust edition 2024, `rust-version = "1.95"` (workspace `Cargo.toml`)
