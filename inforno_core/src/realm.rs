@@ -1000,6 +1000,7 @@ impl ActiveRealm {
                 let host_target = mount.host_path.join(relative);
 
                 if self.is_path_hidden(virtual_path, duty_name) { return None; }
+                if !stays_inside(&mount.host_path, &host_target) { return None; }
 
                 return Some(host_target);
             }
@@ -1321,14 +1322,19 @@ fn confined_path(
         }
     }
     let full_path = root.join(&rel);
-    let canonical_root = std::fs::canonicalize(root).ok()?;
+    stays_inside(root, &full_path).then_some(full_path)
+}
+
+/// Whether `full_path` is still inside `root` once every symlink in its
+/// deepest existing part is followed. A dangling symlink is refused.
+fn stays_inside(root: &Path, full_path: &Path) -> bool {
+    let Ok(canonical_root) = std::fs::canonicalize(root) else { return false };
     for existing in full_path.ancestors() {
         if std::fs::symlink_metadata(existing).is_ok() {
-            let canonical = std::fs::canonicalize(existing).ok()?;
-            return canonical.starts_with(&canonical_root).then_some(full_path);
+            return std::fs::canonicalize(existing).is_ok_and(|c| c.starts_with(&canonical_root));
         }
     }
-    None
+    false
 }
 
 /// The file in `root` named like `rel`'s last part (or, failing that, with

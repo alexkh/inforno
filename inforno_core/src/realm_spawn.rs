@@ -78,7 +78,8 @@ pub fn build_masked_command(mount_path: &Path, cmd: &str, realm_name: &str, extr
 
         command.pre_exec(move || {
             // 1. Unshare User, Mount, and UTS namespaces (UTS allows hostname spoofing)
-            unshare(CloneFlags::CLONE_NEWUSER | CloneFlags::CLONE_NEWNS | CloneFlags::CLONE_NEWUTS)?;
+            unshare(CloneFlags::CLONE_NEWUSER | CloneFlags::CLONE_NEWNS | CloneFlags::CLONE_NEWUTS
+                | CloneFlags::CLONE_NEWNET | CloneFlags::CLONE_NEWIPC)?;
 
             let name = b"realm";
             if libc::sethostname(name.as_ptr() as *const libc::c_char, name.len()) != 0 {
