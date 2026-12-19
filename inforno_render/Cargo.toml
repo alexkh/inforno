@@ -1,0 +1,26 @@
+[package]
+name = "inforno_render"
+version = "0.1.0-rc.1"
+edition = "2024"
+
+# Shared with the web app (inforno_web): nothing here may need Realms, FUSE,
+# vaultorno, tokio, ollama-rs or openrouter-rs. What only the desktop can do
+# goes through `host::ChatHost`.
+[dependencies]
+inforno_folio = { path = "../inforno_folio" }
+bulat = { path = "../bulat" }
+nulla_render = { path = "../nulla_render" }
+egui = "0.37.0"
+egui_commonmark = { version = "0.26.0", features = ["load-images", "pulldown_cmark", "better_syntax_highlighting", "embedded_image", "svg"] }
+egui_tiles = "0.18.0"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+rust-i18n = "3.1.5"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.150"
+base64 = "0.22.1"
+regex = "1.12.4"
+tracing = "0.1.44"
+typst = "0.14.2"
+typst-svg = "0.14.2"
+typst-assets = { version = "0.14.2", features = ["fonts"] }
+mitex = "0.2.4"

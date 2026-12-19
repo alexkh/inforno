@@ -2,16 +2,19 @@ use egui_tiles::{Behavior, TileId, UiResponse};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+use crate::host::ChatHost;
 use crate::split_button::SplitButton;
+use crate::view::ChatView;
 
 /// This enum represents the data we save to the .ron file.
 /// It is lightweight and only contains the instructions on WHAT to render.
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub enum Pane {
     Chat { chat_id: i64 },
+    /// File panes: the desktop's, drawn by `ChatHost::file_pane`.
     Editor { path: PathBuf, content: String },
     Merge { path: PathBuf },
-    SearchResults { query: String, results: Vec<inforno_core::common::SearchResult> },
+    SearchResults { query: String, results: Vec<inforno_folio::types::SearchResult> },
     /// ABC text and its score, side by side.
     Score { source: String },
 }
@@ -74,9 +77,12 @@ pub enum ScorePlace {
     Right,
 }
 
-/// This is the bridge between egui_tiles and your application state.
+/// This is the bridge between egui_tiles and the chat view.
 pub struct PaneBehavior<'a> {
-    pub state: &'a mut crate::state::State,
+    pub view: &'a mut ChatView,
+    pub host: &'a mut dyn ChatHost,
+    /// False while a modal window is open over the panes.
+    pub enabled: bool,
     // A queue to hold our split requests until the UI is done drawing
     pub split_requests: Vec<(Pane, SplitAction)>,
     // A queue to hold tabs that need to be closed
@@ -115,7 +121,7 @@ impl<'a> Behavior<Pane> for PaneBehavior<'a> {
 
     // Override the tile title to inject the "A1", "B2" label
     fn tab_title_for_tile(&mut self, tiles: &egui_tiles::Tiles<Pane>, tile_id: TileId) -> egui::widget_text::WidgetText {
-        let label = self.state.tile_labels.get(&tile_id).cloned().unwrap_or_default();
+        let label = self.view.tile_labels.get(&tile_id).cloned().unwrap_or_default();
         let title = if let Some(egui_tiles::Tile::Pane(pane)) = tiles.get(tile_id) {
             self.tab_title_for_pane(pane).text().to_string()
         } else {
@@ -139,7 +145,7 @@ impl<'a> Behavior<Pane> for PaneBehavior<'a> {
 
         match pane {
             Pane::Chat { chat_id } => {
-                if let Some(chat) = self.state.open_chats.get(chat_id) {
+                if let Some(chat) = self.view.open_chats.get(chat_id) {
                     let safe_title = chat.title.replace('\n', " ").replace('\r', "");
                     // ADDED: Spacing and the close icon
                     format!("💬 {} ✖", safe_title).into()
@@ -180,13 +186,13 @@ impl<'a> Behavior<Pane> for PaneBehavior<'a> {
         // --- ADD RELATIVE PATH TOOLTIP ---
         if let Some(egui_tiles::Tile::Pane(pane)) = tiles.get(tile_id) {
             if let Pane::Editor { path, .. } | Pane::Merge { path } = pane {
-                let tooltip_text = inforno_core::realm::get_relative_path(&self.state.active_realm, &self.state.project_root, path);
-
-                button_response = button_response.on_hover_text(
-                    egui::RichText::new(tooltip_text)
-                    .strong()
-                    .heading()
-                );
+                if let Some(tooltip_text) = self.host.file_tooltip(path) {
+                    button_response = button_response.on_hover_text(
+                        egui::RichText::new(tooltip_text)
+                        .strong()
+                        .heading()
+                    );
+                }
             }
         }
 
@@ -201,13 +207,13 @@ impl<'a> Behavior<Pane> for PaneBehavior<'a> {
             }
 
             // --- FIX: Strictly synchronize state when tab is clicked ---
-            self.state.active_tile_id = Some(tile_id);
+            self.view.active_tile_id = Some(tile_id);
             match tiles.get(tile_id) {
                 Some(egui_tiles::Tile::Pane(Pane::Chat { chat_id })) => {
-                    self.state.active_chat_id = Some(*chat_id);
+                    self.view.active_chat_id = Some(*chat_id);
                 }
                 Some(egui_tiles::Tile::Pane(Pane::Editor { .. })) => {
-                    self.state.active_chat_id = None; // Disconnect bottom panel!
+                    self.view.active_chat_id = None; // Disconnect bottom panel!
                 }
                 _ => {}
             }
@@ -234,7 +240,7 @@ impl PaneBehavior<'_> {
     /// What a pane shows, wherever it is: in a tab (`pane_ui`) or in a
     /// floating window (`floating_ui`). Keyed by `tile_id` either way.
     pub fn pane_contents(&mut self, ui: &mut egui::Ui, tile_id: TileId, pane: &mut Pane) {
-        let is_active = self.state.active_tile_id == Some(tile_id);
+        let is_active = self.view.active_tile_id == Some(tile_id);
 
             // Define our highlight border. If active, use the theme's hyperlink/accent color.
         let frame = if is_active {
@@ -251,18 +257,18 @@ impl PaneBehavior<'_> {
             // --- FIX: PASSIVE FOCUS DETECTION ---
             // Detect clicks ANYWHERE in the tile's maximum rectangle and steal focus.
             if ui.rect_contains_pointer(ui.max_rect()) && ui.input(|i| i.pointer.any_pressed()) {
-                self.state.active_tile_id = Some(tile_id);
+                self.view.active_tile_id = Some(tile_id);
                 match pane {
                     Pane::Chat { chat_id } => {
-                        self.state.active_chat_id = Some(*chat_id);
+                        self.view.active_chat_id = Some(*chat_id);
                     }
                     Pane::Editor { .. } | Pane::Merge { .. } | Pane::SearchResults { .. } | Pane::Score { .. } => {
-                        self.state.active_chat_id = None; // Disconnect bottom panel!
+                        self.view.active_chat_id = None; // Disconnect bottom panel!
                     }
                 }
             }
 
-            if let Some(label) = self.state.tile_labels.get(&tile_id).and_then(
+            if let Some(label) = self.view.tile_labels.get(&tile_id).and_then(
                     |s| s.find(|c: char| c.is_ascii_digit()).map(|i| &s[..i])) {
                 let text_color = ui.visuals().text_color().linear_multiply(0.10);
                 ui.painter().text(
@@ -280,14 +286,6 @@ impl PaneBehavior<'_> {
             // lose its state: a chat's ScrollArea would start over, stuck to
             // the bottom.
             ui.scope_builder(egui::UiBuilder::new().scope_id(pane_scope_id(tile_id)), |ui| {
-                // Clone the root and realm to avoid holding a borrow over self.state during UI interactions
-                let proj_root = self.state.project_root.clone();
-                let active_realm = self.state.active_realm.clone();
-
-                let relative_path = |p: &std::path::PathBuf| {
-                    inforno_core::realm::get_relative_path(&active_realm, &proj_root, p)
-                };
-
                 match pane {
                     Pane::Chat { chat_id } => {
                         // Per pane (we're inside push_id(tile_id)): a press waits here for the next frame.
@@ -298,19 +296,20 @@ impl PaneBehavior<'_> {
                             .stick_to_bottom(true)
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
-                                let mut highlight = self.state.chat_highlights.remove(chat_id);
+                                let mut highlight = self.view.chat_highlights.remove(chat_id);
                                 let msg_tops = bulat::editor::selectable_scroll_contents(ui, |ui| {
                                     crate::search_highlight::highlight_contents(ui, highlight.as_mut(), |ui| {
                                         crate::chat::render_chat_messages(
                                             ui,
-                                            self.state,
+                                            self.view,
+                                            self.host,
                                             *chat_id,
                                             ui.available_width(),
                                         )
                                     })
                                 });
                                 if let Some(highlight) = highlight {
-                                    self.state.chat_highlights.insert(*chat_id, highlight);
+                                    self.view.chat_highlights.insert(*chat_id, highlight);
                                 }
                                 // Last things in the contents, after every nested ScrollArea.
                                 crate::chat::apply_chat_nav(ui, nav_id, &msg_tops);
@@ -319,58 +318,10 @@ impl PaneBehavior<'_> {
                         crate::chat::chat_nav_buttons(ui, &scroll, nav_id);
                     }
 
-                    Pane::Editor { path, content: _ } => {
-                        // Note: You must store `BulatEditorApp` in your Inforno State
-                        // exactly like you currently store `merge_apps`.
-                        let is_active_pane = self.state.active_tile_id == Some(tile_id);
-                        if let Some(app) = self.state.editor_apps.get_mut(&tile_id) {
-                            app.active = is_active_pane;
-                            if let Some(action) = app.show(ui) {
-                                match action {
-                                    bulat::EditorAction::SaveRequested => {
-                                        // Inforno handles the actual disk write safely using its realm knowledge
-                                        if let Err(e) = std::fs::write(&path, &app.content) {
-                                            self.state.error_msg = Some(format!("Failed to save file: {}", e));
-                                            self.state.is_modal_open = true;
-                                        }
-                                    },
-                                    bulat::EditorAction::ThemeChanged(_new_theme) => {
-                                        // Inforno updates the global egui visual context here if needed
-                                    }
-                                }
-                            }
-                        } else {
-                            ui.vertical_centered(|ui| {
-                                ui.add_space(20.0);
-                                ui.colored_label(ui.visuals().warn_fg_color, "Editor session data lost.");
-                                ui.label("Please close this tab and reopen it.");
-                            });
-                        }
-                    }
-
-                    Pane::Merge { path } => {
-                        if let Some(app) = self.state.merge_apps.get_mut(&tile_id) {
-                            // Let the embedded tool know the virtual filename and the ID string
-                            app.left_filepath = Some(relative_path(path));
-                            app.right_filepath = None;
-                            app.search_state_id = Some(egui::Id::unique("tab_search").with(tile_id));
-                            app.active = self.state.active_tile_id == Some(tile_id);
-
-                            let (save_left, _) = app.show(ui);
-
-                            if save_left {
-                                if let Err(e) = std::fs::write(&path, &app.left_code_real) {
-                                    self.state.error_msg = Some(format!("Failed to save file: {}", e));
-                                    self.state.is_modal_open = true;
-                                }
-                            }
-                        } else {
-                            ui.vertical_centered(|ui| {
-                                ui.add_space(20.0);
-                                ui.colored_label(ui.visuals().warn_fg_color, "Merge session data lost.");
-                                ui.label("Please close this tab and reopen it from the chat.");
-                            });
-                        }
+                    Pane::Editor { .. } | Pane::Merge { .. } => {
+                        // Asked again: a click this frame may have made it active.
+                        let is_active = self.view.active_tile_id == Some(tile_id);
+                        self.host.file_pane(ui, tile_id, is_active, pane);
                     }
 
                     Pane::SearchResults { query, results } => {
@@ -395,7 +346,7 @@ impl PaneBehavior<'_> {
                                                 .show(ui);
 
                                             if btn_resp.main_clicked || btn_resp.arrow_clicked {
-                                                self.state.chat_highlights.insert(
+                                                self.view.chat_highlights.insert(
                                                     res.chat_id,
                                                     crate::search_highlight::ChatHighlight::new(query),
                                                 );
@@ -414,9 +365,7 @@ impl PaneBehavior<'_> {
                     Pane::Score { source } => {
                         let response = crate::score::score_editor(ui, tile_id, source);
                         if let Some(bytes) = response.save {
-                            self.state.pending_file_dialog_op = None;
-                            self.state.pending_score_export = Some(bytes);
-                            self.state.file_dialog.save_file();
+                            self.host.save_score(bytes);
                         }
                     }
                 }
@@ -426,12 +375,12 @@ impl PaneBehavior<'_> {
 
     /// Draws each floating pane in a window of its own, inside the main one,
     /// with the same contents its tab would have. Returns what the windows'
-    /// buttons asked for; `ui_chat` carries that out once the tree is back.
+    /// buttons asked for; `ChatView::ui` carries that out once the tree is back.
     pub fn floating_ui(&mut self, ctx: &egui::Context, floating: &mut [FloatingPane]) -> Vec<FloatingAction> {
-        if let Some(id) = self.state.raise_window.take() {
+        if let Some(id) = self.view.raise_window.take() {
             ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, floating_window_id(id)));
         }
-        let enabled = !self.state.is_modal_open;
+        let enabled = self.enabled;
         let mut actions = Vec::new();
         for fp in floating.iter_mut() {
             let title = self.tab_title_for_pane(&fp.pane);
@@ -542,15 +491,15 @@ pub fn compute_tile_locations(tree: &egui_tiles::Tree<Pane>, floating: &[Floatin
 // --- UNIFIED SPAWNER HELPERS ---
 
 /// Core engine logic to spawn a pane into the currently active tab container.
-fn spawn_in_tab(state: &mut crate::state::State, new_pane: Pane) -> egui_tiles::TileId {
+pub fn spawn_in_tab(view: &mut ChatView, new_pane: Pane) -> egui_tiles::TileId {
     // A floating pane isn't in the tree, so it can't anchor a new tab.
-    let prev_active_id = state.active_tile_id.filter(|id| state.pane_tree.tiles.get(*id).is_some());
-    let new_tile_id = state.pane_tree.tiles.insert_pane(new_pane);
+    let prev_active_id = view.active_tile_id.filter(|id| view.pane_tree.tiles.get(*id).is_some());
+    let new_tile_id = view.pane_tree.tiles.insert_pane(new_pane);
 
     if let Some(ptid) = prev_active_id {
         // 1. Check if the active pane is already inside a Tabs container
         let mut parent_is_tabs = None;
-        for (tid, tile) in state.pane_tree.tiles.iter() {
+        for (tid, tile) in view.pane_tree.tiles.iter() {
             if let egui_tiles::Tile::Container(egui_tiles::Container::Tabs(t)) = tile {
                 if t.children.contains(&ptid) {
                     parent_is_tabs = Some(*tid);
@@ -561,33 +510,33 @@ fn spawn_in_tab(state: &mut crate::state::State, new_pane: Pane) -> egui_tiles::
 
         if let Some(tabs_id) = parent_is_tabs {
             // It is inside a Tabs container -> Inject it natively!
-            if let Some(egui_tiles::Tile::Container(egui_tiles::Container::Tabs(tabs))) = state.pane_tree.tiles.get_mut(tabs_id) {
+            if let Some(egui_tiles::Tile::Container(egui_tiles::Container::Tabs(tabs))) = view.pane_tree.tiles.get_mut(tabs_id) {
                 tabs.add_child(new_tile_id);
                 tabs.set_active(new_tile_id);
             }
         } else {
             // The active pane is floating (e.g., freshly split or root).
             // We mutate the tile IN-PLACE so parent pointers remain perfectly intact!
-            let old_pane = if let Some(egui_tiles::Tile::Pane(p)) = state.pane_tree.tiles.get(ptid) {
+            let old_pane = if let Some(egui_tiles::Tile::Pane(p)) = view.pane_tree.tiles.get(ptid) {
                 p.clone()
             } else {
                 return new_tile_id;
             };
 
-            let old_pane_new_id = state.pane_tree.tiles.insert_pane(old_pane);
+            let old_pane_new_id = view.pane_tree.tiles.insert_pane(old_pane);
             let mut new_tabs = egui_tiles::Tabs::new(vec![old_pane_new_id, new_tile_id]);
             new_tabs.active = Some(new_tile_id);
 
             // Overwrite the existing floating pane with the new Tabs container!
-            if let Some(tile_ref) = state.pane_tree.tiles.get_mut(ptid) {
+            if let Some(tile_ref) = view.pane_tree.tiles.get_mut(ptid) {
                 *tile_ref = egui_tiles::Tile::Container(egui_tiles::Container::Tabs(new_tabs));
             }
         }
     } else {
         // 2. Tree is empty or nothing is selected. Inject at root.
-        if let Some(root_id) = state.pane_tree.root {
+        if let Some(root_id) = view.pane_tree.root {
             let mut is_tabs = false;
-            if let Some(egui_tiles::Tile::Container(egui_tiles::Container::Tabs(tabs))) = state.pane_tree.tiles.get_mut(root_id) {
+            if let Some(egui_tiles::Tile::Container(egui_tiles::Container::Tabs(tabs))) = view.pane_tree.tiles.get_mut(root_id) {
                 tabs.add_child(new_tile_id);
                 tabs.set_active(new_tile_id);
                 is_tabs = true;
@@ -595,32 +544,32 @@ fn spawn_in_tab(state: &mut crate::state::State, new_pane: Pane) -> egui_tiles::
 
             // Enforce SimplificationOptions::all_panes_must_have_tabs
             if !is_tabs {
-                let new_tabs_id = state.pane_tree.tiles.insert_tab_tile(vec![root_id, new_tile_id]);
-                state.pane_tree.root = Some(new_tabs_id);
-                if let Some(egui_tiles::Tile::Container(egui_tiles::Container::Tabs(tabs))) = state.pane_tree.tiles.get_mut(new_tabs_id) {
+                let new_tabs_id = view.pane_tree.tiles.insert_tab_tile(vec![root_id, new_tile_id]);
+                view.pane_tree.root = Some(new_tabs_id);
+                if let Some(egui_tiles::Tile::Container(egui_tiles::Container::Tabs(tabs))) = view.pane_tree.tiles.get_mut(new_tabs_id) {
                     tabs.set_active(new_tile_id);
                 }
             }
         } else {
             // Tree is entirely empty. Create a root Tabs container.
-            let new_tabs_id = state.pane_tree.tiles.insert_tab_tile(vec![new_tile_id]);
-            state.pane_tree.root = Some(new_tabs_id);
+            let new_tabs_id = view.pane_tree.tiles.insert_tab_tile(vec![new_tile_id]);
+            view.pane_tree.root = Some(new_tabs_id);
         }
     }
 
-    state.pane_tree.make_active(|tid, _| tid == new_tile_id);
-    state.active_tile_id = Some(new_tile_id);
+    view.pane_tree.make_active(|tid, _| tid == new_tile_id);
+    view.active_tile_id = Some(new_tile_id);
     new_tile_id
 }
 
 /// Core engine logic to spawn a pane into the column to the right (or create one).
-fn spawn_in_right_pane(state: &mut crate::state::State, new_pane: Pane) -> egui_tiles::TileId {
+pub fn spawn_in_right_pane(view: &mut ChatView, new_pane: Pane) -> egui_tiles::TileId {
     // A floating pane isn't in the tree, so it has no right neighbour.
-    let active_id = match state.active_tile_id.filter(|id| state.pane_tree.tiles.get(*id).is_some()) {
+    let active_id = match view.active_tile_id.filter(|id| view.pane_tree.tiles.get(*id).is_some()) {
         Some(id) => id,
         None => {
             // Fallback to normal open if nothing is active
-            return spawn_in_tab(state, new_pane);
+            return spawn_in_tab(view, new_pane);
         }
     };
 
@@ -653,8 +602,8 @@ fn spawn_in_right_pane(state: &mut crate::state::State, new_pane: Pane) -> egui_
 
     // 1. Identify if the active tile is wrapped in Tabs
     let mut target_node = active_id;
-    if let Some((pid, _)) = find_parent(&state.pane_tree, active_id) {
-        if matches!(state.pane_tree.tiles.get(pid), Some(egui_tiles::Tile::Container(egui_tiles::Container::Tabs(_)))) {
+    if let Some((pid, _)) = find_parent(&view.pane_tree, active_id) {
+        if matches!(view.pane_tree.tiles.get(pid), Some(egui_tiles::Tile::Container(egui_tiles::Container::Tabs(_)))) {
             target_node = pid;
         }
     }
@@ -663,8 +612,8 @@ fn spawn_in_right_pane(state: &mut crate::state::State, new_pane: Pane) -> egui_
     let mut right_neighbor_id = None;
     let mut current = target_node;
 
-    while let Some((parent_id, pos)) = find_parent(&state.pane_tree, current) {
-        if let Some(egui_tiles::Tile::Container(egui_tiles::Container::Linear(l))) = state.pane_tree.tiles.get(parent_id) {
+    while let Some((parent_id, pos)) = find_parent(&view.pane_tree, current) {
+        if let Some(egui_tiles::Tile::Container(egui_tiles::Container::Linear(l))) = view.pane_tree.tiles.get(parent_id) {
             if l.dir == egui_tiles::LinearDir::Horizontal {
                 if pos + 1 < l.children.len() {
                     right_neighbor_id = Some(l.children[pos + 1]);
@@ -675,65 +624,65 @@ fn spawn_in_right_pane(state: &mut crate::state::State, new_pane: Pane) -> egui_
         current = parent_id;
     }
 
-    let new_tile_id = state.pane_tree.tiles.insert_pane(new_pane);
+    let new_tile_id = view.pane_tree.tiles.insert_pane(new_pane);
 
     // 3. If a neighbor exists on the right, inject the tab!
     if let Some(neighbor_id) = right_neighbor_id {
-        let leaf_id = find_leftmost_leaf(&state.pane_tree, neighbor_id);
+        let leaf_id = find_leftmost_leaf(&view.pane_tree, neighbor_id);
 
         let mut leaf_parent_tabs = None;
-        if let Some((pid, _)) = find_parent(&state.pane_tree, leaf_id) {
-            if let Some(egui_tiles::Tile::Container(egui_tiles::Container::Tabs(_))) = state.pane_tree.tiles.get(pid) {
+        if let Some((pid, _)) = find_parent(&view.pane_tree, leaf_id) {
+            if let Some(egui_tiles::Tile::Container(egui_tiles::Container::Tabs(_))) = view.pane_tree.tiles.get(pid) {
                 leaf_parent_tabs = Some(pid);
             }
         }
 
         if let Some(tabs_id) = leaf_parent_tabs {
             // Found a Tabs container on the right! Append to it.
-            if let Some(egui_tiles::Tile::Container(egui_tiles::Container::Tabs(tabs))) = state.pane_tree.tiles.get_mut(tabs_id) {
+            if let Some(egui_tiles::Tile::Container(egui_tiles::Container::Tabs(tabs))) = view.pane_tree.tiles.get_mut(tabs_id) {
                 tabs.add_child(new_tile_id);
                 tabs.set_active(new_tile_id);
             }
         } else {
             // Found a floating Pane on the right! Wrap it in a Tabs container in-place.
             let old_pane = {
-                let tile_ref = state.pane_tree.tiles.get_mut(leaf_id).unwrap();
+                let tile_ref = view.pane_tree.tiles.get_mut(leaf_id).unwrap();
                 match std::mem::replace(tile_ref, egui_tiles::Tile::Container(egui_tiles::Container::Tabs(egui_tiles::Tabs::new(vec![])))) {
                     egui_tiles::Tile::Pane(p) => p,
                     _ => return new_tile_id, // Safely abort
                 }
             };
 
-            let old_pane_new_id = state.pane_tree.tiles.insert_pane(old_pane);
+            let old_pane_new_id = view.pane_tree.tiles.insert_pane(old_pane);
 
-            if let Some(egui_tiles::Tile::Container(egui_tiles::Container::Tabs(tabs))) = state.pane_tree.tiles.get_mut(leaf_id) {
+            if let Some(egui_tiles::Tile::Container(egui_tiles::Container::Tabs(tabs))) = view.pane_tree.tiles.get_mut(leaf_id) {
                 tabs.children = vec![old_pane_new_id, new_tile_id];
                 tabs.active = Some(new_tile_id);
             }
         }
     } else {
         // 4. No right neighbor found? Split horizontally to create one.
-        let new_tabs_id = state.pane_tree.tiles.insert_tab_tile(vec![new_tile_id]);
+        let new_tabs_id = view.pane_tree.tiles.insert_tab_tile(vec![new_tile_id]);
 
-        if let Some(root_id) = state.pane_tree.root {
-            let new_root = state.pane_tree.tiles.insert_horizontal_tile(vec![root_id, new_tabs_id]);
-            state.pane_tree.root = Some(new_root);
+        if let Some(root_id) = view.pane_tree.root {
+            let new_root = view.pane_tree.tiles.insert_horizontal_tile(vec![root_id, new_tabs_id]);
+            view.pane_tree.root = Some(new_root);
         } else {
-            state.pane_tree.root = Some(new_tabs_id);
+            view.pane_tree.root = Some(new_tabs_id);
         }
     }
 
-    state.pane_tree.make_active(|tid, _| tid == new_tile_id);
-    state.active_tile_id = Some(new_tile_id);
+    view.pane_tree.make_active(|tid, _| tid == new_tile_id);
+    view.active_tile_id = Some(new_tile_id);
     new_tile_id
 }
 
 // --- PUBLIC API WRAPPERS ---
 
-pub fn open_chat_in_tab(state: &mut crate::state::State, chat_id: i64) {
+pub fn open_chat_in_tab(view: &mut ChatView, chat_id: i64) {
     // If already open, just focus it
     let mut found_tile_id = None;
-    for (tile_id, tile) in state.pane_tree.tiles.iter() {
+    for (tile_id, tile) in view.pane_tree.tiles.iter() {
         if let egui_tiles::Tile::Pane(Pane::Chat { chat_id: id }) = tile {
             if *id == chat_id {
                 found_tile_id = Some(*tile_id);
@@ -743,75 +692,43 @@ pub fn open_chat_in_tab(state: &mut crate::state::State, chat_id: i64) {
     }
 
     if let Some(tile_id) = found_tile_id {
-        state.pane_tree.make_active(|tid, _| tid == tile_id);
-        state.active_tile_id = Some(tile_id);
-        state.active_chat_id = Some(chat_id);
+        view.pane_tree.make_active(|tid, _| tid == tile_id);
+        view.active_tile_id = Some(tile_id);
+        view.active_chat_id = Some(chat_id);
         return;
     }
 
     // Open in a floating window: bring that to the front instead.
-    let floating = state.floating_panes.iter().find_map(|f| match &f.pane {
+    let floating = view.floating_panes.iter().find_map(|f| match &f.pane {
         Pane::Chat { chat_id: id } if *id == chat_id => Some(f.id),
         _ => None,
     });
     if let Some(tile_id) = floating {
-        state.raise_window = Some(tile_id);
-        state.active_tile_id = Some(tile_id);
-        state.active_chat_id = Some(chat_id);
+        view.raise_window = Some(tile_id);
+        view.active_tile_id = Some(tile_id);
+        view.active_chat_id = Some(chat_id);
         return;
     }
 
-    spawn_in_tab(state, Pane::Chat { chat_id });
-    state.active_chat_id = Some(chat_id); // Connect the bottom panel
+    spawn_in_tab(view, Pane::Chat { chat_id });
+    view.active_chat_id = Some(chat_id); // Connect the bottom panel
 }
 
-pub fn open_chat_in_right_pane(state: &mut crate::state::State, chat_id: i64) {
-    spawn_in_right_pane(state, Pane::Chat { chat_id });
-    state.active_chat_id = Some(chat_id);
+pub fn open_chat_in_right_pane(view: &mut ChatView, chat_id: i64) {
+    spawn_in_right_pane(view, Pane::Chat { chat_id });
+    view.active_chat_id = Some(chat_id);
 }
 
-pub fn open_editor_in_tab(state: &mut crate::state::State, path: PathBuf, content: String) {
-    let new_tile_id = spawn_in_tab(state, Pane::Editor { path: path.clone(), content: String::new() });
-    
-    // Generate the clean, relative path for the editor's UI display
-    let display_path = inforno_core::realm::get_relative_path(&state.active_realm, &state.project_root, &path);
-    state.editor_apps.insert(new_tile_id, bulat::BulatEditorApp::new(Some(PathBuf::from(display_path)), content));
-    
-    state.active_chat_id = None; // Disconnect the bottom panel
-}
-
-pub fn open_editor_in_right_pane(state: &mut crate::state::State, path: PathBuf, content: String) {
-    let new_tile_id = spawn_in_right_pane(state, Pane::Editor { path: path.clone(), content: String::new() });
-    
-    // Generate the clean, relative path for the editor's UI display
-    let display_path = inforno_core::realm::get_relative_path(&state.active_realm, &state.project_root, &path);
-    state.editor_apps.insert(new_tile_id, bulat::BulatEditorApp::new(Some(PathBuf::from(display_path)), content));
-    
-    state.active_chat_id = None;
-}
-
-/// The prompt stays with the chat the merge came from.
-pub fn open_merge_in_tab(state: &mut crate::state::State, path: PathBuf, left: String, right: String) {
-    let new_tile_id = spawn_in_tab(state, Pane::Merge { path });
-    state.merge_apps.insert(new_tile_id, bulat::DiffApp::new(left, right));
-}
-
-/// The prompt stays with the chat the merge came from.
-pub fn open_merge_in_right_pane(state: &mut crate::state::State, path: PathBuf, left: String, right: String) {
-    let new_tile_id = spawn_in_right_pane(state, Pane::Merge { path });
-    state.merge_apps.insert(new_tile_id, bulat::DiffApp::new(left, right));
-}
-
-pub fn open_search_results_in_tab(state: &mut crate::state::State, query: String, results: Vec<inforno_core::common::SearchResult>) {
-    spawn_in_tab(state, Pane::SearchResults { query, results });
-    state.active_chat_id = None;
+pub fn open_search_results_in_tab(view: &mut ChatView, query: String, results: Vec<inforno_folio::types::SearchResult>) {
+    spawn_in_tab(view, Pane::SearchResults { query, results });
+    view.active_chat_id = None;
 }
 
 /// Shows ABC text in a score pane, with `selection` selected in its text. A
 /// tab or window that already shows the same text is reused; otherwise a
 /// new one opens at `place`.
 pub fn open_score(
-    state: &mut crate::state::State,
+    view: &mut ChatView,
     ctx: &egui::Context,
     source: String,
     selection: Option<nulla_render::abc::datatypes::Span>,
@@ -824,31 +741,31 @@ pub fn open_score(
         d.remove::<egui::Rect>(over_id);
         over
     });
-    let existing = state.pane_tree.tiles.iter().find_map(|(id, tile)| match tile {
+    let existing = view.pane_tree.tiles.iter().find_map(|(id, tile)| match tile {
         egui_tiles::Tile::Pane(Pane::Score { source: shown }) if *shown == source => Some(*id),
         _ => None,
     });
-    let floating = state.floating_panes.iter().find_map(|f| match &f.pane {
+    let floating = view.floating_panes.iter().find_map(|f| match &f.pane {
         Pane::Score { source: shown } if *shown == source => Some(f.id),
         _ => None,
     });
     let tile_id = match (existing, floating) {
         (Some(id), _) => {
-            state.pane_tree.make_active(|tid, _| tid == id);
-            state.active_tile_id = Some(id);
+            view.pane_tree.make_active(|tid, _| tid == id);
+            view.active_tile_id = Some(id);
             id
         }
         (None, Some(id)) => {
             ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, floating_window_id(id)));
-            state.active_tile_id = Some(id);
+            view.active_tile_id = Some(id);
             id
         }
         (None, None) => {
             let pane = Pane::Score { source: source.clone() };
             match place {
-                ScorePlace::Window => spawn_floating(state, ctx, pane, over, score_window_size(ctx)),
-                ScorePlace::Tab => spawn_in_tab(state, pane),
-                ScorePlace::Right => spawn_in_right_pane(state, pane),
+                ScorePlace::Window => spawn_floating(view, ctx, pane, over, score_window_size(ctx)),
+                ScorePlace::Tab => spawn_in_tab(view, pane),
+                ScorePlace::Right => spawn_in_right_pane(view, pane),
             }
         }
     };
@@ -857,7 +774,7 @@ pub fn open_score(
     }
     // A score in a window is a quick look: the prompt stays with the chat.
     if place != ScorePlace::Window {
-        state.active_chat_id = None;
+        view.active_chat_id = None;
     }
 }
 
@@ -868,13 +785,13 @@ pub fn open_score(
 /// id comes from the tree, which never hands that id out again, so it can be
 /// docked later.
 fn spawn_floating(
-    state: &mut crate::state::State,
+    view: &mut ChatView,
     ctx: &egui::Context,
     pane: Pane,
     over: Option<egui::Rect>,
     size: egui::Vec2,
 ) -> TileId {
-    let id = state.pane_tree.tiles.next_free_id();
+    let id = view.pane_tree.tiles.next_free_id();
     let screen = ctx.content_rect();
     let size = size.min(screen.size());
     let min = match over {
@@ -882,8 +799,8 @@ fn spawn_floating(
         None => ctx.input(|i| i.pointer.latest_pos()).unwrap_or(screen.min) + egui::vec2(16.0, 16.0),
     };
     let rect = egui::Rect::from_min_size(min.min(screen.max - size).max(screen.min), size);
-    state.floating_panes.push(FloatingPane { id, pane, rect, home: None });
-    state.active_tile_id = Some(id);
+    view.floating_panes.push(FloatingPane { id, pane, rect, home: None });
+    view.active_tile_id = Some(id);
     id
 }
 

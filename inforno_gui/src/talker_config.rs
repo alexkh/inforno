@@ -47,7 +47,7 @@ pub fn ui_talker_config(ctx: &egui::Context, state: &mut State) {
             ui.visuals().hyperlink_color, t!("config_editor_invitation"),
         );
 
-        if let Some(original_preset) = state.presets.get(
+        if let Some(original_preset) = state.view.presets.get(
                     state.talker_config_state.editor_state.edited_preset.id) {
             render_common_options(ui, &mut state.talker_config_state.editor_state,
                     &original_preset.options);
@@ -83,13 +83,13 @@ pub fn ui_talker_config(ctx: &egui::Context, state: &mut State) {
 
 fn save_talker_preset(state: &mut State) {
     let edited = &state.talker_config_state.editor_state.edited_preset;
-    let active_chat_id = state.active_chat_id.unwrap_or(0);
+    let active_chat_id = state.view.active_chat_id.unwrap_or(0);
 
-    if let Some(chat) = state.open_chats.get_mut(&active_chat_id) {
+    if let Some(chat) = state.view.open_chats.get_mut(&active_chat_id) {
         if let Some(talker_ind) = state.talker_config_state.target_talker_ind {
             let talker = &mut chat.talkers[talker_ind];
             talker.preset = Some(edited.clone());
-            let result = update_talker_model_preset_snapshot(&state.db_conn, talker.id, talker.preset.as_ref());
+            let result = update_talker_model_preset_snapshot(&state.view.db_conn, talker.id, talker.preset.as_ref());
 
             if result.is_err() {
                 state.error_msg =

@@ -7,16 +7,16 @@ use std::collections::HashMap;
 
 use bulat::editor::{CodeEditor, CodeEditorOutput, ColorTheme, Syntax};
 use egui::{Margin, RichText, Stroke};
-use rust_i18n::t;
 
-use inforno_core::common::{Chat, ChatMsg, MsgRole};
-use inforno_core::scripting::is_likely_rhai;
+use inforno_folio::rhai_check::is_likely_rhai;
+use inforno_folio::types::{Chat, ChatMsg, MsgRole};
 
-use crate::state::{ChatMsgUi, State};
+use crate::host::ChatHost;
+use crate::view::ChatView;
 
 use super::content::render_msg_content;
 use super::message::render_msg_menu;
-use super::{ChatActions, RenderCtx};
+use super::{ChatActions, ChatMsgUi, RenderCtx};
 
 // --- Layout helpers ---
 
@@ -117,7 +117,7 @@ pub(super) fn render_welcome(
     let fake_msg = ChatMsg {
         id: -1,
         // Normalize so strict Markdown rules (e.g. table spacing) are met
-        content: inforno_core::db::normalize_code_blocks(&t!("welcome_tour")),
+        content: inforno_folio::db::normalize_code_blocks(&ctx.host.welcome()),
         ..Default::default()
     };
     let fake_msg_ui = msg_ui_map.entry(fake_msg.id).or_default();
@@ -147,7 +147,8 @@ pub(super) fn render_note_cell(
     msg: &ChatMsg,
     msg_ui: &mut ChatMsgUi,
 ) {
-    let mut note_content = msg.content.clone();
+    // The text as written: `msg.content` is adjusted for drawing.
+    let mut note_content = msg.source().to_string();
     let num_lines = note_content.lines().count().max(1);
 
     // Syntax detection runs once per message, then stays cached in UI state
@@ -195,8 +196,9 @@ pub(super) fn render_note_cell(
                         } else {
                             // Explicitly save when switching back to View mode
                             leave_edit_mode(ui, edit_mode_id);
-                            actions.db_updates.push((msg.id, note_content.clone()));
-                            actions.content_updates.push((msg.id, note_content.clone(), false));
+                            if msg.is_unsaved {
+                                actions.note_saves.push((msg.id, note_content.clone()));
+                            }
                         }
                     }
                 });
@@ -204,7 +206,7 @@ pub(super) fn render_note_cell(
 
             if is_edit_mode {
                 render_note_editor(
-                    ui, actions, msg.id, msg_ui, &mut note_content,
+                    ui, actions, msg, msg_ui, &mut note_content,
                     num_lines, is_rhai, max_w, edit_mode_id,
                 );
             } else {
@@ -218,7 +220,7 @@ pub(super) fn render_note_cell(
 fn render_note_editor(
     ui: &mut egui::Ui,
     actions: &mut ChatActions,
-    msg_id: i64,
+    msg: &ChatMsg,
     msg_ui: &mut ChatMsgUi,
     note_content: &mut String,
     num_lines: usize,
@@ -226,6 +228,7 @@ fn render_note_editor(
     max_w: f32,
     edit_mode_id: egui::Id,
 ) {
+    let msg_id = msg.id;
     let editor = CodeEditor::default()
         .id_source(format!("note_{}", msg_id))
         .with_theme(ColorTheme::SV)
@@ -261,8 +264,9 @@ fn render_note_editor(
             return;
         }
         msg_ui.is_rhai = Some(is_likely_rhai(&original));
-        actions.db_updates.push((msg_id, original.clone()));
-        actions.content_updates.push((msg_id, original.clone(), false));
+        if msg.is_unsaved || *note_content != original {
+            actions.note_saves.push((msg_id, original.clone()));
+        }
         *note_content = original;
         leave_edit_mode(ui, edit_mode_id);
         return;
@@ -271,7 +275,7 @@ fn render_note_editor(
     // Mark as unsaved while typing
     if response.changed() {
         msg_ui.is_rhai = Some(sticky_rhai(is_rhai, note_content));
-        actions.content_updates.push((msg_id, note_content.clone(), true));
+        actions.note_edits.push((msg_id, note_content.clone()));
     }
 
     // Ctrl+S: save and switch back to View mode
@@ -288,10 +292,10 @@ fn render_note_editor(
         return;
     }
 
-    // Commit to the database and mark as saved on focus loss
-    if response.lost_focus() || force_save {
-        actions.db_updates.push((msg_id, note_content.clone()));
-        actions.content_updates.push((msg_id, note_content.clone(), false));
+    // Commit to the database and mark as saved on focus loss, if anything
+    // was typed
+    if (response.lost_focus() || force_save) && (msg.is_unsaved || response.changed()) {
+        actions.note_saves.push((msg_id, note_content.clone()));
     }
 }
 
@@ -367,12 +371,18 @@ pub(super) fn render_appender(
 /// (e.g. from "New chat copying talkers"), titled after the draft's first
 /// non-empty line. Its tab is retargeted through the `tab_upgrades` queue
 /// in egui memory, because the pane tree is borrowed by the layout engine
-/// right now (see `ui_chat`).
-pub(super) fn commit_draft(ui: &mut egui::Ui, state: &mut State, chat_id: i64, draft_content: String) {
+/// right now (see `ChatView::ui`).
+pub(super) fn commit_draft(
+    ui: &mut egui::Ui,
+    view: &mut ChatView,
+    host: &mut dyn ChatHost,
+    chat_id: i64,
+    draft_content: String,
+) {
     let mut actual_chat_id = chat_id;
 
     if actual_chat_id <= 0 {
-        let mut new_chat = state.open_chats.get(&chat_id).cloned().unwrap_or_default();
+        let mut new_chat = view.open_chats.get(&chat_id).cloned().unwrap_or_default();
 
         let title = draft_content.lines()
             .find(|l| !l.trim().is_empty())
@@ -385,10 +395,10 @@ pub(super) fn commit_draft(ui: &mut egui::Ui, state: &mut State, chat_id: i64, d
         };
 
         // mk_chat() saves its talkers, Omnis (talker 0) included
-        if let Ok(()) = inforno_core::db::mk_chat(&state.db_conn, &mut new_chat) {
+        if let Ok(()) = inforno_folio::db::mk_chat(&view.db_conn, &mut new_chat) {
             actual_chat_id = new_chat.id;
-            state.open_chats.insert(actual_chat_id, new_chat);
-            state.active_chat_id = Some(actual_chat_id);
+            view.open_chats.insert(actual_chat_id, new_chat);
+            view.active_chat_id = Some(actual_chat_id);
 
             ui.data_mut(|d| {
                 let mut upgrades = d.get_temp::<Vec<(i64, i64)>>(egui::Id::unique("tab_upgrades")).unwrap_or_default();
@@ -396,7 +406,7 @@ pub(super) fn commit_draft(ui: &mut egui::Ui, state: &mut State, chat_id: i64, d
                 d.insert_temp(egui::Id::unique("tab_upgrades"), upgrades);
             });
 
-            crate::state::reload_db_chats(&state.db_conn, &mut state.db_chats);
+            view.reload_db_chats();
         }
     }
 
@@ -407,11 +417,11 @@ pub(super) fn commit_draft(ui: &mut egui::Ui, state: &mut State, chat_id: i64, d
         ..Default::default()
     };
 
-    if let Ok(()) = inforno_core::db::mk_msg(&state.db_conn, &mut new_msg) {
+    if let Ok(()) = inforno_folio::db::mk_msg(&view.db_conn, &mut new_msg) {
         let new_id = new_msg.id;
-        if let Some(target_chat) = state.open_chats.get_mut(&actual_chat_id) {
+        if let Some(target_chat) = view.open_chats.get_mut(&actual_chat_id) {
             let talker_ids: Vec<i64> = target_chat.talkers.iter().map(|t| t.id).collect();
-            match inforno_core::db::add_msg(&state.db_conn, actual_chat_id, new_id, &talker_ids) {
+            match inforno_folio::db::add_msg(&view.db_conn, actual_chat_id, new_id, &talker_ids) {
                 Ok(_) => {
                     target_chat.msg_pool.insert(new_id, new_msg);
                     for talker in target_chat.talkers.iter_mut() {
@@ -419,7 +429,7 @@ pub(super) fn commit_draft(ui: &mut egui::Ui, state: &mut State, chat_id: i64, d
                     }
                 }
                 Err(e) => {
-                    state.error_msg = Some(format!("Couldn't save the note: {}", e));
+                    host.error(format!("Couldn't save the note: {}", e));
                 }
             }
         }

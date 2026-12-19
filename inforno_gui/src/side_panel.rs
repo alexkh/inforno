@@ -1,8 +1,7 @@
-use inforno_core::{common::Chat, db::{delete_chat, export_chat_to_markdown, fetch_chat, plan_delete_chat, DeleteChatReport}};
+use inforno_core::{common::Chat, db::{delete_chat, export_chat_to_markdown, plan_delete_chat, DeleteChatReport}};
 use crate::state::State;
-use crate::split_button;
 use rust_i18n::t;
-use split_button::SplitButton;
+use inforno_render::split_button::SplitButton;
 
 pub fn ui_side_panel(ui: &mut egui::Ui, state: &mut State) {
     // Testing aid: NOSIDE=1 skips the side panel entirely (like NOCHAT)
@@ -32,28 +31,21 @@ pub fn ui_side_panel(ui: &mut egui::Ui, state: &mut State) {
 
                 // Emptying the search box also removes the highlights from opened chats
                 if response.changed() && state.search_query.trim().is_empty() {
-                    state.chat_highlights.clear();
+                    state.view.chat_highlights.clear();
                 }
 
                 // Allow triggering search on button click OR pressing Enter
                 let enter_pressed = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
 
                 if (ui.button("🔍").clicked() || enter_pressed) && !state.search_query.trim().is_empty() {
-                    if let Ok(results) = inforno_core::db::search_chats(&state.db_conn, &state.search_query, inforno_core::db::SearchScope::User) {
-                        crate::panes::open_search_results_in_tab(state, state.search_query.clone(), results);
+                    if let Ok(results) = inforno_core::db::search_chats(&state.view.db_conn, &state.search_query, inforno_core::db::SearchScope::User) {
+                        inforno_render::panes::open_search_results_in_tab(&mut state.view, state.search_query.clone(), results);
                     }
                 }
             });
 
             // --- NEW: Horizontal Layout for New Chat actions ---
             ui.horizontal(|ui| {
-                // Helper to find the next available temporary ID (0, -1, -2...)
-                let get_temp_id = |state: &State| {
-                    let mut id = 0;
-                    while state.open_chats.contains_key(&id) { id -= 1; }
-                    id
-                };
-
                 let new_chat_text = t!("new_chat_btn").to_string();
                 let new_chat_tooltip = t!("new_chat_tooltip").to_string();
 
@@ -77,62 +69,44 @@ pub fn ui_side_panel(ui: &mut egui::Ui, state: &mut State) {
                     .show(ui);
 
                 if btn_resp.main_clicked {
-                    let temp_id = get_temp_id(state);
-                    let mut new_chat = Chat::default();
-                    new_chat.id = temp_id;
-                    state.open_chats.insert(temp_id, new_chat);
-                    crate::panes::open_chat_in_tab(state, temp_id);
+                    state.view.open_new_chat(Chat::default(), false);
                 }
 
                 if btn_resp.arrow_clicked {
-                    let temp_id = get_temp_id(state);
-                    let mut new_chat = Chat::default();
-                    new_chat.id = temp_id;
-                    state.open_chats.insert(temp_id, new_chat);
-                    crate::panes::open_chat_in_right_pane(state, temp_id);
+                    state.view.open_new_chat(Chat::default(), true);
                 }
 
                 if ui.button(t!("new_chat_copying_talkers_btn")).on_hover_text(egui::RichText::new(t!("new_chat_copying_talkers_tooltip")).strong().heading()).clicked() {
-                    let active_id = state.active_chat_id.unwrap_or(0);
-                    let temp_id = get_temp_id(state);
-                    let mut template = state.open_chats.get(&active_id).cloned().unwrap_or_default();
-                    template.id = temp_id;
+                    let active_id = state.view.active_chat_id.unwrap_or(0);
+                    let mut template = state.view.open_chats.get(&active_id).cloned().unwrap_or_default();
                     template.title = "Unnamed Chat".to_string();
                     template.msg_pool.clear();
                     for talker in &mut template.talkers {
                         talker.id = 0;
                         talker.msg_ids.clear();
                     }
-                    state.open_chats.insert(temp_id, template);
-                    crate::panes::open_chat_in_tab(state, temp_id);
+                    state.view.open_new_chat(template, false);
                 }
 
                 if ui.button(t!("new_chat_copying_prompts_btn")).on_hover_text(egui::RichText::new(t!("new_chat_copying_prompts_tooltip")).strong().heading()).clicked() {
-                    let active_id = state.active_chat_id.unwrap_or(0);
-                    if let Some(chat) = state.open_chats.get(&active_id) {
+                    let active_id = state.view.active_chat_id.unwrap_or(0);
+                    if let Some(chat) = state.view.open_chats.get(&active_id) {
                         extract_prompts(chat, &mut state.bottom_panel_state, &state.project_root);
                     }
-                    let temp_id = get_temp_id(state);
-                    let mut new_chat = Chat::default();
-                    new_chat.id = temp_id;
-                    state.open_chats.insert(temp_id, new_chat);
-                    crate::panes::open_chat_in_tab(state, temp_id);
+                    state.view.open_new_chat(Chat::default(), false);
                 }
 
                 if ui.button(t!("new_chat_copying_talkers_prompts_btn")).on_hover_text(egui::RichText::new(t!("new_chat_copying_talkers_prompts_tooltip")).strong().heading()).clicked() {
-                    let active_id = state.active_chat_id.unwrap_or(0);
-                    let temp_id = get_temp_id(state);
-                    let mut template = state.open_chats.get(&active_id).cloned().unwrap_or_default();
+                    let active_id = state.view.active_chat_id.unwrap_or(0);
+                    let mut template = state.view.open_chats.get(&active_id).cloned().unwrap_or_default();
                     extract_prompts(&template, &mut state.bottom_panel_state, &state.project_root);
-                    template.id = temp_id;
                     template.title = "Unnamed Chat".to_string();
                     template.msg_pool.clear();
                     for talker in &mut template.talkers {
                         talker.id = 0;
                         talker.msg_ids.clear();
                     }
-                    state.open_chats.insert(temp_id, template);
-                    crate::panes::open_chat_in_tab(state, temp_id);
+                    state.view.open_new_chat(template, false);
                 }
             });
 
@@ -143,19 +117,19 @@ pub fn ui_side_panel(ui: &mut egui::Ui, state: &mut State) {
             let mut right_clicked_chat_id: Option<i64> = None; // track right arrow clicks
 
             // Iterate through chats
-            for db_chat in &mut state.db_chats {
+            for db_chat in &mut state.view.db_chats {
                 ui.horizontal_top(|ui| {
                     ui.set_max_height(20.0);
                     ui.spacing_mut().item_spacing.x = 2.0;
 
-                    let is_selected = state.active_chat_id == Some(db_chat.id);
+                    let is_selected = state.view.active_chat_id == Some(db_chat.id);
 
                     // ONE layout. Right-to-Left.
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
 
                         // 1. Gather Pane Badges
                         let mut prefixes = String::new();
-                        if let Some(locations) = state.chat_locations.get(&db_chat.id) {
+                        if let Some(locations) = state.view.chat_locations.get(&db_chat.id) {
                             for loc in locations.iter().rev() {
                                 prefixes.push_str(&format!("[{}] ", loc));
                             }
@@ -209,7 +183,7 @@ pub fn ui_side_panel(ui: &mut egui::Ui, state: &mut State) {
                                     ui.separator();
 
                                     if ui.add(egui::Button::new(egui::RichText::new(t!("export_chat_btn"))).frame(false)).on_hover_text(egui::RichText::new(t!("export_chat_tooltip")).heading()).clicked() {
-                                        if let Ok(markdown) = export_chat_to_markdown(&state.db_conn, db_chat.id, &state.presets) {
+                                        if let Ok(markdown) = export_chat_to_markdown(&state.view.db_conn, db_chat.id, &state.view.presets) {
                                             // Trigger the native egui dialog for saving
                                             state.pending_file_dialog_op = Some(inforno_core::common::FileOp::ExportChat);
                                             state.pending_export_content = Some(markdown);
@@ -232,7 +206,7 @@ pub fn ui_side_panel(ui: &mut egui::Ui, state: &mut State) {
                                     }
 
                                     if ui.add(egui::Button::new(egui::RichText::new("Export Notebook")).frame(false)).on_hover_text(egui::RichText::new("Export as a raw Rhai Notebook v2").heading()).clicked() {
-                                        if let Ok(ron_data) = inforno_core::db::export_notebook_to_ron(&state.db_conn, db_chat.id, &state.presets) {
+                                        if let Ok(ron_data) = inforno_core::db::export_notebook_to_ron(&state.view.db_conn, db_chat.id, &state.view.presets) {
                                             state.pending_file_dialog_op = Some(inforno_core::common::FileOp::ExportNotebook);
                                             state.pending_export_content = Some(ron_data);
 
@@ -281,13 +255,13 @@ pub fn ui_side_panel(ui: &mut egui::Ui, state: &mut State) {
             }
 
             if let Some(chat_id) = silent_delete {
-                match delete_chat(&state.db_conn, chat_id) {
-                    Ok(report) => forget_deleted_chats(state, &report.chats),
+                match delete_chat(&state.view.db_conn, chat_id) {
+                    Ok(report) => state.view.forget_deleted_chats(&report.chats),
                     Err(e) => state.error_msg = Some(format!("Couldn't delete the chat: {}", e)),
                 }
             }
             if let Some((chat_id, title)) = ask_delete {
-                match plan_delete_chat(&state.db_conn, chat_id) {
+                match plan_delete_chat(&state.view.db_conn, chat_id) {
                     Ok(report) => {
                         state.delete_chat_window = Some(DeleteChatWindow { chat_id, title, report, done: false });
                     }
@@ -297,20 +271,14 @@ pub fn ui_side_panel(ui: &mut egui::Ui, state: &mut State) {
 
             // 3. Handle the click outside the loop safely!
             if let Some(chat_id) = clicked_chat_id {
-                if !state.open_chats.contains_key(&chat_id) {
-                    let loaded_chat = fetch_chat(&state.db_conn, chat_id, &state.presets).unwrap_or_default();
-                    state.open_chats.insert(chat_id, loaded_chat);
-                }
-                crate::panes::open_chat_in_tab(state, chat_id);
+                state.view.load_chat(chat_id);
+                inforno_render::panes::open_chat_in_tab(&mut state.view, chat_id);
             }
 
             // Handle opening in the right pane!
             if let Some(chat_id) = right_clicked_chat_id {
-                if !state.open_chats.contains_key(&chat_id) {
-                    let loaded_chat = fetch_chat(&state.db_conn, chat_id, &state.presets).unwrap_or_default();
-                    state.open_chats.insert(chat_id, loaded_chat);
-                }
-                crate::panes::open_chat_in_right_pane(state, chat_id);
+                state.view.load_chat(chat_id);
+                inforno_render::panes::open_chat_in_right_pane(&mut state.view, chat_id);
             }
         });
     });
@@ -330,19 +298,6 @@ pub struct DeleteChatWindow {
     /// What would be deleted until `done`, then what was.
     pub report: DeleteChatReport,
     pub done: bool,
-}
-
-/// Drops deleted chats from memory and reloads the side panel's list. If
-/// the active chat went, an empty one takes its place.
-fn forget_deleted_chats(state: &mut State, chats: &[i64]) {
-    for id in chats {
-        state.open_chats.remove(id);
-    }
-    if state.active_chat_id.is_some_and(|id| chats.contains(&id)) {
-        state.open_chats.insert(0, Chat::default());
-        state.active_chat_id = Some(0);
-    }
-    crate::state::reload_db_chats(&state.db_conn, &mut state.db_chats);
 }
 
 /// The "Delete…" window: the plan and a Delete button, then the report,
@@ -430,9 +385,9 @@ fn render_delete_chat_window(ui: &mut egui::Ui, state: &mut State) {
         });
 
     if confirm {
-        match delete_chat(&state.db_conn, chat_id) {
+        match delete_chat(&state.view.db_conn, chat_id) {
             Ok(report) => {
-                forget_deleted_chats(state, &report.chats);
+                state.view.forget_deleted_chats(&report.chats);
                 if let Some(window) = state.delete_chat_window.as_mut() {
                     window.report = report;
                     window.done = true;
@@ -568,27 +523,11 @@ fn render_rename_window(ui: &mut egui::Ui, state: &mut State) {
 
 // Helper to save changes to DB and State
 fn save_rename(state: &mut State, chat_id: i64) {
-    if let Some(target_db_chat) =
-            state.db_chats.iter_mut().find(|c| c.id == chat_id) {
-
-        let clean_title = state.chat_rename_buffer.split('\n').next().unwrap_or(&state.chat_rename_buffer).trim().to_string();
-
-        // Update DB
-        if let Err(error) = inforno_core::db::mod_chat_title(&state.db_conn,
-                chat_id, &clean_title) {
-            println!("Error: could not rename chat in the Folio: {}", error);
-            return;
+    match state.view.rename_chat(chat_id, &state.chat_rename_buffer) {
+        Ok(()) => {
+            println!("Renamed chat {} to {}", chat_id, state.chat_rename_buffer.trim());
+            state.chat_to_rename = None;
         }
-
-        // Update the sidebar chat list locally
-        target_db_chat.title = clean_title;
-
-        // --- NEW: Unconditionally update the chat object if it's loaded in memory ---
-        if let Some(chat) = state.open_chats.get_mut(&chat_id) {
-            chat.title = target_db_chat.title.clone();
-        }
-
-        println!("Renamed chat {} to {}", chat_id, target_db_chat.title);
-        state.chat_to_rename = None;
+        Err(error) => println!("Error: could not rename chat in the Folio: {}", error),
     }
 }

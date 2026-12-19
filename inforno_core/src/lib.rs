@@ -11,6 +11,6 @@ pub mod realm_mount;
 pub mod realm_spawn;
 
 pub mod scripting;
-pub mod parsing;
+pub use inforno_folio::parsing;
 pub mod api_keys;
 pub mod security_report;

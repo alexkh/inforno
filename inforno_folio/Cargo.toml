@@ -1,0 +1,21 @@
+[package]
+name = "inforno_folio"
+version = "0.1.0-rc.1"
+edition = "2024"
+
+# Shared with the web app (inforno_web): nothing here may need Realms, FUSE,
+# vaultorno, tokio, ollama-rs or openrouter-rs.
+[dependencies]
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.150"
+ron = "0.12.1"
+# In a browser, the app also needs its "wasm-bindgen" feature (inforno_web
+# turns it on, so nothing of the web gets into this workspace's Cargo.lock).
+rusqlite = { version = "0.44.0", features = ["bundled", "serialize"] }
+regex = "1.12.4"
+rhai = { version = "1.25.1", features = ["sync"] }
+secrecy = "0.10.3"
+strum = { version = "0.28.0", features = ["derive"] }
+thiserror = "2.0.18"
+# std::time, except in a browser, where std's clock panics.
+web-time = "1.1.0"

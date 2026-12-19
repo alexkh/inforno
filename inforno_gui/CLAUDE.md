@@ -44,18 +44,40 @@ make xwin       # MSVC, through cargo-xwin
 
 ### Core Modules
 
-`inforno_core/src` (no egui in it):
+`inforno_folio/src` (no GUI, files, network or threads; shared with the web app, so it must build for `wasm32-unknown-unknown`):
 
-**`common.rs`**
-- Central types: `Chat`, `Talker`, `ChatMsg`, `MsgRole`, `ModelPreset` / `ModelPresets` / `ModelPresetSelection`, `ModelOptions`, `ChatQue`, `ChatStreamEvent`, `FileOp` / `FileOpMsg`, `MyError`
-- `ChatRouter` enum (`Ollama`, `Openrouter`, `Manual`): `run_chat_stream_router` sends a query to the matching backend. A `Manual` preset sends nothing anywhere
-- Conversions to the Ollama and OpenRouter message types (`WireRole`); note cells never reach a model
+**`types.rs`**
+- The Folio's types: `Chat`, `Talker`, `ChatMsg`, `MsgRole`, `ModelPreset` / `ModelPresets` / `ModelPresetSelection`, `ModelOptions`, `ChatRouter`, `Attachment`, `MyError`
+- `ChatMsg::content` is the text adjusted for drawing; `ChatMsg::source()` is the text as written and stored. Editors start from `source()`, and whatever changes a note's text goes through `set_source` (saved) or `set_unsaved` (being typed)
 
-**`db/mod.rs`**
-- The Folio: a single-file SQLite database (`.rno`) holding chats, talkers, messages and presets
-- Schema creation and version checks (`connect_folio_db`), ids (`new_id`)
+**`db.rs`**
+- The Folio: a single-file SQLite database (`.rno`) holding chats, talkers, messages and presets. Works on an open connection; `inforno_core::db` has the paths
+- Schema creation and version checks (`prepare_folio`), ids (`new_id`)
 - Functions: `mk_chat`, `mk_talker`, `mk_msg`, `add_msg`, `insert_msg_after`, `move_msg`, `remove_msg`, `fetch_chat`, `mod_msg_content_reasoning`, `delete_chat`, `search_chats`, exports
 - `normalize_code_blocks()`: prepares markdown for egui_commonmark (see Code Block Rendering)
+
+**`parsing.rs`**
+- `fenced_blocks()` and `parse_chunks()`: split a message into markdown and fenced code blocks (see Code Block Rendering)
+
+**`rhai_check.rs`**: telling a Rhai script from a note (`is_likely_rhai`)
+
+`inforno_render/src` (egui; also shared with the web app):
+
+- **`view.rs`**: `ChatView`, an open Folio and everything on screen that shows it: connection, chats, presets, pane tree, caches. `State::view` in the desktop
+- **`host.rs`**: `ChatHost`, what the chat view asks of the app it's in. Anything only the desktop can do (files, Realms, running scripts) goes through it, never into this crate
+- **`chat.rs`** and **`chat/`**: a chat pane. `message.rs`: user and assistant frames; `content.rs`: a message body (markdown, math, plain code blocks, Rhai, ABC scores); `cell.rs`: note cells; `table.rs`: markdown tables; `latex.rs`: math to SVG with Typst and MiTeX
+- **`panes.rs`**: the `egui_tiles` layout and floating panes
+- **`score.rs`**, **`search_highlight.rs`**, **`split_button.rs`**
+
+Neither crate may depend on Realms, FUSE, vaultorno, tokio, ollama-rs or openrouter-rs.
+
+`inforno_core/src` (no egui in it; re-exports `inforno_folio`'s types, `db` and `parsing`):
+
+**`common.rs`**
+- `ChatQue`, `ChatStreamEvent`, `FileOp` / `FileOpMsg`: `run_chat_stream_router` sends a query to the backend its preset's `ChatRouter` names. A `Manual` preset sends nothing anywhere
+- Conversions to the Ollama and OpenRouter message types (`WireRole`, `WireMessages`); note cells never reach a model
+
+**`db/mod.rs`**: where Folios live on disk, and opening them (`connect_folio_db`)
 
 **`db/migrate.rs`**
 - Converts older Folios (version 2, and development builds of version 3) to the current format
@@ -76,9 +98,6 @@ make xwin       # MSVC, through cargo-xwin
 - Local model streaming with same interface as OpenRouter
 - Assumes Ollama running on default port (http://localhost:11434)
 
-**`parsing.rs`**
-- `fenced_blocks()` and `parse_chunks()`: split a message into markdown and fenced code blocks (see Code Block Rendering)
-
 **`realm.rs`, `realm_vfs.rs`, `realm_mount.rs`, `realm_spawn.rs`**
 - Realms: their config (`realm2.yml`), duties and powers, path resolution that never leads out of the project (`resolve_filepath`), the FUSE view of a Realm, and running commands inside it
 
@@ -95,21 +114,19 @@ make xwin       # MSVC, through cargo-xwin
 - Configures fonts (Noto Sans Living, Historical and CJK, and Noto Color Emoji, as fallbacks; a `monochrome` family without color emoji)
 
 **`state.rs`**
-- `State`: open chats, Folio and cache connections, presets, streaming state, the pane tree, and the windows' states
+- `State`: the `ChatView` (`view`), the cache connection, streaming state, and the windows' states
 - `MyAppPermanent`: what survives a Folio reload (runtime handle, vault, language)
 - `MyApp`: its `eframe::App::ui()` is the frame loop: file operations, stream events, then the panels and panes
 - `THEME_COLORS` and its color helpers
 
-**`chat.rs`** and **`chat/`**
-- A chat pane. `message.rs`: user and assistant frames; `content.rs`: a message body (markdown, math, code blocks with file, merge and inline-diff buttons, Rhai, ABC scores); `cell.rs`: note cells; `table.rs`: markdown tables; `latex.rs`: math to SVG with Typst and MiTeX
-
-**`panes.rs`**: the `egui_tiles` layout (chats, editors, merge tool, scores, search results) and floating panes
+**`chat_host.rs`**
+- `DesktopHost`: the desktop's `ChatHost`. Code blocks with file, merge and inline-diff buttons, ComfyUI workflows, running Rhai, the editor and merge panes, saving scores
 
 **Panels**: `top_panel.rs`, `side_panel.rs` (chat list), `bottom_panel.rs` (prompt, talkers, `submit_prompt`)
 
 **Windows**: `key_manager.rs`, `model_preset_editor.rs`, `talker_config.rs`, `realm_config.rs`, `workflow_editor.rs` (ComfyUI workflows), `folio_convert.rs`, `security_report.rs`
 
-**Helpers**: `score.rs`, `image_guard.rs` (which local image files may load), `search_highlight.rs`, `autocomplete.rs`, `split_button.rs`
+**Helpers**: `image_guard.rs` (which local image files may load), `autocomplete.rs`
 
 ### Data Flow for Chat Interactions
 
@@ -151,12 +168,13 @@ make xwin       # MSVC, through cargo-xwin
 - Streaming uses `std::sync::mpsc` channels for GUI updates
 
 ### Code Block Rendering
-- `parse_chunks()` (`inforno_core/src/parsing.rs`) splits a message into markdown and fenced code blocks. `chat/content.rs` draws the code blocks itself (file, merge and inline-diff buttons, Rhai, ABC scores); only the markdown goes to egui_commonmark, its tables through `chat/table.rs`
+- `parse_chunks()` (`inforno_folio/src/parsing.rs`) splits a message into markdown and fenced code blocks. `chat/content.rs` draws the code blocks itself, through `ChatHost::code_block` (on the desktop with file, merge and inline-diff buttons), and Rhai and ABC scores; only the markdown goes to egui_commonmark, its tables through `chat/table.rs`
 - Fences are found by `fenced_blocks()`, as in CommonMark: 3 or more backticks or tildes, and a block closes only on a fence of the same character, at least as long as the opening one, with nothing after it. So a block fenced with four backticks shows the triple-backtick blocks inside it as code. Unlike CommonMark, a fence may be indented any amount (LLMs indent them in list items). A block that is never closed (a reply still streaming) is left to egui_commonmark
 - Anything else that looks for fences must use `fenced_blocks()`. A regex can't pair a closing fence with its opening one
-- `normalize_code_blocks()` (`inforno_core/src/db/mod.rs`) takes the indentation off each block's own fences (indented, CommonMark draws them as a squeezed box), and pads tables, display math and blockquotes so egui_commonmark renders them as blocks. Fenced blocks and inline code are shielded from those changes. Applied when:
+- `normalize_code_blocks()` (`inforno_folio/src/db.rs`) takes the indentation off each block's own fences (indented, CommonMark draws them as a squeezed box), and pads tables, display math and blockquotes so egui_commonmark renders them as blocks. Fenced blocks and inline code are shielded from those changes. Applied when:
   - Loading messages from database (`fetch_chat`)
   - Creating new messages (`mk_msg`)
+  - Saving an edited note (`ChatMsg::set_source`)
 - This is stored in DB verbatim; fix applied only at read time. A reply being streamed is drawn from the raw buffer until the chat is loaded again
 
 ### API Keys
@@ -166,7 +184,7 @@ make xwin       # MSVC, through cargo-xwin
 - When vaultorno refuses for reasons about the machine (`vaultorno_client::Error::Unavailable`: `ptrace_scope` too low, or no Yama), Inforno stays strict. It never falls back to `Local` or any weaker store. `vault_notices` in `main.rs` tells the user what to raise and that everything without keys keeps working (`KeysError::platform_reason`).
 
 ### Localization
-- Uses `rust-i18n` crate with files in `locales/` directory
+- Uses `rust-i18n` crate with files in `locales/` directories: `inforno_render`'s for the chat view, `inforno_gui`'s for the rest. `set_locale` is for both
 - Supported languages: English (default), Russian
 - Set via CLI arg `--la ru` or persisted in app storage
 - Macro `rust_i18n::t!("key")` for translations
@@ -189,7 +207,7 @@ make xwin       # MSVC, through cargo-xwin
 ## Common Patterns
 
 ### Adding New LLM Parameters
-1. Add field to `ModelOptions` in `inforno_core/src/common.rs`
+1. Add field to `ModelOptions` in `inforno_folio/src/types.rs`
 2. Update preset editor UI: `render_common_options` in `src/model_preset_editor.rs`
 3. Apply in the request builders: `build_chat_request` in `inforno_core/src/openr.rs`, `build_options` in `inforno_core/src/ollama.rs`
 4. Ensure JSON serialization works, also for presets and snapshots saved before the field existed (test with preset import/export)
@@ -210,7 +228,7 @@ make xwin       # MSVC, through cargo-xwin
 
 - **egui / eframe 0.37.0**: Immediate mode GUI framework; **egui_tiles 0.18.0** for the pane layout
 - **egui_commonmark 0.26.0**: Markdown rendering with syntax highlighting. Its `fetch` feature, and `egui_extras`' `http`, must never come back: `cargo xtask check` fails the build if either is on (`../BUILDING.md`)
-- **rusqlite 0.39.0**: SQLite with bundled library
+- **rusqlite 0.44.0**: SQLite with bundled library
 - **ollama-rs 0.3.4**: Ollama API client with streaming
 - **openrouter-rs 0.10.0**: OpenRouter API client
 - **tokio 1.52.3**: Async runtime with full features

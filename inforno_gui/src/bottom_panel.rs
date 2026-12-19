@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use rust_i18n::t;
 
 use inforno_core::{common::{Attachment, ModelPresetSelection, ModelPresets, Talker}, db::mod_talker_model_preset};
-use crate::{talker_config::TalkerConfigState, state::{State, reload_db_chats, router_color, text_color}};
+use crate::{talker_config::TalkerConfigState, state::{State, router_color, text_color}};
 
 use bulat::editor::{Token, Syntax, TokenType};
 
@@ -60,7 +60,7 @@ pub fn ui_bottom_panel(ui: &mut egui::Ui, state: &mut State) {
             panel_h = handle_panel_resize(ui, state, panel_h);
 
             // --- FIX: Grey out the panel if a chat is not actively focused ---
-            let is_chat_active = state.active_chat_id.is_some();
+            let is_chat_active = state.view.active_chat_id.is_some();
 
             ui.add_enabled_ui(is_chat_active, |ui| {
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
@@ -373,18 +373,18 @@ fn render_actions_col(ui: &mut Ui, state: &mut State,  ctx: &egui::Context, prom
     }
 
     // Safely get or create the active chat
-    let active_chat_id = state.active_chat_id.unwrap_or(0);
-    if !state.open_chats.contains_key(&active_chat_id) {
-        state.open_chats.insert(active_chat_id, inforno_core::common::Chat::default());
+    let active_chat_id = state.view.active_chat_id.unwrap_or(0);
+    if !state.view.open_chats.contains_key(&active_chat_id) {
+        state.view.open_chats.insert(active_chat_id, inforno_core::common::Chat::default());
     }
 
     egui::ScrollArea::vertical().id_salt("talker_scroll").show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
             ui.vertical(|ui| {
-                let presets = &state.presets;
+                let presets = &state.view.presets;
                 // Scope the mutable borrow of the chat
-                let chat = state.open_chats.get_mut(&active_chat_id).unwrap();
+                let chat = state.view.open_chats.get_mut(&active_chat_id).unwrap();
 
                 for (i, talker) in chat.talkers.iter_mut().enumerate().skip(1) {
                     if talker.deleted { continue; }
@@ -395,7 +395,7 @@ fn render_actions_col(ui: &mut Ui, state: &mut State,  ctx: &egui::Context, prom
                         // Its number within this chat; the Folio's row id is on hover
                         ui.label(format!("{}", talker.talker_ind))
                             .on_hover_text(format!("Talker id in the Folio: {}", talker.id));
-                        render_talker(ui, talker, &mut state.talker_config_state, presets, &id_source, &state.db_conn);
+                        render_talker(ui, talker, &mut state.talker_config_state, presets, &id_source, &state.view.db_conn);
                     });
                 }
 
@@ -403,7 +403,7 @@ fn render_actions_col(ui: &mut Ui, state: &mut State,  ctx: &egui::Context, prom
                 if ui.add_enabled(!is_full, egui::Button::new("+"))
                 .on_hover_text(if is_full { "Max talkers reached" } else { "Add another talker" })
                 .clicked() {
-                    if let Err(e) = chat.add_talker_try_sync(&state.db_conn) {
+                    if let Err(e) = chat.add_talker_try_sync(&state.view.db_conn) {
                         eprintln!("Failed to add talker: {}", e);
                         state.error_msg = Some(format!("Failed to add talker: {}", e));
                         state.is_modal_open = true;
@@ -624,16 +624,16 @@ pub fn model_preset_combo_box(
 }
 
 pub fn submit_prompt(state: &mut State, ctx: &egui::Context) {
-    let active_chat_id = state.active_chat_id.unwrap_or(0);
+    let active_chat_id = state.view.active_chat_id.unwrap_or(0);
 
     // Temporarily extract the active chat to satisfy the borrow checker
-    let mut chat = state.open_chats.remove(&active_chat_id).unwrap_or_default();
+    let mut chat = state.view.open_chats.remove(&active_chat_id).unwrap_or_default();
 
-    if !chat.talkers.iter().skip(1).any(|t| state.presets.get(t.preset_selection.id).is_some()) {
+    if !chat.talkers.iter().skip(1).any(|t| state.view.presets.get(t.preset_selection.id).is_some()) {
         state.error_msg = Some(t!("error_no_talker_preset_selected").to_string());
         state.is_modal_open = true;
         // Put it back if we fail early
-        state.open_chats.insert(active_chat_id, chat);
+        state.view.open_chats.insert(active_chat_id, chat);
         return;
     }
 
@@ -652,11 +652,11 @@ pub fn submit_prompt(state: &mut State, ctx: &egui::Context) {
             .take(40)
             .collect::<String>();
 
-        match inforno_core::db::mk_chat(&state.db_conn, &mut chat) {
-            Ok(()) => reload_db_chats(&state.db_conn, &mut state.db_chats),
+        match inforno_core::db::mk_chat(&state.view.db_conn, &mut chat) {
+            Ok(()) => state.view.reload_db_chats(),
             Err(e) => {
                 eprintln!("CRITICAL DB ERROR (create chat): {}", e);
-                state.open_chats.insert(active_chat_id, chat);
+                state.view.open_chats.insert(active_chat_id, chat);
                 return;
             }
         }
@@ -665,15 +665,15 @@ pub fn submit_prompt(state: &mut State, ctx: &egui::Context) {
     let new_active_id = chat.id;
 
     if old_chat_id <= 0 && old_chat_id != new_active_id {
-        for (_tile_id, tile) in state.pane_tree.tiles.iter_mut() {
-            if let egui_tiles::Tile::Pane(crate::panes::Pane::Chat { chat_id }) = tile {
+        for (_tile_id, tile) in state.view.pane_tree.tiles.iter_mut() {
+            if let egui_tiles::Tile::Pane(inforno_render::panes::Pane::Chat { chat_id }) = tile {
                 if *chat_id == old_chat_id {
                     *chat_id = new_active_id;
                 }
             }
         }
-        for fp in state.floating_panes.iter_mut() {
-            if let crate::panes::Pane::Chat { chat_id } = &mut fp.pane {
+        for fp in state.view.floating_panes.iter_mut() {
+            if let inforno_render::panes::Pane::Chat { chat_id } = &mut fp.pane {
                 if *chat_id == old_chat_id {
                     *chat_id = new_active_id;
                 }
@@ -691,10 +691,10 @@ pub fn submit_prompt(state: &mut State, ctx: &egui::Context) {
                 ..Default::default()
             };
 
-            if let Ok(()) = inforno_core::db::mk_msg(&state.db_conn, &mut sys_msg) {
+            if let Ok(()) = inforno_core::db::mk_msg(&state.view.db_conn, &mut sys_msg) {
                 chat.msg_pool.insert(sys_msg.id, sys_msg.clone());
                 let talker_ids: Vec<i64> = chat.talkers.iter().map(|t| t.id).collect();
-                if let Err(e) = inforno_core::db::add_msg(&state.db_conn, chat.id, sys_msg.id, &talker_ids) {
+                if let Err(e) = inforno_core::db::add_msg(&state.view.db_conn, chat.id, sys_msg.id, &talker_ids) {
                     eprintln!("DB ERROR (map system message): {}", e);
                 }
                 for talker in chat.talkers.iter_mut() {
@@ -721,10 +721,10 @@ pub fn submit_prompt(state: &mut State, ctx: &egui::Context) {
         ..Default::default()
     };
 
-    if let Err(e) = inforno_core::db::mk_msg(&state.db_conn, &mut usr_msg) {
+    if let Err(e) = inforno_core::db::mk_msg(&state.view.db_conn, &mut usr_msg) {
         eprintln!("CRITICAL DB ERROR (save msg): {}", e);
-        state.open_chats.insert(new_active_id, chat);
-        state.active_chat_id = Some(new_active_id);
+        state.view.open_chats.insert(new_active_id, chat);
+        state.view.active_chat_id = Some(new_active_id);
         return;
     }
 
@@ -747,7 +747,7 @@ pub fn submit_prompt(state: &mut State, ctx: &egui::Context) {
     state.chat_streaming_state.reasoning_buffers.resize_with(talker_count, || String::new());
 
     let talker_ids: Vec<i64> = chat.talkers.iter().map(|t| t.id).collect();
-    if let Err(e) = inforno_core::db::add_msg(&state.db_conn, chat.id, usr_msg_id, &talker_ids) {
+    if let Err(e) = inforno_core::db::add_msg(&state.view.db_conn, chat.id, usr_msg_id, &talker_ids) {
         eprintln!("DB ERROR (map user message): {}", e);
     }
     for talker in chat.talkers.iter_mut() {
@@ -768,8 +768,8 @@ pub fn submit_prompt(state: &mut State, ctx: &egui::Context) {
 
         if chat.talkers[index].preset.is_none() {
             let preset_id = chat.talkers[index].preset_selection.id;
-            chat.talkers[index].preset = state.presets.get(preset_id).cloned();
-            let _ = inforno_core::db::update_talker_model_preset_snapshot(&state.db_conn, chat.talkers[index].id, chat.talkers[index].preset.as_ref());
+            chat.talkers[index].preset = state.view.presets.get(preset_id).cloned();
+            let _ = inforno_core::db::update_talker_model_preset_snapshot(&state.view.db_conn, chat.talkers[index].id, chat.talkers[index].preset.as_ref());
         }
 
         let Some(mut preset) = chat.talkers[index].preset.clone() else {
@@ -799,7 +799,7 @@ pub fn submit_prompt(state: &mut State, ctx: &egui::Context) {
                 let override_preset: Option<inforno_core::common::ModelPreset> = Some(override_p.clone());
                 (override_preset, talker.preset_selection.id)
             } else {
-                (state.presets.get(talker.preset_selection.id).cloned(), talker.preset_selection.id)
+                (state.view.presets.get(talker.preset_selection.id).cloned(), talker.preset_selection.id)
             }
         };
 
@@ -814,12 +814,12 @@ pub fn submit_prompt(state: &mut State, ctx: &egui::Context) {
             ..Default::default()
         };
 
-        if let Ok(()) = inforno_core::db::mk_msg(&state.db_conn, &mut assistant_msg) {
+        if let Ok(()) = inforno_core::db::mk_msg(&state.view.db_conn, &mut assistant_msg) {
             state.chat_streaming_state.msg_ids[index] = assistant_msg.id;
 
             // The reply is Omnis' and this talker's, at one position.
             let talker_ids = [chat.talkers[0].id, chat.talkers[index].id];
-            if let Err(e) = inforno_core::db::add_msg(&state.db_conn, chat.id, assistant_msg.id, &talker_ids) {
+            if let Err(e) = inforno_core::db::add_msg(&state.view.db_conn, chat.id, assistant_msg.id, &talker_ids) {
                 eprintln!("DB ERROR (map reply): {}", e);
             }
             chat.talkers[0].msg_ids.push(assistant_msg.id);
@@ -845,8 +845,8 @@ pub fn submit_prompt(state: &mut State, ctx: &egui::Context) {
     state.chat_streaming_state.streaming = state.chat_streaming_state.bitmask != 0;
 
     // Reinsert the chat back into the HashMap now that we are done modifying it
-    state.open_chats.insert(new_active_id, chat);
-    state.active_chat_id = Some(new_active_id);
+    state.view.open_chats.insert(new_active_id, chat);
+    state.view.active_chat_id = Some(new_active_id);
 }
 
 fn vertical_splitter(ui: &mut egui::Ui, width: &mut f32) {

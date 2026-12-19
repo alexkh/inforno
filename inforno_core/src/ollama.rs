@@ -1,6 +1,6 @@
 use ollama_rs::{Ollama, error::OllamaError, generation::chat::{ChatMessageResponse, request::ChatMessageRequest}, models::ModelOptions};
 
-use crate::common::{ChatQue, ChatStreamEvent, DbOllamaModel};
+use crate::common::{ChatQue, ChatStreamEvent, DbOllamaModel, WireMessages};
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc::Sender};
 use tokio_stream::StreamExt;
 

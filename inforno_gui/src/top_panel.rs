@@ -226,7 +226,7 @@ pub fn ui_top_panel(ui: &mut egui::Ui, state: &mut State) {
                 ui.separator();
 
                 if ui.button(egui::RichText::new(t!("menu_folio_clear")).color(ui.visuals().error_fg_color)).clicked() {
-                    let _ = reset_folio_db(&state.db_conn);
+                    let _ = reset_folio_db(&state.view.db_conn);
                     let tx_clone = state.op_tx.clone();
                     let _ = tx_clone.send(FileOpMsg {
                         op: FileOp::Clear,
@@ -372,7 +372,7 @@ pub fn ui_top_panel(ui: &mut egui::Ui, state: &mut State) {
 
             ui.colored_label(ui.visuals().code_bg_color,"|");
 
-            let edit_resp = crate::split_button::SplitButton::new("📝 Edit")
+            let edit_resp = inforno_render::split_button::SplitButton::new("📝 Edit")
                 .id_salt("top_panel_edit_btn")
                 .main_tooltip("Open file in editor")
                 .arrow_tooltip(t!("right_button_tooltip"))
@@ -499,7 +499,7 @@ pub fn ui_top_panel(ui: &mut egui::Ui, state: &mut State) {
                                 if ui.button("👥").on_hover_text("Open interactive terminal as duty...").clicked() {
                                 }
                                 // --- 💻 Terminal ---
-                                if ui.button("💻").on_hover_text(format!("Open interactive terminal in VFS (as {})", crate::chat::GUI_DUTY)).clicked() {
+                                if ui.button("💻").on_hover_text(format!("Open interactive terminal in VFS (as {})", crate::chat_host::GUI_DUTY)).clicked() {
                                     if let Ok(exe_path) = std::env::current_exe() {
                                         if let Some(parent) = exe_path.parent() {
                                             let autorno_path = parent.join("autorno");
@@ -528,7 +528,7 @@ pub fn ui_top_panel(ui: &mut egui::Ui, state: &mut State) {
                                                     .arg("--workdir")
                                                     .arg(&start_dir)
                                                     .arg(&realm.name)
-                                                    .arg(crate::chat::GUI_DUTY)
+                                                    .arg(crate::chat_host::GUI_DUTY)
                                                     .spawn()
                                                     .is_ok()
                                                 {

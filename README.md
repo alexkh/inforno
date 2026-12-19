@@ -20,7 +20,9 @@ The project is structured as a modular Cargo workspace:
 | Crate | Type | Description |
 | :--- | :--- | :--- |
 | **`inforno_gui`** | `Binary` | The primary frontend application providing chat windows, notebook views, preset editors, and tile-based IDE layouts. |
-| **`inforno_core`** | `Library` | Core backend engine handling SQLite storage, OpenRouter & Ollama client streaming, Realm path isolation, and Rhai scripting execution. |
+| **`inforno_core`** | `Library` | Core backend engine handling Folio files, OpenRouter & Ollama client streaming, Realm path isolation, and Rhai scripting execution. |
+| **`inforno_folio`** | `Library` | The Folio itself: its types, schema and queries, and splitting messages into Markdown and code. Builds for the browser too. |
+| **`inforno_render`** | `Library` | Chats, notes, scores and panes as they're drawn. The desktop app plugs in what only it can do (`ChatHost`). Builds for the browser too. |
 | **`autorno`** | `Daemon` | (in development) Headless autonomous daemon worker that opens OS sockets to run automated prompt loops, scripts, and note cells across realms. |
 | **`bulat`** | `Library / Binary` | Fast, lightweight text editor and side-by-side code diffing tool with custom themes and extensible syntax highlighting. |
 | **`vaultorno`** | `Daemon` | A locker room for disposable secrets: keeps API keys per user and per app, without ever seeing them unencrypted. See [`vaultorno/README.md`](vaultorno/README.md). |

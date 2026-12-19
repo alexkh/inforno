@@ -211,13 +211,13 @@ fn render_view_mode(ui: &mut egui::Ui, state: &mut State) {
             substate.router_changed = true;
         }
 
-        let num_presets = state.presets.cache.len();
+        let num_presets = state.view.presets.cache.len();
         if num_presets > 0 {
             ui.label(t!("preset_or_select_existing_one"));
 
             crate::bottom_panel::model_preset_combo_box(ui, "pe_preset_select",
                 &mut substate.selected_preset,
-                &state.presets);
+                &state.view.presets);
 
             let mut start_editing = |preset: ModelPreset| {
                 substate.edited_preset = preset;
@@ -287,14 +287,14 @@ fn render_view_mode(ui: &mut egui::Ui, state: &mut State) {
             };
 
             if ui.button(t!("preset_edit_btn")).clicked() {
-                if let Some(preset) = state.presets.get(
+                if let Some(preset) = state.view.presets.get(
                             substate.selected_preset.id).cloned() {
                     start_editing(preset.clone());
                 }
             }
 
             if ui.button(t!("preset_duplicate_btn")).clicked() {
-                if let Some(mut preset) = state.presets.get(
+                if let Some(mut preset) = state.view.presets.get(
                             substate.selected_preset.id).cloned() {
                     preset.id = 0;
                     preset.title.push_str(" Copy");
@@ -304,8 +304,8 @@ fn render_view_mode(ui: &mut egui::Ui, state: &mut State) {
         }
     });
 
-    if state.presets.cache.len() > 0 &&
-            let Some(preset) = state.presets.get(substate.selected_preset.id) {
+    if state.view.presets.cache.len() > 0 &&
+            let Some(preset) = state.view.presets.get(substate.selected_preset.id) {
         ui.add_space(10.0);
 
         let total_width = ui.available_width();
@@ -460,14 +460,14 @@ fn render_edit_action_buttons(ui: &mut egui::Ui, state: &mut State) {
     ui.horizontal(|ui| {
         // Save and Exit Button
         if ui.button(t!("preset_save_and_exit_btn")).clicked() {
-            save_active_preset(&state.db_conn, &mut substate.edited_preset,
-                    &mut state.presets, &mut state.error_msg);
+            save_active_preset(&state.view.db_conn, &mut substate.edited_preset,
+                    &mut state.view.presets, &mut state.error_msg);
             state.show_preset_editor = false;
         }
         // Save and Go Back Button
         if ui.button(t!("preset_save_and_go_back_btn")).clicked() {
-            save_active_preset(&state.db_conn, &mut substate.edited_preset,
-                    &mut state.presets, &mut state.error_msg);
+            save_active_preset(&state.view.db_conn, &mut substate.edited_preset,
+                    &mut state.view.presets, &mut state.error_msg);
             substate.editing = false;
         }
         // Back Without Saving Button
@@ -476,20 +476,20 @@ fn render_edit_action_buttons(ui: &mut egui::Ui, state: &mut State) {
         }
         // Save Button
         if ui.button(t!("preset_save_btn")).clicked() {
-            save_active_preset(&state.db_conn, &mut substate.edited_preset,
-                    &mut state.presets, &mut state.error_msg);
+            save_active_preset(&state.view.db_conn, &mut substate.edited_preset,
+                    &mut state.view.presets, &mut state.error_msg);
         }
         // Save a Copy Button
         if ui.button(t!("preset_save_a_copy_btn")).clicked() {
             substate.edited_preset.id = 0;
-            save_active_preset(&state.db_conn, &mut substate.edited_preset,
-                    &mut state.presets, &mut state.error_msg);
+            save_active_preset(&state.view.db_conn, &mut substate.edited_preset,
+                    &mut state.view.presets, &mut state.error_msg);
         }
 
         // Delete... menu
         // Prepare disjoint borrows for the closure to avoid conflicts
-        let conn = &state.db_conn;
-        let presets = &mut state.presets;
+        let conn = &state.view.db_conn;
+        let presets = &mut state.view.presets;
         let error_msg = &mut state.error_msg;
 
         ui.menu_button(egui::RichText::new(t!("preset_delete_menu")), |ui| {
@@ -642,7 +642,7 @@ pub fn render_ollama_editor(
 
     render_ollama_download_progress(ui, state);
 
-    if let Some(original_preset) = state.presets.get(
+    if let Some(original_preset) = state.view.presets.get(
                 state.preset_editor_state.selected_preset.id) {
         render_common_options(ui, &mut state.preset_editor_state,
                 &original_preset.options);
@@ -860,7 +860,7 @@ pub fn render_openrouter_editor(ui: &mut egui::Ui, state: &mut State) {
         }
     });
 
-    if let Some(original_preset) = state.presets.get(
+    if let Some(original_preset) = state.view.presets.get(
                 state.preset_editor_state.selected_preset.id) {
         render_common_options(ui, &mut state.preset_editor_state,
                 &original_preset.options);

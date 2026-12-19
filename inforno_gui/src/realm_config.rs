@@ -1652,7 +1652,7 @@ duties:
     path: {path}
     duties:
       - {duty}
-"#, duty = crate::chat::GUI_DUTY, audio = audio_powers_yaml, path = path_str);
+"#, duty = crate::chat_host::GUI_DUTY, audio = audio_powers_yaml, path = path_str);
 
                             let yaml_path = realm_dir.join("realm2.yml");
                             let _ = std::fs::write(&yaml_path, minimal_yaml.clone());

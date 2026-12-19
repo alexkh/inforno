@@ -18,17 +18,13 @@ rust_i18n::i18n!("locales");
 mod talker_config;
 mod autocomplete;
 mod bottom_panel;
-mod chat;
+mod chat_host;
 mod folio_convert;
 mod image_guard;
 mod key_manager;
-mod panes;
-mod score;
 mod model_preset_editor;
-mod search_highlight;
 mod security_report;
 mod side_panel;
-mod split_button;
 mod state;
 mod top_panel;
 mod realm_config;
@@ -174,7 +170,7 @@ fn main() -> eframe::Result {
                     _ => {}
                 }
                 if let Some(paper) = eframe::get_value::<bool>(storage, "score_paper") {
-                    crate::score::set_paper_mode(&cc.egui_ctx, paper);
+                    inforno_render::score::set_paper_mode(&cc.egui_ctx, paper);
                 }
             }
 

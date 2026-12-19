@@ -1,20 +1,18 @@
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, LazyLock, RwLock, Mutex};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use eframe::egui::{self};
-use egui_commonmark::CommonMarkCache;
-use rusqlite::Connection;
+use inforno_render::view::ChatView;
 use tokio::runtime::Handle;
 use egui::Color32;
-use inforno_core::common::{self, ChatRouter, ApiKey, ChatStreamEvent, DbChat, FileOp, FileOpMsg, ModelPresets, MyError, OllamaDownloading, load_model_presets};
-use inforno_core::db::{connect_folio_db, fetch_chat, fetch_chat_titles, folio_or_home_path, mod_msg_content_reasoning, open_scratch_folio};
+use inforno_core::common::{ChatRouter, ApiKey, ChatStreamEvent, FileOp, FileOpMsg, MyError, OllamaDownloading};
+use inforno_core::db::{connect_folio_db, folio_or_home_path, mod_msg_content_reasoning, open_scratch_folio};
 use inforno_core::db::migrate::OldFormat;
 use inforno_core::db::cache::{get_cache_db_conn, get_ollama_model_names, get_openr_model_names};
 use crate::talker_config::{TalkerConfigState, ui_talker_config};
 use crate::bottom_panel::{BottomPanelState, ui_bottom_panel};
-use crate::chat::ui_chat;
+use crate::chat_host::{InlineDiffs, ui_chat};
 use crate::key_manager::ui_key_manager;
 use crate::model_preset_editor::{ModelPresetEditorState, ui_model_preset_editor};
 use crate::realm_config::{RealmConfigState, ui_realm_config};
@@ -79,19 +77,6 @@ pub fn router_color(router: &ChatRouter) -> Color32 {
     }
 }
 
-#[derive(Default, Clone)]
-pub struct ChatMsgUi {
-    pub show_raw: bool,
-    pub is_rhai: Option<bool>, // NEW: Caches the syntax detection per message
-    /// A note just inserted ("Insert note below"): opens in Edit mode the
-    /// next time it's drawn.
-    pub open_in_edit: bool,
-
-    // Inline Diff Tracking (Index of the chunk -> Diff App State)
-    pub inline_diffs: std::collections::HashMap<usize, bulat::DiffApp>,
-    pub inline_diffs_saved: std::collections::HashMap<usize, bool>,
-}
-
 pub struct MyAppPermanent {
     pub rt: Handle,
     /// Inforno's vault, opened once in main and kept across reloads.
@@ -123,20 +108,11 @@ pub struct ChatStreamingState {
 //#[serde(default)]
 pub struct State {
     pub perma: Arc<MyAppPermanent>,
-    pub tile_labels: std::collections::HashMap<egui_tiles::TileId, String>,
-    pub active_tile_id: Option<egui_tiles::TileId>,
-    pub chat_locations: std::collections::HashMap<i64, Vec<String>>,
-    // chat: common::Chat,
-    pub open_chats: HashMap<i64, common::Chat>,
-    pub active_chat_id: Option<i64>,
-    pub chat_msg_ui: HashMap<i64, ChatMsgUi>,
+    /// The open Folio, its chats and the panes they're in.
+    pub view: ChatView,
     pub chat_to_rename: Option<i64>,
     pub chat_rename_buffer: String,
-    pub common_mark_cache: CommonMarkCache,
-    pub presets: ModelPresets,
     pub cache_conn: Option<rusqlite::Connection>, // connection to cache db
-    pub db_conn: rusqlite::Connection, // connection to main db
-    pub db_chats: Vec<DbChat>, // chat titles fetched from the main db
     pub show_key_manager: bool,
     pub show_preset_editor: bool,
     pub show_realm_config: bool,
@@ -169,9 +145,6 @@ pub struct State {
     pub pending_export_content: Option<String>,
     /// A score file (SVG or PNG) waiting for the save dialog to pick a path.
     pub pending_score_export: Option<Vec<u8>>,
-    /// Score panes to open once the pane tree is back in place:
-    /// (ABC text, text to select, where it opens).
-    pub pending_score_panes: Vec<(String, Option<nulla_render::abc::datatypes::Span>, crate::panes::ScorePlace)>,
     pub is_in_home_folio: bool,
     pub folio: PathBuf,
     // when receiving reply from the LLM's we need to store them during
@@ -182,7 +155,6 @@ pub struct State {
     pub is_modal_open: bool,
     pub bottom_panel_state: BottomPanelState,
     pub talker_config_state: TalkerConfigState,
-    pub math_cache: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, std::sync::Arc<[u8]>>>>,
     pub copy_presets_checked: bool,
     pub show_realm_folio_init_modal: bool,
     pub realm_awaiting_folio: Option<String>,
@@ -192,16 +164,10 @@ pub struct State {
     pub active_workspace_name: Option<String>,
     pub merge_apps: std::collections::HashMap<egui_tiles::TileId, bulat::DiffApp>,
     pub editor_apps: std::collections::HashMap<egui_tiles::TileId, bulat::BulatEditorApp>,
+    /// Inline diffs mounted in the code blocks of messages.
+    pub inline_diffs: InlineDiffs,
     pub file_dialog: egui_file_dialog::FileDialog,
-    pub pane_tree: egui_tiles::Tree<crate::panes::Pane>,
-    /// Panes shown in windows of their own instead of as tabs.
-    pub floating_panes: Vec<crate::panes::FloatingPane>,
-    /// A floating window to bring to the front on the next frame.
-    pub raise_window: Option<egui_tiles::TileId>,
     pub search_query: String,
-    pub chat_widths: std::collections::HashMap<i64, f32>,
-    /// Search term highlighted in a chat opened from the search results, by chat id
-    pub chat_highlights: std::collections::HashMap<i64, crate::search_highlight::ChatHighlight>,
     /// Old key names the open Realm's realm2.yml still uses, for the banner
     /// (`inforno_core::realm::legacy_realm_keys`). Empty outside a Realm.
     pub realm_legacy_keys: Vec<String>,
@@ -231,9 +197,6 @@ impl State {
         let ollama_model_names_installed: Vec<String> = vec![];
 
         // --- 1. Main Database Connection ---
-
-        let mut chats: Vec<DbChat> = vec![];
-        let mut presets = ModelPresets::default();
 
         // 1. Open the Folio. If it can't be opened, an empty Folio in memory
         // stands in (nothing is saved) and a banner says why. A Folio in the
@@ -391,35 +354,9 @@ impl State {
         let folio_name_default = realm_awaiting_folio.clone().unwrap_or_default();
 
         // 2. Load Initial Data (using the valid 'conn')
-        load_model_presets(&conn, &mut presets);
-
-        chats = match fetch_chat_titles(&conn) {
-            Ok(titles) => titles,
-            Err(e) => {
-                eprintln!("Could not fetch chat titles: {}", e);
-                initial_error_msg.get_or_insert(format!("Couldn't read the chats in this Folio: {}", e));
-                Vec::new()
-            }
-        };
-
-        let mut open_chats: HashMap<i64, common::Chat> = HashMap::new();
-        let active_chat_id: Option<i64>;
-        let first_chat = chats.first().and_then(|info| match fetch_chat(&conn, info.id, &presets) {
-            Ok(chat) => Some((info.id, chat)),
-            Err(e) => {
-                eprintln!("Could not fetch initial chat: {}", e);
-                initial_error_msg.get_or_insert(format!("Couldn't open the chat '{}': {}", info.title, e));
-                None
-            }
-        });
-        if let Some((chat_id, chat)) = first_chat {
-            open_chats.insert(chat_id, chat);
-            active_chat_id = Some(chat_id);
-        } else {
-            // FIX: Ensure a blank slate properly initializes the chat state
-            // so the bottom panel doesn't start locked out.
-            open_chats.insert(0, common::Chat::default());
-            active_chat_id = Some(0);
+        let (view, unreadable) = ChatView::new(conn);
+        if let Some(e) = unreadable {
+            initial_error_msg.get_or_insert(e);
         }
 
         // --- 2. API Key: saved in vaultorno, or entered for this session only ---
@@ -518,48 +455,13 @@ impl State {
         // create the communication channel for streaming chat messages
         let (chat_tx, chat_rx) = channel();
 
-        // Inforno keeps no layout between runs (a stale one could leave it in
-        // a confusing state that restarting wouldn't fix): one chat tab.
-        let mut tiles = egui_tiles::Tiles::default();
-        let chat_pane = tiles.insert_pane(crate::panes::Pane::Chat {
-            chat_id: active_chat_id.unwrap_or(0)
-        });
-        let tabs_container = tiles.insert_tab_tile(vec![chat_pane]);
-        let mut pane_tree = egui_tiles::Tree::new(egui::Id::unique("main_pane_tree"), tabs_container, tiles);
-
-        // Find the first available pane to act as our active tile on startup
-        let mut initial_active_tile = None;
-        if pane_tree.root.is_some() {
-            // Step A: Just grab the ID we need (Immutable borrow)
-            for (id, tile) in pane_tree.tiles.iter() {
-                if matches!(tile, egui_tiles::Tile::Pane(_)) {
-                    initial_active_tile = Some(*id);
-                    break;
-                }
-            }
-        }
-
-        // Step B: Now that the loop is over, we can safely mutate the tree!
-        if let Some(target_id) = initial_active_tile {
-            pane_tree.make_active(|tid, _| tid == target_id);
-        }
-
         // --- 4. Construct State ---
         Self {
             perma: permanent,
-            tile_labels: std::collections::HashMap::new(),
-            active_tile_id: initial_active_tile,
-            chat_locations: std::collections::HashMap::new(),
-            open_chats,
-            active_chat_id,
-            chat_msg_ui: HashMap::new(),
+            view,
             chat_to_rename: None,
             chat_rename_buffer: String::new(),
-            common_mark_cache: CommonMarkCache::default(),
-            presets,
             cache_conn,
-            db_conn: conn,
-            db_chats: chats,
             show_key_manager: false,
             show_preset_editor: false,
             show_realm_config: false,
@@ -592,7 +494,6 @@ impl State {
             pending_file_dialog_op: None,
             pending_export_content: None,
             pending_score_export: None,
-            pending_score_panes: Vec::new(),
             is_in_home_folio: is_home,
             folio,
             chat_streaming_state: ChatStreamingState {
@@ -609,7 +510,6 @@ impl State {
             is_modal_open: initial_error_msg.is_some() || show_realm_folio_init || legacy_folio.is_some(),
             bottom_panel_state: BottomPanelState::default(),
             talker_config_state: TalkerConfigState::default(),
-            math_cache: std::rc::Rc::new(std::cell::RefCell::new(std::collections::HashMap::new())),
             copy_presets_checked: true,
             show_realm_folio_init_modal: show_realm_folio_init,
             realm_awaiting_folio,
@@ -619,13 +519,9 @@ impl State {
             active_workspace_name,
             merge_apps: std::collections::HashMap::new(),
             editor_apps: std::collections::HashMap::new(),
+            inline_diffs: InlineDiffs::new(),
             file_dialog: egui_file_dialog::FileDialog::new(),
-            pane_tree,
-            floating_panes: Vec::new(),
-            raise_window: None,
             search_query: String::new(),
-            chat_widths: std::collections::HashMap::new(),
-            chat_highlights: std::collections::HashMap::new(),
             realm_legacy_keys,
             legacy_folio,
             folio_unavailable,
@@ -675,7 +571,7 @@ impl eframe::App for MyApp {
         eframe::set_value(storage, "zoom", &self.ctx.zoom_factor());
         let theme = if self.ctx.theme() == egui::Theme::Light { "light" } else { "dark" };
         eframe::set_value(storage, "theme", &theme.to_string());
-        eframe::set_value(storage, "score_paper", &crate::score::paper_mode(&self.ctx));
+        eframe::set_value(storage, "score_paper", &inforno_render::score::paper_mode(&self.ctx));
         /*
         eprintln!(
             "WINPROBE native_ppp={:?} zoom={} ppp={} inner_rect={:?} monitor={:?}",
@@ -795,9 +691,7 @@ impl eframe::App for MyApp {
         let state = &mut self.state;
 
         // Generate our Tile Map ---
-        let (labels, locs) = crate::panes::compute_tile_locations(&state.pane_tree, &state.floating_panes);
-        state.tile_labels = labels;
-        state.chat_locations = locs;
+        state.view.update_tile_labels();
 
         if state.error_msg.is_some() {
             state.is_modal_open = true;
@@ -820,7 +714,7 @@ impl eframe::App for MyApp {
                         // 1. Replace the current connection with a dummy Memory DB.
                         //    This gives us ownership of 'old_conn' and keeps 'state' valid.
                         let old_conn = std::mem::replace(
-                            &mut state.db_conn,
+                            &mut state.view.db_conn,
                             rusqlite::Connection::open_in_memory().unwrap()
                         );
                         // 2. Explicitly close it
@@ -845,7 +739,7 @@ impl eframe::App for MyApp {
                             Err((restored_conn, err)) => {
                                 eprintln!("Could not close Folio: {}. Aborting move.", err);
                                 // Put the connection back into state so the app doesn't crash if used again
-                                state.db_conn = restored_conn;
+                                state.view.db_conn = restored_conn;
                             }
                         }
                     }
@@ -887,9 +781,9 @@ impl eframe::App for MyApp {
                                 Ok(content) => {
                                     // Route to the correct placement function
                                     if matches!(file_op_msg.op, FileOp::OpenEditorRight) {
-                                        crate::panes::open_editor_in_right_pane(state, path, content);
+                                        crate::chat_host::open_editor_in_right_pane(state, path, content);
                                     } else {
-                                        crate::panes::open_editor_in_tab(state, path, content);
+                                        crate::chat_host::open_editor_in_tab(state, path, content);
                                     }
                                 }
                                 Err(e) => {
@@ -904,9 +798,9 @@ impl eframe::App for MyApp {
                     if !file_op_msg.cancelled {
                         if let (Some(path), Some(left), Some(right)) = (file_op_msg.path, file_op_msg.left_content, file_op_msg.right_content) {
                             if matches!(file_op_msg.op, FileOp::OpenMergeRight) {
-                                crate::panes::open_merge_in_right_pane(state, path, left, right);
+                                crate::chat_host::open_merge_in_right_pane(state, path, left, right);
                             } else {
-                                crate::panes::open_merge_in_tab(state, path, left, right);
+                                crate::chat_host::open_merge_in_tab(state, path, left, right);
                             }
                         }
                     }
@@ -920,7 +814,7 @@ impl eframe::App for MyApp {
         }
 
         while let Ok(event) = state.chat_streaming_state.rx.try_recv() {
-            let active_chat_id = state.active_chat_id.unwrap_or(0);
+            let active_chat_id = state.view.active_chat_id.unwrap_or(0);
 
             match event {
                 ChatStreamEvent::Content(ind, text) => {
@@ -929,7 +823,7 @@ impl eframe::App for MyApp {
                         buf.push_str(&text);
                         // update the message in the chat.msg_pool
                         let msg_id = state.chat_streaming_state.msg_ids[ind];
-                        if let Some(chat) = state.open_chats.get_mut(&active_chat_id) {
+                        if let Some(chat) = state.view.open_chats.get_mut(&active_chat_id) {
                             if let Some(msg) = chat.msg_pool.get_mut(&msg_id) {
                                 msg.content = buf.clone();
                             }
@@ -942,7 +836,7 @@ impl eframe::App for MyApp {
                         buf.push_str(&text);
                         // update the message in the chat.msg_pool
                         let msg_id = state.chat_streaming_state.msg_ids[ind];
-                        if let Some(chat) = state.open_chats.get_mut(&active_chat_id) {
+                        if let Some(chat) = state.view.open_chats.get_mut(&active_chat_id) {
                             if let Some(msg) = chat.msg_pool.get_mut(&msg_id) {
                                 msg.reasoning = Some(buf.clone());
                             }
@@ -960,7 +854,7 @@ impl eframe::App for MyApp {
 
                     // save the message content and reasoning to the database
                     let _ = mod_msg_content_reasoning(
-                            &state.db_conn,
+                            &state.view.db_conn,
                             state.chat_streaming_state.msg_ids[ind],
                             &content, &reasoning);
 
@@ -986,7 +880,7 @@ impl eframe::App for MyApp {
                             "**Error! Is the Server Running? Details: {}**\n", err));
                             // update the message in the chat.msg_pool
                             let msg_id = state.chat_streaming_state.msg_ids[ind];
-                            if let Some(chat) = state.open_chats.get_mut(&active_chat_id) {
+                            if let Some(chat) = state.view.open_chats.get_mut(&active_chat_id) {
                                 if let Some(msg) = chat.msg_pool.get_mut(&msg_id) {
                                     msg.content = buf.clone();
                                 }
@@ -1230,7 +1124,7 @@ impl eframe::App for MyApp {
                             let entry = format!(
                                 "folios:\n  default:\n    path: {}\n    duties: [{}]",
                                 path.display(),
-                                crate::chat::GUI_DUTY
+                                crate::chat_host::GUI_DUTY
                             );
                             ui.label("To make it this Realm's default Folio, add this to realm2.yml by hand:");
                             ui.horizontal(|ui| {
@@ -1283,14 +1177,6 @@ impl eframe::App for MyApp {
             }
         }
     }
-}
-
-pub fn reload_db_chats(conn: &Connection, db_chats: &mut Vec<DbChat>) {
-    let titles = inforno_core::db::fetch_chat_titles(conn).unwrap_or_else(|e| {
-        eprintln!("Error: {}", e);
-        vec![]
-    });
-    *db_chats = titles;
 }
 
 #[macro_export]

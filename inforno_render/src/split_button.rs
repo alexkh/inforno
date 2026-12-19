@@ -1,4 +1,4 @@
-use eframe::egui::{self, Rect, Sense, Ui, Response};
+use egui::{Rect, Sense, Ui, Response};
 
 pub struct SplitButtonResponse {
     pub main_clicked: bool,

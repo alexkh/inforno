@@ -8,12 +8,10 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use egui::{Margin, RichText, Stroke};
 use rust_i18n::t;
 
-use inforno_core::common::{Attachment, ChatMsg, MsgRole, format_deep_copy};
-
-use crate::state::ChatMsgUi;
+use inforno_folio::types::{Attachment, ChatMsg, MsgRole, format_deep_copy};
 
 use super::content::render_msg_content;
-use super::{ChatActions, MathCache, RenderCtx};
+use super::{ChatActions, ChatMsgUi, MathCache, RenderCtx};
 
 /// Lays out a run of consecutive assistant replies side by side, wrapping
 /// into rows. Column count follows the pane width, item width the user's

@@ -1,46 +1,46 @@
-//! Chat view: the pane tree host (`ui_chat`) and the message list of one
+//! Chat view: the pane tree host (`ChatView::ui`) and the message list of one
 //! chat (`render_chat_messages`). Rendering is split across submodules:
 //! - `message`: user/assistant frames, headers, reasoning, attachments
 //! - `cell`:    welcome note, note cells, the appender, draft commit
-//! - `content`: a single message body (markdown, math, Rhai, code blocks)
+//! - `content`: a single message body (markdown, math, scores, Rhai, code blocks)
 //! - `latex`:   LaTeX → SVG for math in markdown
 
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::mpsc::Sender;
 
 use egui_commonmark::CommonMarkCache;
 use rust_i18n::t;
 
-use inforno_core::common::{Chat, ChatMsg, FileOpMsg, MsgRole};
-use inforno_core::realm::ActiveRealm;
+use inforno_folio::types::{Chat, ChatMsg, MsgRole};
 
-use crate::state::{ChatMsgUi, State};
+use crate::host::ChatHost;
+use crate::view::ChatView;
 
 mod cell;
-mod content;
+pub mod content;
 mod latex;
 mod message;
 mod table;
 
-/// The duty the GUI itself acts under in a Realm: the VFS terminal it opens
-/// runs as this duty, the Folio entry it suggests authorizes it, and it's
-/// passed when resolving Realm paths referenced in chat ("open in editor",
-/// autocorrected links on code blocks). A Realm needs a `gui:` entry under
-/// `duties:` for the terminal to start.
-pub const GUI_DUTY: &str = "gui";
-
 /// Byte cache shared by compiled math SVGs and decoded image attachments.
-type MathCache = std::rc::Rc<std::cell::RefCell<HashMap<String, std::sync::Arc<[u8]>>>>;
+pub type MathCache = std::rc::Rc<std::cell::RefCell<HashMap<String, std::sync::Arc<[u8]>>>>;
 
-/// Everything the message renderers read (plus the markdown cache they
-/// need mutably). Built once per `render_chat_messages` call.
+/// What the UI keeps about one message between frames.
+#[derive(Default, Clone)]
+pub struct ChatMsgUi {
+    pub show_raw: bool,
+    /// Caches the syntax detection per message
+    pub is_rhai: Option<bool>,
+    /// A note just inserted ("Insert note below"): opens in Edit mode the
+    /// next time it's drawn.
+    pub open_in_edit: bool,
+}
+
+/// Everything the message renderers read (plus the markdown cache and
+/// the host, which they need mutably). Built once per `render_chat_messages` call.
 struct RenderCtx<'a> {
     cache: &'a mut CommonMarkCache,
     math_cache: MathCache,
-    project_root: &'a Option<PathBuf>,
-    active_realm: &'a Option<ActiveRealm>,
-    op_tx: &'a Sender<FileOpMsg>,
+    host: &'a mut dyn ChatHost,
     /// Width of the pane the chat is drawn in.
     total_width: f32,
     /// User-adjustable cap on message width (Ctrl+[ / Ctrl+] / slider).
@@ -57,215 +57,209 @@ struct ChatActions {
     cell_conversions: Vec<i64>,
     /// Messages to insert an empty note right after ("Insert note below").
     insert_note_below: Vec<i64>,
-    /// (msg_id, content, is_unsaved)
-    content_updates: Vec<(i64, String, bool)>,
-    /// (msg_id, content) to persist to the DB
-    db_updates: Vec<(i64, String)>,
+    /// (msg_id, text) of notes being typed, not saved yet.
+    note_edits: Vec<(i64, String)>,
+    /// (msg_id, text) of notes to save in the Folio.
+    note_saves: Vec<(i64, String)>,
     /// (msg_id, output) from a Rhai ▶ Run
     rhai_updates: Vec<(i64, String)>,
-    /// TODO: set by Rhai's `send_prompt()`, but nothing consumes it yet.
-    #[allow(dead_code)]
-    llm_prompt_request: Option<String>,
-    /// "Open in Workflow Editor" was clicked on a ComfyUI JSON block.
-    comfy_workflow_request: Option<String>,
     /// A score to show in a score pane: (ABC text, text to select, where it opens).
     score_pane_request: Option<(String, Option<nulla_render::abc::datatypes::Span>, crate::panes::ScorePlace)>,
-    /// A score file (SVG or PNG) to save; a save dialog opens for it.
-    score_save_request: Option<Vec<u8>>,
     /// New appender text and whether it's now treated as Rhai.
     new_draft: Option<(String, bool)>,
     /// The appender lost focus (or Ctrl+Enter): commit it as a note cell.
     draft_lost_focus: bool,
 }
 
-pub fn ui_chat(ui: &mut egui::Ui, state: &mut State) {
-    egui::CentralPanel::default()
-    //.stick_to_the_bottom(true)
-    .show(ui, |ui| {
-        if state.is_modal_open {
-            ui.disable();
-        }
-
-        // 1. Temporarily extract the tree from the state.
-        // We replace it with a cheap, empty placeholder so the state remains valid.
-        let mut tree = std::mem::replace(
-            &mut state.pane_tree,
-            egui_tiles::Tree::empty(egui::Id::unique("temp_tree"))
-        );
-
-        // 2. Create the behavior bridge WITH the new action queue
-        let mut behavior = crate::panes::PaneBehavior {
-            state,
-            split_requests: Vec::new(),
-            close_requests: Vec::new(),
-            open_chat_requests: Vec::new(),
-            float_requests: Vec::new(),
-        };
-
-        // 3. Render the layout
-        tree.ui(&mut behavior, ui);
-
-        // 3.1 Panes floating in windows over the main one, drawn by the same
-        // behavior. Their list is out of `state` while they draw, like the tree.
-        let mut floating = std::mem::take(&mut behavior.state.floating_panes);
-        let floating_actions = behavior.floating_ui(ui.ctx(), &mut floating);
-
-        // --- Layout Auto-Fix Pass ---
-        // When a user drags the active tab out of a container to split the screen,
-        // the old container still remembers that tab as "active", even though it's gone!
-        // This sweep ensures every Tabs container points to a valid, existing child.
-        let mut needs_repaint = false;
-        for (_, tile) in tree.tiles.iter_mut() {
-            if let egui_tiles::Tile::Container(egui_tiles::Container::Tabs(tabs)) = tile {
-                if !tabs.children.is_empty() {
-                    // Check if the currently active tab actually exists inside this container
-                    let has_valid_active = tabs.active.is_some_and(|id| tabs.children.contains(&id));
-
-                    if !has_valid_active {
-                        // The active tab was dragged away. Reset focus to the first remaining tab.
-                        tabs.active = Some(tabs.children[0]);
-                        needs_repaint = true;
-                    }
-                }
-            }
-        }
-
-        if needs_repaint {
-            ui.ctx().request_repaint();
-        }
-
-        // Extract the queues to drop `behavior` and release the borrow on `state`
-        let split_requests = behavior.split_requests;
-        let close_requests = behavior.close_requests;
-        let open_chat_requests = behavior.open_chat_requests;
-        let float_requests = behavior.float_requests;
-
-        // 4. Process any requested splits safely
-        for (new_pane, direction) in split_requests {
-            let new_tile = tree.tiles.insert_pane(new_pane);
-            let new_tabs = tree.tiles.insert_tab_tile(vec![new_tile]);
-
-            if let Some(root_id) = tree.root {
-                // Determine whether to split horizontally or vertically
-                let new_root = match direction {
-                    crate::panes::SplitAction::Right => {
-                        tree.tiles.insert_horizontal_tile(vec![root_id, new_tabs])
-                    }
-                    crate::panes::SplitAction::Down => {
-                        tree.tiles.insert_vertical_tile(vec![root_id, new_tabs])
-                    }
-                };
-                tree.root = Some(new_root);
-            } else {
-                tree.root = Some(new_tabs);
-            }
-        }
-
-        // 5. Process any requested closes safely
-        for dead_id in close_requests {
-            if state.active_tile_id == Some(dead_id) {
-                state.active_tile_id = None;
-                state.active_chat_id = None;
+impl ChatView {
+    /// Draws the panes. `enabled` is false while a modal window is open over them.
+    pub fn ui(&mut self, ui: &mut egui::Ui, host: &mut dyn ChatHost, enabled: bool) {
+        let view = self;
+        egui::CentralPanel::default()
+        //.stick_to_the_bottom(true)
+        .show(ui, |ui| {
+            if !enabled {
+                ui.disable();
             }
 
-            state.merge_apps.remove(&dead_id);
-            state.editor_apps.remove(&dead_id);
+            // 1. Temporarily extract the tree from the view.
+            // We replace it with a cheap, empty placeholder so the state remains valid.
+            let mut tree = std::mem::replace(
+                &mut view.pane_tree,
+                egui_tiles::Tree::empty(egui::Id::unique("temp_tree"))
+            );
 
-            // This safely removes the tab and cleans up its parent containers
-            tree.remove_recursively(dead_id);
-        }
+            // 2. Create the behavior bridge WITH the new action queue
+            let mut behavior = crate::panes::PaneBehavior {
+                view,
+                host,
+                enabled,
+                split_requests: Vec::new(),
+                close_requests: Vec::new(),
+                open_chat_requests: Vec::new(),
+                float_requests: Vec::new(),
+            };
 
-        // 5.1 Floating windows: docked back as tabs, or closed
-        for action in floating_actions {
-            match action {
-                crate::panes::FloatingAction::Dock(id) => {
-                    if let Some(i) = floating.iter().position(|f| f.id == id) {
-                        crate::panes::dock_pane(&mut tree, floating.remove(i));
-                        state.active_tile_id = Some(id);
-                        if let Some(egui_tiles::Tile::Pane(crate::panes::Pane::Score { .. })) = tree.tiles.get(id) {
-                            crate::score::restore_selection(ui.ctx(), crate::score::editor_id(id));
+            // 3. Render the layout
+            tree.ui(&mut behavior, ui);
+
+            // 3.1 Panes floating in windows over the main one, drawn by the same
+            // behavior. Their list is out of `state` while they draw, like the tree.
+            let mut floating = std::mem::take(&mut behavior.view.floating_panes);
+            let floating_actions = behavior.floating_ui(ui.ctx(), &mut floating);
+
+            // --- Layout Auto-Fix Pass ---
+            // When a user drags the active tab out of a container to split the screen,
+            // the old container still remembers that tab as "active", even though it's gone!
+            // This sweep ensures every Tabs container points to a valid, existing child.
+            let mut needs_repaint = false;
+            for (_, tile) in tree.tiles.iter_mut() {
+                if let egui_tiles::Tile::Container(egui_tiles::Container::Tabs(tabs)) = tile {
+                    if !tabs.children.is_empty() {
+                        // Check if the currently active tab actually exists inside this container
+                        let has_valid_active = tabs.active.is_some_and(|id| tabs.children.contains(&id));
+
+                        if !has_valid_active {
+                            // The active tab was dragged away. Reset focus to the first remaining tab.
+                            tabs.active = Some(tabs.children[0]);
+                            needs_repaint = true;
                         }
-                        state.active_chat_id = match tree.tiles.get(id) {
-                            Some(egui_tiles::Tile::Pane(crate::panes::Pane::Chat { chat_id })) => Some(*chat_id),
-                            _ => None,
-                        };
-                        ui.ctx().request_repaint();
                     }
-                }
-                crate::panes::FloatingAction::Close(id) => {
-                    floating.retain(|f| f.id != id);
-                    if state.active_tile_id == Some(id) {
-                        state.active_tile_id = None;
-                        state.active_chat_id = None;
-                    }
-                    state.merge_apps.remove(&id);
-                    state.editor_apps.remove(&id);
                 }
             }
-        }
 
-        // 5.2 Tabs turned into floating windows ("Float" in the tab bar)
-        for tile_id in float_requests {
-            if let Some(fp) = crate::panes::float_pane(&mut tree, tile_id) {
-                if matches!(fp.pane, crate::panes::Pane::Score { .. }) {
-                    crate::score::restore_selection(ui.ctx(), crate::score::editor_id(tile_id));
-                }
-                floating.push(fp);
+            if needs_repaint {
                 ui.ctx().request_repaint();
             }
-        }
 
-        // 6. Put the updated tree and the floating panes back! (Safe because `behavior` is dead)
-        state.pane_tree = tree;
-        state.floating_panes = floating;
+            // Extract the queues to drop `behavior` and release the borrow on `state`
+            let split_requests = behavior.split_requests;
+            let close_requests = behavior.close_requests;
+            let open_chat_requests = behavior.open_chat_requests;
+            let float_requests = behavior.float_requests;
 
-        // 6.1 Score panes asked for while the tree was out (clicks on chat scores)
-        for (source, selection, place) in std::mem::take(&mut state.pending_score_panes) {
-            crate::panes::open_score(state, ui.ctx(), source, selection, place);
-        }
+            // 4. Process any requested splits safely
+            for (new_pane, direction) in split_requests {
+                let new_tile = tree.tiles.insert_pane(new_pane);
+                let new_tabs = tree.tiles.insert_tab_tile(vec![new_tile]);
 
-        // 6.5 Process Tab Upgrades (e.g., Temporary Notebooks converting to saved Chats)
-        let upgrades = ui.data_mut(|d| {
-            let u = d.get_temp::<Vec<(i64, i64)>>(egui::Id::unique("tab_upgrades")).unwrap_or_default();
-            d.insert_temp(egui::Id::unique("tab_upgrades"), Vec::<(i64, i64)>::new());
-            u
+                if let Some(root_id) = tree.root {
+                    // Determine whether to split horizontally or vertically
+                    let new_root = match direction {
+                        crate::panes::SplitAction::Right => {
+                            tree.tiles.insert_horizontal_tile(vec![root_id, new_tabs])
+                        }
+                        crate::panes::SplitAction::Down => {
+                            tree.tiles.insert_vertical_tile(vec![root_id, new_tabs])
+                        }
+                    };
+                    tree.root = Some(new_root);
+                } else {
+                    tree.root = Some(new_tabs);
+                }
+            }
+
+            // 5. Process any requested closes safely
+            for dead_id in close_requests {
+                if view.active_tile_id == Some(dead_id) {
+                    view.active_tile_id = None;
+                    view.active_chat_id = None;
+                }
+
+                host.pane_closed(dead_id);
+
+                // This safely removes the tab and cleans up its parent containers
+                tree.remove_recursively(dead_id);
+            }
+
+            // 5.1 Floating windows: docked back as tabs, or closed
+            for action in floating_actions {
+                match action {
+                    crate::panes::FloatingAction::Dock(id) => {
+                        if let Some(i) = floating.iter().position(|f| f.id == id) {
+                            crate::panes::dock_pane(&mut tree, floating.remove(i));
+                            view.active_tile_id = Some(id);
+                            if let Some(egui_tiles::Tile::Pane(crate::panes::Pane::Score { .. })) = tree.tiles.get(id) {
+                                crate::score::restore_selection(ui.ctx(), crate::score::editor_id(id));
+                            }
+                            view.active_chat_id = match tree.tiles.get(id) {
+                                Some(egui_tiles::Tile::Pane(crate::panes::Pane::Chat { chat_id })) => Some(*chat_id),
+                                _ => None,
+                            };
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                    crate::panes::FloatingAction::Close(id) => {
+                        floating.retain(|f| f.id != id);
+                        if view.active_tile_id == Some(id) {
+                            view.active_tile_id = None;
+                            view.active_chat_id = None;
+                        }
+                        host.pane_closed(id);
+                    }
+                }
+            }
+
+            // 5.2 Tabs turned into floating windows ("Float" in the tab bar)
+            for tile_id in float_requests {
+                if let Some(fp) = crate::panes::float_pane(&mut tree, tile_id) {
+                    if matches!(fp.pane, crate::panes::Pane::Score { .. }) {
+                        crate::score::restore_selection(ui.ctx(), crate::score::editor_id(tile_id));
+                    }
+                    floating.push(fp);
+                    ui.ctx().request_repaint();
+                }
+            }
+
+            // 6. Put the updated tree and the floating panes back! (Safe because `behavior` is dead)
+            view.pane_tree = tree;
+            view.floating_panes = floating;
+
+            // 6.1 Score panes asked for while the tree was out (clicks on chat scores)
+            for (source, selection, place) in std::mem::take(&mut view.pending_score_panes) {
+                crate::panes::open_score(view, ui.ctx(), source, selection, place);
+            }
+
+            // 6.5 Process Tab Upgrades (e.g., Temporary Notebooks converting to saved Chats)
+            let upgrades = ui.data_mut(|d| {
+                let u = d.get_temp::<Vec<(i64, i64)>>(egui::Id::unique("tab_upgrades")).unwrap_or_default();
+                d.insert_temp(egui::Id::unique("tab_upgrades"), Vec::<(i64, i64)>::new());
+                u
+            });
+
+            for (old_id, new_id) in upgrades {
+                for (_, tile) in view.pane_tree.tiles.iter_mut() {
+                    if let egui_tiles::Tile::Pane(crate::panes::Pane::Chat { chat_id: id }) = tile {
+                        if *id == old_id {
+                            *id = new_id;
+                        }
+                    }
+                }
+                for fp in view.floating_panes.iter_mut() {
+                    if let crate::panes::Pane::Chat { chat_id: id } = &mut fp.pane {
+                        if *id == old_id {
+                            *id = new_id;
+                        }
+                    }
+                }
+                // Safely drop the old ghost chat from memory now that tabs are updated
+                view.open_chats.remove(&old_id);
+            }
+
+            // 7. Process any requested chat opens
+            for (chat_id, open_right) in open_chat_requests {
+                // Guarantee the target chat is loaded into application memory
+                view.load_chat(chat_id);
+
+                // Route the UI appropriately
+                if open_right {
+                    crate::panes::open_chat_in_right_pane(view, chat_id);
+                } else {
+                    crate::panes::open_chat_in_tab(view, chat_id);
+                }
+            }
         });
-
-        for (old_id, new_id) in upgrades {
-            for (_, tile) in state.pane_tree.tiles.iter_mut() {
-                if let egui_tiles::Tile::Pane(crate::panes::Pane::Chat { chat_id: id }) = tile {
-                    if *id == old_id {
-                        *id = new_id;
-                    }
-                }
-            }
-            for fp in state.floating_panes.iter_mut() {
-                if let crate::panes::Pane::Chat { chat_id: id } = &mut fp.pane {
-                    if *id == old_id {
-                        *id = new_id;
-                    }
-                }
-            }
-            // Safely drop the old ghost chat from memory now that tabs are updated
-            state.open_chats.remove(&old_id);
-        }
-
-        // 7. Process any requested chat opens
-        for (chat_id, open_right) in open_chat_requests {
-            // Guarantee the target chat is loaded into application memory
-            if !state.open_chats.contains_key(&chat_id) {
-                let loaded_chat = inforno_core::db::fetch_chat(&state.db_conn, chat_id, &state.presets).unwrap_or_default();
-                state.open_chats.insert(chat_id, loaded_chat);
-            }
-
-            // Route the UI appropriately
-            if open_right {
-                crate::panes::open_chat_in_right_pane(state, chat_id);
-            } else {
-                crate::panes::open_chat_in_tab(state, chat_id);
-            }
-        }
-    });
+    }
 }
 
 // --- Message list ---
@@ -273,45 +267,49 @@ pub fn ui_chat(ui: &mut egui::Ui, state: &mut State) {
 /// Draws one chat and returns the screen-space top of each message row, in
 /// order, for `apply_chat_nav` (empty when nothing was drawn).
 #[tracing::instrument(skip_all)]
-pub fn render_chat_messages(ui: &mut egui::Ui, state: &mut State, chat_id: i64, total_width: f32) -> Vec<f32> {
+pub fn render_chat_messages(
+    ui: &mut egui::Ui,
+    view: &mut ChatView,
+    host: &mut dyn ChatHost,
+    chat_id: i64,
+    total_width: f32,
+) -> Vec<f32> {
     if std::env::var_os("NOCHAT").is_some() {
         return Vec::new();
     }
     let _render_span = tracing::info_span!("render_chat_messages", chat_id).entered();
 
-    let max_msg_width = update_chat_width(ui, state, chat_id);
+    let max_msg_width = update_chat_width(ui, view, chat_id);
 
-    if !state.open_chats.contains_key(&chat_id) {
+    if !view.open_chats.contains_key(&chat_id) {
         return Vec::new(); // Chat not loaded yet
     }
 
     let mut actions = ChatActions::default();
     let msg_tops = {
         let mut ctx = RenderCtx {
-            cache: &mut state.common_mark_cache,
-            math_cache: state.math_cache.clone(),
-            project_root: &state.project_root,
-            active_realm: &state.active_realm,
-            op_tx: &state.op_tx,
+            cache: &mut view.common_mark_cache,
+            math_cache: view.math_cache.clone(),
+            host: &mut *host,
             total_width,
             max_msg_width,
         };
-        let msg_ui_map = &mut state.chat_msg_ui;
-        let chat = &state.open_chats[&chat_id];
+        let msg_ui_map = &mut view.chat_msg_ui;
+        let chat = &view.open_chats[&chat_id];
 
         render_chat_body(ui, &mut ctx, &mut actions, msg_ui_map, chat_id, chat)
     };
 
-    apply_actions(ui, state, chat_id, actions);
+    apply_actions(ui, view, host, chat_id, actions);
 
-    render_width_slider(ui, state, chat_id, total_width, max_msg_width);
+    render_width_slider(ui, view, chat_id, total_width, max_msg_width);
     msg_tops
 }
 
 /// Applies the Ctrl+[ / Ctrl+] width shortcuts and returns this chat's
 /// current max message width (never below 400).
-fn update_chat_width(ui: &mut egui::Ui, state: &mut State, chat_id: i64) -> f32 {
-    let mut max_msg_width = *state.chat_widths.entry(chat_id).or_insert(800.0);
+fn update_chat_width(ui: &mut egui::Ui, view: &mut ChatView, chat_id: i64) -> f32 {
+    let mut max_msg_width = *view.chat_widths.entry(chat_id).or_insert(800.0);
 
     ui.input_mut(|i| {
         if i.consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::CTRL, egui::Key::OpenBracket)) {
@@ -324,7 +322,7 @@ fn update_chat_width(ui: &mut egui::Ui, state: &mut State, chat_id: i64) -> f32 
 
     // Only enforce the minimum bound so it doesn't break layout
     max_msg_width = max_msg_width.max(400.0);
-    state.chat_widths.insert(chat_id, max_msg_width);
+    view.chat_widths.insert(chat_id, max_msg_width);
     max_msg_width
 }
 
@@ -393,14 +391,20 @@ fn render_chat_body(
 }
 
 /// Applies everything the renderers queued while the chat was borrowed.
-fn apply_actions(ui: &mut egui::Ui, state: &mut State, chat_id: i64, actions: ChatActions) {
+fn apply_actions(
+    ui: &mut egui::Ui,
+    view: &mut ChatView,
+    host: &mut dyn ChatHost,
+    chat_id: i64,
+    actions: ChatActions,
+) {
     let mut draft_to_commit = None;
 
-    if let Some(chat) = state.open_chats.get_mut(&chat_id) {
+    if let Some(chat) = view.open_chats.get_mut(&chat_id) {
         // Out of this chat; the message itself goes only if no other chat
         // still has it.
         for id in &actions.delete_requests {
-            match inforno_core::db::remove_msg(&state.db_conn, chat_id, *id) {
+            match inforno_folio::db::remove_msg(&view.db_conn, chat_id, *id) {
                 Ok(_) => {
                     chat.msg_pool.remove(id);
                     for talker in chat.talkers.iter_mut() {
@@ -408,13 +412,13 @@ fn apply_actions(ui: &mut egui::Ui, state: &mut State, chat_id: i64, actions: Ch
                     }
                 }
                 Err(e) => {
-                    state.error_msg = Some(format!("Couldn't delete the message: {}", e));
+                    host.error(format!("Couldn't delete the message: {}", e));
                 }
             }
         }
 
         for id in actions.cell_conversions {
-            match inforno_core::db::convert_cell_to_assistant(&state.db_conn, chat_id, id) {
+            match inforno_folio::db::convert_cell_to_assistant(&view.db_conn, chat_id, id) {
                 Ok(Some(new_id)) => {
                     if let Some(mut m) = chat.msg_pool.remove(&id) {
                         m.msg_role = MsgRole::Assistant;
@@ -432,7 +436,7 @@ fn apply_actions(ui: &mut egui::Ui, state: &mut State, chat_id: i64, actions: Ch
                 }
                 Ok(None) => {} // not a cell (any more)
                 Err(e) => {
-                    state.error_msg = Some(format!("Couldn't convert the note: {}", e));
+                    host.error(format!("Couldn't convert the note: {}", e));
                 }
             }
         }
@@ -442,29 +446,41 @@ fn apply_actions(ui: &mut egui::Ui, state: &mut State, chat_id: i64, actions: Ch
         for after in actions.insert_note_below {
             let mut note = ChatMsg { msg_role: MsgRole::Cell, ..Default::default() };
             let talker_ids: Vec<i64> = chat.talkers.iter().map(|t| t.id).collect();
-            if let Err(e) = inforno_core::db::mk_msg(&state.db_conn, &mut note) {
-                state.error_msg = Some(format!("Couldn't insert the note: {}", e));
+            if let Err(e) = inforno_folio::db::mk_msg(&view.db_conn, &mut note) {
+                host.error(format!("Couldn't insert the note: {}", e));
                 continue;
             }
-            let inserted = inforno_core::db::insert_msg_after(&state.db_conn, chat_id, after, note.id, &talker_ids)
-                .and_then(|_| inforno_core::db::reload_msg_ids(&state.db_conn, chat));
+            let inserted = inforno_folio::db::insert_msg_after(&view.db_conn, chat_id, after, note.id, &talker_ids)
+                .and_then(|_| inforno_folio::db::reload_msg_ids(&view.db_conn, chat));
             match inserted {
                 Ok(()) => {
-                    state.chat_msg_ui.entry(note.id).or_default().open_in_edit = true;
+                    view.chat_msg_ui.entry(note.id).or_default().open_in_edit = true;
                     chat.msg_pool.insert(note.id, note);
                 }
                 Err(e) => {
                     // The note is in no chat: it goes.
-                    let _ = inforno_core::db::remove_msg(&state.db_conn, chat_id, note.id);
-                    state.error_msg = Some(format!("Couldn't insert the note: {}", e));
+                    let _ = inforno_folio::db::remove_msg(&view.db_conn, chat_id, note.id);
+                    host.error(format!("Couldn't insert the note: {}", e));
                 }
             }
         }
 
-        for (id, content, unsaved) in actions.content_updates {
+        for (id, text) in actions.note_edits {
             if let Some(m) = chat.msg_pool.get_mut(&id) {
-                m.content = content;
-                m.is_unsaved = unsaved;
+                m.set_unsaved(text);
+            }
+        }
+
+        // A note that can't be saved stays "Unsaved".
+        for (id, text) in actions.note_saves {
+            match inforno_folio::db::mod_msg_content(&view.db_conn, id, &text) {
+                Ok(()) => {
+                    if let Some(m) = chat.msg_pool.get_mut(&id) {
+                        m.set_source(text);
+                        m.is_unsaved = false;
+                    }
+                }
+                Err(e) => host.error(format!("Couldn't save the note: {}", e)),
             }
         }
 
@@ -482,42 +498,26 @@ fn apply_actions(ui: &mut egui::Ui, state: &mut State, chat_id: i64, actions: Ch
         if actions.draft_lost_focus && !chat.draft_note.trim().is_empty() {
             draft_to_commit = Some(std::mem::take(&mut chat.draft_note));
         }
-    } // borrow on state.open_chats ends here
+    } // borrow on view.open_chats ends here
 
     if let Some(draft_content) = draft_to_commit {
-        cell::commit_draft(ui, state, chat_id, draft_content);
+        cell::commit_draft(ui, view, host, chat_id, draft_content);
     }
 
-    if let Some(json_str) = actions.comfy_workflow_request {
-        state.show_workflow_editor = true;
-        state.workflow_editor_state.pending_import_json = Some(json_str);
-        ui.ctx().request_repaint();
-    }
-
-    // The pane tree is out of `state` while chats draw; `ui_chat` opens it.
+    // The pane tree is out of the view while chats draw; `ChatView::ui` opens it.
     if let Some(request) = actions.score_pane_request {
         // A popup opens centered on this chat's view (its clip rect here).
         if request.2 == crate::panes::ScorePlace::Window {
             let over = ui.clip_rect();
             ui.data_mut(|d| d.insert_temp(crate::panes::score_popup_over_id(&request.0), over));
         }
-        state.pending_score_panes.push(request);
-    }
-
-    if let Some(bytes) = actions.score_save_request {
-        state.pending_file_dialog_op = None;
-        state.pending_score_export = Some(bytes);
-        state.file_dialog.save_file();
-    }
-
-    for (id, content) in actions.db_updates {
-        let _ = inforno_core::db::mod_msg_content(&state.db_conn, id, &content);
+        view.pending_score_panes.push(request);
     }
 }
 
 /// Minimal width slider floating at the top of the chat viewport. Only
 /// visible while hovered or being dragged.
-fn render_width_slider(ui: &mut egui::Ui, state: &mut State, chat_id: i64, total_width: f32, mut max_msg_width: f32) {
+fn render_width_slider(ui: &mut egui::Ui, view: &mut ChatView, chat_id: i64, total_width: f32, mut max_msg_width: f32) {
     let clip_rect = ui.clip_rect();
     let mut slider_rect = clip_rect;
     slider_rect.max.y = slider_rect.min.y + 12.0;
@@ -572,7 +572,7 @@ fn render_width_slider(ui: &mut egui::Ui, state: &mut State, chat_id: i64, total
 
         // Instantly save state if the slider was dragged this frame
         if prev_width != max_msg_width {
-            state.chat_widths.insert(chat_id, max_msg_width);
+            view.chat_widths.insert(chat_id, max_msg_width);
             ui.ctx().request_repaint();
         }
     });

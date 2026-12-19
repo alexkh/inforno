@@ -4,7 +4,7 @@ use std::sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc::Sender};
 use openrouter_rs::{OpenRouterClient, api::chat::*, types::{CompletionsResponse, Effort}};
 use secrecy::ExposeSecret;
 
-use crate::common::{ApiKey, ChatQue, ChatStreamEvent, DbOpenrModel};
+use crate::common::{ApiKey, ChatQue, ChatStreamEvent, DbOpenrModel, WireMessages};
 
 fn build_openr_client(query: &ChatQue) -> Result<OpenRouterClient, String> {
     // Custom endpoints are gone: they took their tokens from a variable. A

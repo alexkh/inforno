@@ -1149,7 +1149,7 @@ pub fn ui_workflow_editor(ui: &mut egui::Ui, state: &mut State) {
                 if ui.add_enabled(!busy && info.is_some(), egui::Button::new(if busy { "⏳ Queuing..." } else { "▶ Play" })).clicked() {
                     if let Some(info) = &info {
                         // Resolve one Preset per LLM node up front, on the UI
-                        // thread, where `state.presets` and the global
+                        // thread, where `state.view.presets` and the global
                         // OpenRouter key both live. Ollama needs no key;
                         // OpenRouter uses the single app-wide key, same as
                         // every other OpenRouter request in Inforno.
@@ -1170,7 +1170,7 @@ pub fn ui_workflow_editor(ui: &mut egui::Ui, state: &mut State) {
                                 InfornoNode::OpenRouterPrompt { preset_id, .. } => (*preset_id, ChatRouter::Openrouter),
                                 InfornoNode::Comfy { .. } | InfornoNode::MarkdownNote { .. } => continue,
                             };
-                            let mut preset = state.presets.get(preset_id).cloned().unwrap_or_default();
+                            let mut preset = state.view.presets.get(preset_id).cloned().unwrap_or_default();
                             preset.chat_router = router.clone();
                             if router == ChatRouter::Openrouter {
                                 preset.api_key = state.openrouter_api_key.clone();
