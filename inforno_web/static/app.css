@@ -3,7 +3,6 @@ body { margin: 0; background: #f5f7fa; color: #173134; font: 14px system-ui, san
 header { display: flex; align-items: center; gap: 12px; padding: 0 22px; height: 58px; background: #123536; color: white }
 strong { display: flex; align-items: center; gap: 10px; font-size: 21px; letter-spacing: -.5px; margin-right: 24px }
 i { width: 18px; height: 22px; background: #62dbbf; border-radius: 3px; border-left: 4px double #123536; box-shadow: -2px 0 #62dbbf }
-#status { color: #c1dedb }
 #notice { margin-right: auto; color: #ffdc9c }
 button, summary, a { color: inherit; cursor: pointer; font: inherit; border: 0; background: none; padding: 6px 8px; border-radius: 5px }
 button:hover, summary:hover, button[aria-pressed=true] { background: #31595a }
@@ -12,5 +11,24 @@ details { position: relative }
 section { position: absolute; top: 42px; right: 0; z-index: 10; background: white; color: #162d32; width: 285px; line-height: 1.6; padding: 16px; border-radius: 8px; box-shadow: 0 5px 25px #10303033 }
 label { display: flex; gap: 8px; padding: 6px; cursor: pointer }
 input { accent-color: #006963 }
-canvas { width: 100vw; height: calc(100vh - 58px); display: block; outline: none }
+canvas { width: 100vw; height: calc(100vh - 106px); display: block; outline: none }
 #loading { position: fixed; inset: 48% 0 auto; text-align: center; font-size: 20px; pointer-events: none }
+nav { display: flex; align-items: center; gap: 14px; height: 48px; padding: 0 16px; background: white; border-bottom: 1px solid #d0dedc }
+nav summary, #open { color: #006963; font-weight: 600; background: #e7f5f1; padding: 7px 13px }
+nav summary:hover, nav button:hover { background: #d2ede6 }
+nav section { left: 0; right: auto; top: 41px; width: 340px; max-height: calc(100vh - 120px); overflow: auto }
+#new { display: flex; gap: 6px; margin: 14px 0 20px }
+#name { min-width: 0; flex: 1; border-radius: 5px; border: 1px solid #b5c8c6; padding: 9px; font: inherit }
+#download, #copy, #new button { background: #006963; padding: 7px 12px; color: white; white-space: nowrap }
+#download:hover, #copy:hover, #new button:hover { background: #004e49 }
+#current { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 28vw }
+#status { margin-right: auto; font-size: 13px; color: #426361 }
+#status[data-state=conflict], #status[data-state=storage] { color: #a53814 }
+#entries { max-height: 34vh; overflow: auto }
+.entry { width: 100%; display: grid; text-align: left; padding: 8px; gap: 2px; overflow-wrap: anywhere }
+.entry:disabled { background: #e7f5f1; cursor: default }
+.entry small, nav p { color: #496568; font-size: 12px }
+nav p { margin-bottom: 0 }
+nav h3 { margin: 0 0 6px; font-size: 14px }
+#error { position: fixed; top: 115px; left: 50%; transform: translateX(-50%); z-index: 12; border-radius: 7px; background: #fff3e7; color: #81290b; padding: 12px; box-shadow: 0 3px 10px #0002 }
+#error button { margin-left: 10px; border: 1px solid }

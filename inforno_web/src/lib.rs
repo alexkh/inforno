@@ -1,3 +1,5 @@
+mod folio;
+
 use eframe::egui;
 use inforno_folio::{db, types::{Chat, ChatMsg, MsgRole}};
 use inforno_render::{host::ChatHost, panes::{self, Pane}, view::ChatView, worker};
@@ -5,6 +7,8 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 extern "C" {
+    #[wasm_bindgen(js_name = folioChanged)]
+    fn folio_changed();
     #[wasm_bindgen(catch)]
     async fn drawRequest(request: String) -> Result<JsValue, JsValue>;
 }
@@ -51,10 +55,10 @@ impl Demo {
             });
             let (view, error) = ChatView::new(db::open_scratch_folio()?);
             let mut app = App {
-                view, host: Host { ru, error }, tours: [None; 2], editing: None,
+                view, host: Host { ru, error }, protected: Default::default(), tours: [None; 2], editing: None,
                 name: String::new(), deleting: false, fonts: Default::default(), ctx: ctx.clone(),
             };
-            app.language(ru)?;
+            app.show_tour(ru)?;
             Ok(Box::new(app))
         })).await?;
         Ok(Demo(runner))
@@ -62,9 +66,11 @@ impl Demo {
 
     pub fn language(&self, ru: bool) {
         if let Some(mut app) = self.0.app_mut::<App>() {
+            let before = app.view.db_conn.total_changes();
             if let Err(e) = app.language(ru) {
                 app.host.error(e.to_string());
             }
+            if app.view.db_conn.total_changes() != before { folio_changed(); }
             app.ctx.request_repaint();
         }
     }
@@ -106,12 +112,14 @@ impl ChatHost for Host {
                   "Введите первую заметку внизу и нажмите **Ctrl+S**.").into()
     }
     fn error(&mut self, message: String) { self.error = Some(message); }
+    fn draft_changed(&mut self) { folio_changed(); }
     fn save_score(&mut self, _: Vec<u8>) {}
 }
 
 struct App {
     view: ChatView,
     host: Host,
+    protected: std::collections::HashSet<i64>,
     tours: [Option<i64>; 2],
     editing: Option<i64>,
     name: String,
@@ -146,6 +154,15 @@ impl App {
 
     fn language(&mut self, ru: bool) -> rusqlite::Result<()> {
         self.host.ru = ru;
+        rust_i18n::set_locale(if ru { "ru" } else { "en" });
+        // A language switch must never add tutorial chats to a user's file.
+        if self.tours == [None; 2] {
+            return Ok(());
+        }
+        self.show_tour(ru)
+    }
+
+    fn show_tour(&mut self, ru: bool) -> rusqlite::Result<()> {
         rust_i18n::set_locale(if ru { "ru" } else { "en" });
         if let Some(id) = self.tours[ru as usize] {
             self.open(id);
@@ -245,7 +262,9 @@ impl App {
                 if ui.button(t("Cancel", "Отмена")).clicked() { self.editing = None; }
                 ok
             }).inner;
-            if id != 0 && !self.deleting && ui.button(t("Delete chat…", "Удалить чат…")).clicked() {
+            if self.protected.contains(&id) {
+                ui.small(t("This chat contains read-only history.", "В чате есть история только для чтения."));
+            } else if id != 0 && !self.deleting && ui.button(t("Delete chat…", "Удалить чат…")).clicked() {
                 self.deleting = true;
             }
             if confirm || enter {
@@ -270,6 +289,7 @@ impl eframe::App for App {
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> { Some(self) }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        let before = self.view.db_conn.total_changes();
         self.view.update_tile_labels();
         egui::Panel::left("chats").default_size(218.0).min_size(190.0).show(ui, |ui| {
             if let Err(e) = self.sidebar(ui) { self.host.error(e.to_string()); }
@@ -279,5 +299,6 @@ impl eframe::App for App {
             }
         });
         self.view.ui(ui, &mut self.host, true);
+        if self.view.db_conn.total_changes() != before { folio_changed(); }
     }
 }

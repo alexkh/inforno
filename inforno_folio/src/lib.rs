@@ -3,6 +3,7 @@
 //! files, no network, no threads: it builds for wasm32-unknown-unknown too.
 
 pub mod db;
+pub mod image;
 pub mod parsing;
 pub mod rhai_check;
 pub mod types;

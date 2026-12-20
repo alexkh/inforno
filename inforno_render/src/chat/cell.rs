@@ -171,10 +171,10 @@ pub(super) fn render_note_cell(
                 render_msg_menu(ui, msg.id, actions, true);
 
                 ui.label(RichText::new(rust_i18n::t!("note_cell")).weak().small());
+                // In the browser the Folio status covers even the active draft.
+                #[cfg(not(target_arch = "wasm32"))]
                 if msg.is_unsaved {
                     ui.label(RichText::new(rust_i18n::t!("unsaved")).color(ui.visuals().warn_fg_color).small());
-                } else if cfg!(target_arch = "wasm32") {
-                    ui.label(RichText::new(rust_i18n::t!("in_memory")).weak().small());
                 } else {
                     ui.label(RichText::new("✔ Saved").color(egui::Color32::DARK_GREEN).small());
                 }

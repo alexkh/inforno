@@ -35,7 +35,7 @@ def check(browser, url):
             }
         };
     """)
-    ready = "() => replies.includes('math') && replies.includes('score')"
+    ready = "() => !document.querySelector('#loading') && replies.includes('math') && replies.includes('score')"
     page.goto(url)
     page.wait_for_function(ready)
     asian = url + "NotoSansCJKsc-Regular.otf"

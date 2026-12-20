@@ -25,6 +25,9 @@ pub trait ChatHost {
     /// Tells the user that something went wrong.
     fn error(&mut self, message: String);
 
+    /// A note or the appender changed before the edit reached SQLite.
+    fn draft_changed(&mut self) {}
+
     /// Saves a score picture (SVG or PNG) wherever the user wants it.
     fn save_score(&mut self, bytes: Vec<u8>);
 

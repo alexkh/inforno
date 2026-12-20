@@ -260,13 +260,28 @@ or script does will be a Realm permission, given only to trusted duties.
 Each permission will name the hosts a duty may reach, and every access will
 be checked.
 
-## Web demo (stage 2)
+## Web demo (stage 3)
 
 `inforno_web/` is its own Cargo workspace. Its lockfile selects the browser
 bindings for SQLite. Keep `rusqlite/wasm-bindgen` there. The root lockfile
 still serves the desktop. The web app uses the shared Folio schema in
-memory and the same chat view, panes and cell editor. Reloading discards
-the Folio. Only the two optional font switches use localStorage.
+memory and the same chat view, panes and cell editor. The app saves complete
+SQLite images in IndexedDB on this origin, including drafts after a 450 ms
+pause. Reloading restores the last selected Folio. Only the two optional
+font switches use localStorage. There is no Drive connection or upload.
+
+Open **Folios** to create or switch Folios or import a separate browser
+copy of a local `.rno`. The original file stays untouched. Import checks
+the SQLite image and schema before replacing the current editor. The web
+import limit is 64 MiB. Use desktop for older versions, WAL databases
+and custom triggers on Inforno tables. Close the desktop file before
+copying it. The browser never runs migrations.
+
+Each save checks the revision and updates the image in one transaction.
+If a different tab saved first, choose **Save a copy** to keep both
+versions. Browser storage can be cleared or evicted. Use **Download .rno**
+for backups, especially if autosave fails. Wait for the browser to finish
+the download before closing the tab.
 
 From the repository root, with a recent stable Rust toolchain, Clang and
 an archiver on PATH, run
@@ -306,3 +321,16 @@ release build. Set `CHROMIUM` to use an existing Chromium executable.
 The test starts its own loopback server, checks real math and score
 replies, simulates a failed worker reply and verifies font requests
 before and after reload.
+
+After building the web release, use the same Playwright setup for the
+desktop interoperability test. Run it from the repository root.
+
+~~~sh
+cargo test --release --workspace --locked --test web_roundtrip -- --include-ignored
+~~~
+
+This also runs the normally ignored Chromium test. It imports a desktop
+fixture, edits a note, reloads, tests a two-tab conflict and reopens a
+download. The native test harness checks the result with `connect_folio_db`,
+including model history, presets and custom data. Invalid imports must
+leave the open Folio intact.

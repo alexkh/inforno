@@ -410,6 +410,9 @@ fn apply_actions(
     chat_id: i64,
     actions: ChatActions,
 ) {
+    if !actions.note_edits.is_empty() || actions.new_draft.is_some() {
+        host.draft_changed();
+    }
     let mut draft_to_commit = None;
 
     if let Some(chat) = view.open_chats.get_mut(&chat_id) {

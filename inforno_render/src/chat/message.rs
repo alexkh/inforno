@@ -155,17 +155,19 @@ fn render_msg_header(
         render_msg_menu(ui, msg.id, actions, false);
 
         ui.label(RichText::new(label).strong());
+        #[cfg(target_arch = "wasm32")]
+        ui.label(RichText::new(t!("read_only")).small().weak());
 
         #[cfg(debug_assertions)]
         ui.label(RichText::new(format!("msg_id: {}", msg.id)).strong());
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // Added first, so it ends up on the far right
-            if ui.button("🗐").on_hover_text("Copy raw message to clipboard").clicked() {
+            if ui.button("🗐").on_hover_text(t!("copy_raw")).clicked() {
                 ui.ctx().copy_text(msg.content.clone());
             }
             if msg.msg_role == MsgRole::User {
-                if ui.button("📚").on_hover_text("Deep copy (message + attached files) to clipboard").clicked() {
+                if ui.button("📚").on_hover_text(t!("copy_all")).clicked() {
                     let attachments: Vec<Attachment> = msg.details
                         .as_deref()
                         .and_then(|d| serde_json::from_str(d).ok())
@@ -174,7 +176,7 @@ fn render_msg_header(
                     ui.ctx().copy_text(deep_text);
                 }
             }
-            if ui.toggle_value(&mut msg_ui.show_raw, "Raw").clicked() {
+            if ui.toggle_value(&mut msg_ui.show_raw, t!("raw")).clicked() {
                 println!("Raw button clicked");
             }
         });
@@ -295,7 +297,7 @@ fn render_attachments(ui: &mut egui::Ui, msg: &ChatMsg, math_cache: &MathCache) 
     }
 
     ui.add_space(8.0);
-    egui::CollapsingHeader::new(RichText::new(format!("📎 {} Attached Files", attachments.len())).strong())
+    egui::CollapsingHeader::new(RichText::new(format!("📎 {} {}", attachments.len(), t!("attached_files"))).strong())
         .id_salt(format!("details_collapse_{}", msg.id))
         .show(ui, |ui| {
             for att in attachments {

@@ -1,3 +1,4 @@
+import { startFolios } from "./folios.js";
 import init, { Demo } from "./inforno_web.js";
 
 const byId = id => document.getElementById(id);
@@ -5,7 +6,7 @@ const loader = byId("loading");
 const notice = byId("notice");
 let russian = navigator.language.startsWith("ru");
 const t = (en, ru) => russian ? ru : en;
-let app;
+let app, refresh;
 
 function language(ru) {
     russian = ru;
@@ -16,7 +17,10 @@ function language(ru) {
     }
     byId("en").setAttribute("aria-pressed", !ru);
     byId("ru").setAttribute("aria-pressed", ru);
+    byId("name").placeholder = t("New Folio name", "Название фолио");
+    byId("name").setAttribute("aria-label", byId("name").placeholder);
     app?.language(ru);
+    refresh?.();
 }
 language(russian);
 byId("en").onclick = () => language(false);
@@ -123,6 +127,8 @@ try {
     renderer(module);
     await init({ module_or_path: module });
     app = await Demo.start(byId("app"), russian);
+    refresh = await startFolios(app, t);
+    for (const item of document.querySelectorAll("[inert]")) item.inert = false;
     loader.remove();
     font("asian", "./NotoSansCJKsc-Regular.otf");
     font("emoji", "./NotoColorEmoji.ttf");
