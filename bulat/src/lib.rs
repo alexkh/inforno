@@ -5,8 +5,6 @@ use std::path::PathBuf;
 pub mod editor;
 
 #[cfg(feature = "gui")]
-use eframe::egui;
-#[cfg(feature = "gui")]
 use egui::{Color32, Pos2, Rect, Vec2};
 #[cfg(feature = "gui")]
 use std::collections::BTreeMap;

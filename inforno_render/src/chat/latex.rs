@@ -16,6 +16,9 @@ use typst::{
     World,
 };
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) static MATH_FONT: OnceLock<&'static [u8]> = OnceLock::new();
+
 /// A minimal environment for the Typst compiler to run inside our app.
 pub struct TypstMathWorld {
     library: LazyHash<Library>,
@@ -29,13 +32,19 @@ impl TypstMathWorld {
         let mut book = FontBook::new();
         let mut fonts = Vec::new();
 
-        // Iterate through all the embedded fonts safely
-        for font_data in typst_assets::fonts() {
-            let bytes = Bytes::new(font_data.to_vec());
-            for font in Font::iter(bytes) {
-                book.push(font.info().clone());
-                fonts.push(font);
-            }
+        #[cfg(not(target_arch = "wasm32"))]
+        let faces = typst_assets::fonts().flat_map(|data| Font::iter(Bytes::new(data.to_vec())));
+        #[cfg(target_arch = "wasm32")]
+        let faces = {
+            static FACES: OnceLock<Vec<Font>> = OnceLock::new();
+            FACES.get_or_init(|| {
+                let bytes = Bytes::new(*MATH_FONT.get().expect("worker math font"));
+                Font::iter(bytes).collect()
+            }).iter().cloned()
+        };
+        for font in faces {
+            book.push(font.info().clone());
+            fonts.push(font);
         }
 
         Self {

@@ -1,0 +1,16 @@
+* { box-sizing: border-box }
+body { margin: 0; background: #f5f7fa; color: #173134; font: 14px system-ui, sans-serif }
+header { display: flex; align-items: center; gap: 12px; padding: 0 22px; height: 58px; background: #123536; color: white }
+strong { display: flex; align-items: center; gap: 10px; font-size: 21px; letter-spacing: -.5px; margin-right: 24px }
+i { width: 18px; height: 22px; background: #62dbbf; border-radius: 3px; border-left: 4px double #123536; box-shadow: -2px 0 #62dbbf }
+#status { color: #c1dedb }
+#notice { margin-right: auto; color: #ffdc9c }
+button, summary, a { color: inherit; cursor: pointer; font: inherit; border: 0; background: none; padding: 6px 8px; border-radius: 5px }
+button:hover, summary:hover, button[aria-pressed=true] { background: #31595a }
+a { color: #81e4ca; text-decoration: none }
+details { position: relative }
+section { position: absolute; top: 42px; right: 0; z-index: 10; background: white; color: #162d32; width: 285px; line-height: 1.6; padding: 16px; border-radius: 8px; box-shadow: 0 5px 25px #10303033 }
+label { display: flex; gap: 8px; padding: 6px; cursor: pointer }
+input { accent-color: #006963 }
+canvas { width: 100vw; height: calc(100vh - 58px); display: block; outline: none }
+#loading { position: fixed; inset: 48% 0 auto; text-align: center; font-size: 20px; pointer-events: none }

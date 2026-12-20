@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use bulat::editor::{CodeEditor, ColorTheme, Syntax};
+use bulat::editor::Syntax;
 use egui::RichText;
 use egui::emath::GuiRounding;
 use egui_commonmark::CommonMarkViewer;
@@ -13,7 +13,7 @@ use egui_commonmark::CommonMarkViewer;
 use inforno_folio::parsing::{ContentChunk, parse_chunks};
 use inforno_folio::types::{ChatMsg, MsgRole};
 
-use super::latex::{compile_math_to_svg_embedded, MathLayout};
+use super::latex::MathLayout;
 use super::table::{render_table, split_tables, MdBlock};
 use super::{ChatActions, ChatMsgUi, MathCache, RenderCtx};
 use crate::host::{ChatHost, CodeBlock};
@@ -218,14 +218,38 @@ fn compiled_math(
         return (bytes, layout);
     }
 
-    let (bytes, layout): (std::sync::Arc<[u8]>, MathLayout) =
-        match compile_math_to_svg_embedded(math, is_inline) {
-            Some(m) => (m.svg.into(), m.layout),
-            None => (std::sync::Arc::from([]), MathLayout::default()),
-        };
-    math_cache.borrow_mut().insert(key.to_string(), bytes.clone());
-    ui.data_mut(|d| d.insert_temp(layout_id, layout.clone()));
-    (bytes, layout)
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let (bytes, layout): (std::sync::Arc<[u8]>, MathLayout) =
+            match super::latex::compile_math_to_svg_embedded(math, is_inline) {
+                Some(m) => (m.svg.into(), m.layout),
+                None => (std::sync::Arc::from([]), MathLayout::default()),
+            };
+        math_cache.borrow_mut().insert(key.to_string(), bytes.clone());
+        ui.data_mut(|d| d.insert_temp(layout_id, layout.clone()));
+        (bytes, layout)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    {
+        use crate::worker;
+        // Reserve the cache entry until the reply arrives. A second pane
+        // showing the same expression must not enqueue another job.
+        let cache = math_cache.clone();
+        let key = key.to_owned();
+        let ctx = ui.ctx().clone();
+        cache.borrow_mut().insert(key.clone(), std::sync::Arc::from([]));
+        ui.data_mut(|d| d.insert_temp(layout_id, MathLayout::default()));
+        worker::submit(worker::Request::Math(math.to_owned(), is_inline), move |bytes| {
+            if let Some(((x, y, baseline_pt, breaks_pt), svg)) = worker::unpack(&bytes) {
+                let layout = MathLayout { size_pt: egui::vec2(x, y), baseline_pt, breaks_pt };
+                cache.borrow_mut().insert(key, svg.into());
+                ctx.data_mut(|d| d.insert_temp(layout_id, layout));
+            }
+            ctx.request_repaint();
+        });
+        (std::sync::Arc::from([]), MathLayout::default())
+    }
 }
 
 /// Draws an inline formula. A formula that fits on a line is drawn whole,
@@ -348,7 +372,7 @@ fn render_rhai_block(
             ui.horizontal(|ui| {
                 ui.label("📜 Rhai Script");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("🗐").on_hover_text("Copy to clipboard").clicked() {
+                    if ui.button("🗐").on_hover_text(rust_i18n::t!("copy_text")).clicked() {
                         ui.ctx().copy_text(code.to_string());
                     }
                     if ui.button("▶ Run").on_hover_text("Execute this Rhai script").clicked() {
@@ -360,9 +384,8 @@ fn render_rhai_block(
             let mut display_buffer = code.to_string();
             display_buffer.push('\n');
 
-            CodeEditor::default()
+            crate::chat::editor()
                 .id_source(format!("rhai_code_{}_{}", msg.id, chunk_idx))
-                .with_theme(ColorTheme::SV)
                 .with_syntax(Syntax::rhai())
                 .with_numlines(false)
                 .with_rows(display_buffer.lines().count().max(1))
@@ -401,7 +424,12 @@ fn is_abc(lang: &str) -> bool {
 fn render_abc_block(ui: &mut egui::Ui, ctx: &mut RenderCtx, actions: &mut ChatActions, block: &CodeBlock) {
     let CodeBlock { msg_id, chunk_idx, code, .. } = *block;
     ui.add_space(6.0);
-    let response = crate::score::show_score(ui, egui::Id::unique(("abc_score", msg_id, chunk_idx)), code);
+    let id = egui::Id::unique(("abc_score", msg_id, chunk_idx));
+    // Two web panes with different widths must not keep replacing one
+    // another's picture and scheduling the worker again.
+    #[cfg(target_arch = "wasm32")]
+    let id = ui.scope_id().with(id);
+    let response = crate::score::show_score(ui, id, code);
     if let Some(span) = response.clicked {
         actions.score_pane_request = Some((code.to_string(), Some(span), crate::panes::ScorePlace::Window));
     }
@@ -412,7 +440,7 @@ fn render_abc_block(ui: &mut egui::Ui, ctx: &mut RenderCtx, actions: &mut ChatAc
     if let Some(bytes) = response.save {
         ctx.host.save_score(bytes);
     }
-    egui::CollapsingHeader::new(RichText::new("ABC source").weak())
+    egui::CollapsingHeader::new(RichText::new(rust_i18n::t!("abc_source")).weak())
         .id_salt(("abc_source", msg_id, chunk_idx))
         .show(ui, |ui| ctx.host.code_block(ui, block));
     ui.add_space(6.0);
@@ -433,7 +461,7 @@ pub fn code_header(
     ui.horizontal(|ui| {
         title(ui);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("🗐").on_hover_text("Copy to clipboard").clicked() {
+            if ui.button("🗐").on_hover_text(rust_i18n::t!("copy_text")).clicked() {
                 ui.ctx().copy_text(code.to_string());
             }
             tools(ui);
@@ -468,9 +496,8 @@ pub fn plain_code(ui: &mut egui::Ui, block: &CodeBlock) {
     display_buffer.push('\n');
     let display_lines = display_buffer.lines().count().max(1);
 
-    CodeEditor::default()
+    crate::chat::editor()
         .id_source(format!("code_block_{}_{}", msg_id, chunk_idx))
-        .with_theme(ColorTheme::SV)
         .with_syntax(Syntax::from_mime(mime_type))
         .with_numlines(false)
         .with_rows(display_lines)

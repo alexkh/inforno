@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; worker-src 'self'; connect-src 'self'; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inforno</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="app.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header>
+  <strong><i></i>Inforno</strong>
+  <span id="status" data-ru="Только в памяти · Обновление удалит заметки">In memory only · Reload clears notes</span>
+  <span id="notice" role="status"></span>
+  <button id="en" aria-pressed="true">EN</button><button id="ru" aria-pressed="false">RU</button>
+  <details>
+    <summary data-ru="Шрифты">Fonts</summary>
+    <section>
+      <label><input type="checkbox" id="asian"><span data-ru="Азиатские шрифты · 14 МБ">Asian fonts · 14 MB</span></label>
+      <label><input type="checkbox" id="emoji"><span data-ru="Цветные эмодзи · 10 МБ">Colour emoji · 10 MB</span></label>
+    </section>
+  </details>
+  <details>
+    <summary data-ru="Приватность">Privacy</summary>
+    <section data-ru="Заметки остаются в памяти вкладки и исчезают при обновлении. Браузер запоминает только настройки шрифтов. Сервер видит ваш IP-адрес при загрузке сайта и шрифтов. Данные в Google не передаются. GitHub увидит ваш IP-адрес, если вы перейдёте по ссылке на приложение.">Notes stay in this tab’s memory until you reload or close it. Only font preferences are remembered. The site host sees your IP address when serving the app and fonts. Nothing goes to Google. GitHub sees your IP if you follow the desktop link.</section>
+  </details>
+  <a href="https://github.com/alexkh/inforno" rel="noopener noreferrer" target="_blank" data-ru="Для компьютера ↗">Desktop app ↗</a>
+</header>
+<canvas id="app"></canvas>
+<div id="loading" role="status">Loading Inforno…</div>
+</body>
+</html>

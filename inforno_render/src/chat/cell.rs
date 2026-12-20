@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use bulat::editor::{CodeEditor, CodeEditorOutput, ColorTheme, Syntax};
+use bulat::editor::{CodeEditor, CodeEditorOutput, Syntax};
 use egui::{Margin, RichText, Stroke};
 
 use inforno_folio::rhai_check::is_likely_rhai;
@@ -125,8 +125,8 @@ pub(super) fn render_welcome(
     cell_row(ui, max_w, |ui| {
         note_frame(ui).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("📝 Note Cell").weak().small());
-                ui.label(RichText::new("✨ Welcome").color(egui::Color32::DARK_GREEN).small());
+                ui.label(RichText::new(rust_i18n::t!("note_cell")).weak().small());
+                ui.label(RichText::new(rust_i18n::t!("welcome_cell")).color(egui::Color32::DARK_GREEN).small());
             });
             ui.add_space(5.0);
             render_msg_content(ui, ctx, actions, &fake_msg, fake_msg_ui, max_w as usize);
@@ -170,21 +170,23 @@ pub(super) fn render_note_cell(
             ui.horizontal(|ui| {
                 render_msg_menu(ui, msg.id, actions, true);
 
-                ui.label(RichText::new("📝 Note Cell").weak().small());
+                ui.label(RichText::new(rust_i18n::t!("note_cell")).weak().small());
                 if msg.is_unsaved {
-                    ui.label(RichText::new("✏ Unsaved").color(ui.visuals().warn_fg_color).small());
+                    ui.label(RichText::new(rust_i18n::t!("unsaved")).color(ui.visuals().warn_fg_color).small());
+                } else if cfg!(target_arch = "wasm32") {
+                    ui.label(RichText::new(rust_i18n::t!("in_memory")).weak().small());
                 } else {
                     ui.label(RichText::new("✔ Saved").color(egui::Color32::DARK_GREEN).small());
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("🗐").on_hover_text("Copy note to clipboard").clicked() {
+                    if ui.button("🗐").on_hover_text(rust_i18n::t!("copy_note")).clicked() {
                         ui.ctx().copy_text(note_content.clone());
                     }
 
-                    let toggle_label = if is_edit_mode { "👁 View" } else { "📝 Edit" };
+                    let toggle_label = if is_edit_mode { rust_i18n::t!("view_cell") } else { rust_i18n::t!("edit_cell") };
                     if ui.toggle_value(&mut is_edit_mode, toggle_label)
-                        .on_hover_text("While editing: Ctrl+S saves and returns to View, Esc discards the changes")
+                        .on_hover_text(rust_i18n::t!("edit_keys"))
                         .clicked()
                     {
                         if is_edit_mode {
@@ -229,9 +231,8 @@ fn render_note_editor(
     edit_mode_id: egui::Id,
 ) {
     let msg_id = msg.id;
-    let editor = CodeEditor::default()
+    let editor = crate::chat::editor()
         .id_source(format!("note_{}", msg_id))
-        .with_theme(ColorTheme::SV)
         .with_syntax(syntax_for(is_rhai))
         .with_numlines(false)
         .with_rows(num_lines + 1)
@@ -324,9 +325,8 @@ pub(super) fn render_appender(
                 let mut draft_note = chat.draft_note.clone();
                 let num_lines = draft_note.lines().count().max(1);
 
-                let editor = CodeEditor::default()
+                let editor = crate::chat::editor()
                     .id_source(format!("draft_{}", chat_id))
-                    .with_theme(ColorTheme::SV)
                     .with_syntax(syntax_for(chat.draft_is_rhai))
                     .with_numlines(false)
                     .with_rows(num_lines + 1)
@@ -341,7 +341,11 @@ pub(super) fn render_appender(
                     ui.painter().text(
                         response.rect.min + egui::vec2(2.0, 2.0),
                         egui::Align2::LEFT_TOP,
-                        "Click to add a note or executable script...",
+                        if cfg!(target_arch = "wasm32") {
+                            rust_i18n::t!("add_note").into_owned()
+                        } else {
+                            "Click to add a note or executable script...".to_owned()
+                        },
                         egui::FontId::monospace(14.0),
                         ui.visuals().text_color().linear_multiply(0.5)
                     );

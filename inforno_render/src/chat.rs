@@ -17,9 +17,19 @@ use crate::view::ChatView;
 
 mod cell;
 pub mod content;
-mod latex;
+pub(crate) mod latex;
 mod message;
 mod table;
+
+/// The web canvas uses a light theme. Keep desktop editor defaults intact.
+pub(crate) fn editor() -> bulat::editor::CodeEditor {
+    use bulat::editor::{CodeEditor, ColorTheme};
+    if cfg!(target_arch = "wasm32") {
+        CodeEditor::default().with_theme(ColorTheme::GITHUB_LIGHT).with_fontsize(14.0)
+    } else {
+        CodeEditor::default().with_theme(ColorTheme::SV)
+    }
+}
 
 /// Byte cache shared by compiled math SVGs and decoded image attachments.
 pub type MathCache = std::rc::Rc<std::cell::RefCell<HashMap<String, std::sync::Arc<[u8]>>>>;
@@ -53,6 +63,8 @@ struct RenderCtx<'a> {
 #[derive(Default)]
 struct ChatActions {
     delete_requests: Vec<i64>,
+    #[cfg(target_arch = "wasm32")]
+    move_note: Option<(i64, bool)>,
     /// Note cells to turn into assistant messages (one way).
     cell_conversions: Vec<i64>,
     /// Messages to insert an empty note right after ("Insert note below").
@@ -401,6 +413,23 @@ fn apply_actions(
     let mut draft_to_commit = None;
 
     if let Some(chat) = view.open_chats.get_mut(&chat_id) {
+        #[cfg(target_arch = "wasm32")]
+        if let Some((id, down)) = actions.move_note
+            && let Some(omnis) = chat.talkers.first()
+            && let Some(i) = omnis.msg_ids.iter().position(|msg| *msg == id)
+            && (if down { i + 1 < omnis.msg_ids.len() } else { i > 0 })
+        {
+            let after = if down {
+                Some(omnis.msg_ids[i + 1])
+            } else {
+                i.checked_sub(2).map(|j| omnis.msg_ids[j])
+            };
+            if let Err(e) = inforno_folio::db::move_msg(&view.db_conn, chat_id, id, after)
+                .and_then(|_| inforno_folio::db::reload_msg_ids(&view.db_conn, chat))
+            {
+                host.error(e.to_string());
+            }
+        }
         // Out of this chat; the message itself goes only if no other chat
         // still has it.
         for id in &actions.delete_requests {
@@ -729,12 +758,12 @@ pub fn chat_nav_buttons<R>(ui: &egui::Ui, scroll: &egui::scroll_area::ScrollArea
     // The two half-size buttons share the middle row, a pixel apart.
     let cx = base.x + SIZE / 2.0;
     let buttons = [
-        (ChatNav::Top, egui::pos2(base.x, top_top), SIZE, "Scroll to the top"),
+        (ChatNav::Top, egui::pos2(base.x, top_top), SIZE, rust_i18n::t!("nav_top")),
         (ChatNav::MessageBack, egui::pos2(cx - 0.5 - HALF, row_top), HALF,
-            "Go to the start of this message (or the previous one)"),
+            rust_i18n::t!("nav_prev")),
         (ChatNav::MessageForward, egui::pos2(cx + 0.5, row_top), HALF,
-            "Go to the start of the next message"),
-        (ChatNav::Bottom, egui::pos2(base.x, bottom_top), SIZE, "Scroll to the bottom"),
+            rust_i18n::t!("nav_next")),
+        (ChatNav::Bottom, egui::pos2(base.x, bottom_top), SIZE, rust_i18n::t!("nav_bottom")),
     ];
     for (slot, (nav, pos, size, tooltip)) in buttons.into_iter().enumerate() {
         egui::Area::new(nav_id.with(slot))

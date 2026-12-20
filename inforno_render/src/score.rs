@@ -15,6 +15,7 @@
 //! the score pane. The right-click menu copies or saves the score.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -44,12 +45,15 @@ const WIDTH_SLACK: f32 = 4.0;
 const PAPER_MARGIN: f32 = 8.0;
 
 /// How many pictures are drawn at the same time, across all chats and panes.
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_JOBS: usize = 2;
 
 /// Resolution of copied and saved pictures, in pixels per staff space.
+#[cfg(not(target_arch = "wasm32"))]
 const EXPORT_PIXELS_PER_SPACE: f32 = 40.0;
 
 /// Pictures being drawn right now.
+#[cfg(not(target_arch = "wasm32"))]
 static RUNNING: AtomicUsize = AtomicUsize::new(0);
 
 /// The fonts scores are drawn with, built into the binary and loaded on
@@ -128,12 +132,11 @@ pub fn score_editor(ui: &mut egui::Ui, tile_id: egui_tiles::TileId, source: &mut
         // can be set before it's shown (`select_in_editor`), and its state
         // survives the pane moving between a tab and a window.
         let ui = &mut columns[0];
-        let mut editor = bulat::editor::CodeEditor::default()
+        let mut editor = crate::chat::editor()
             .id_source(format!("score_editor_{tile_id:?}"))
             .with_text_edit_id(editor_id)
             .with_ui_fontsize(ui)
             .with_row_height(ui.text_style_height(&egui::TextStyle::Monospace))
-            .with_theme(bulat::editor::ColorTheme::SV)
             .with_syntax(bulat::editor::Syntax::abc())
             .with_numlines(true)
             .v_auto_shrink(false);
@@ -350,19 +353,19 @@ fn score_view(
     }
 
     if state.failed.is_some() {
-        let note = "The engraver could not draw this ABC. Its text is still there.";
+        let note = rust_i18n::t!("failed_abc");
         ui.label(RichText::new(note).small().color(warn));
     }
 
     if let Some(drawn) = &state.shown
         && !drawn.diagnostics.is_empty()
     {
-        let title = format!("{} problem(s) in this ABC", drawn.diagnostics.len());
+        let title = format!("{} {}", drawn.diagnostics.len(), rust_i18n::t!("abc_problems"));
         egui::CollapsingHeader::new(RichText::new(title).color(warn))
             .id_salt(id.with("problems"))
             .show(ui, |ui| {
                 for (line, message) in &drawn.diagnostics {
-                    ui.label(format!("line {line}: {message}"));
+                    ui.label(format!("{} {line}: {message}", rust_i18n::t!("abc_line")));
                 }
             });
     }
@@ -427,7 +430,7 @@ fn interact(
         // a picture of older text may not match the text any more
         if let Some(text) = code.get(span.start..span.end) {
             let line = code[..span.start].matches('\n').count() + 1;
-            let tip = format!("line {line}: {}", text.trim());
+            let tip = format!("{} {line}: {}", rust_i18n::t!("abc_line"), text.trim());
             response.clone().on_hover_text_at_pointer(RichText::new(tip).monospace());
         }
     }
@@ -440,42 +443,45 @@ fn interact(
     }
 
     response.context_menu(|ui| {
-        if ui.button("Copy ABC").clicked() {
+        if ui.button(rust_i18n::t!("copy_abc")).clicked() {
             ui.ctx().copy_text(code.to_string());
             ui.close();
         }
-        if ui.button("Copy image").clicked() {
-            if let Some(r) = nulla_render::rasterize(&drawn.engraving, fonts(), EXPORT_PIXELS_PER_SPACE) {
-                ui.ctx().copy_image(egui::ColorImage::from_rgba_unmultiplied(
-                    [r.width as usize, r.height as usize],
-                    &r.on_paper(),
-                ));
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if ui.button("Copy image").clicked() {
+                if let Some(r) = nulla_render::rasterize(&drawn.engraving, fonts(), EXPORT_PIXELS_PER_SPACE) {
+                    ui.ctx().copy_image(egui::ColorImage::from_rgba_unmultiplied(
+                        [r.width as usize, r.height as usize],
+                        &r.on_paper(),
+                    ));
+                }
+                ui.close();
             }
-            ui.close();
+            ui.separator();
+            if ui.button("Save as SVG…").clicked() {
+                out.save = nulla_render::standalone_svg(&drawn.engraving, fonts()).map(String::into_bytes);
+                ui.close();
+            }
+            if ui.button("Save as PNG…").clicked() {
+                out.save = nulla_render::rasterize(&drawn.engraving, fonts(), EXPORT_PIXELS_PER_SPACE)
+                    .and_then(|r| r.png_on_paper());
+                ui.close();
+            }
+            ui.separator();
         }
-        ui.separator();
-        if ui.button("Save as SVG…").clicked() {
-            out.save = nulla_render::standalone_svg(&drawn.engraving, fonts()).map(String::into_bytes);
-            ui.close();
-        }
-        if ui.button("Save as PNG…").clicked() {
-            out.save = nulla_render::rasterize(&drawn.engraving, fonts(), EXPORT_PIXELS_PER_SPACE)
-                .and_then(|r| r.png_on_paper());
-            ui.close();
-        }
-        ui.separator();
         let mut paper = paper_mode(ui.ctx());
-        if ui.checkbox(&mut paper, "On white paper").on_hover_text("All scores, black on white, whatever the theme").clicked() {
+        if ui.checkbox(&mut paper, rust_i18n::t!("paper")).on_hover_text(rust_i18n::t!("paper_hint")).clicked() {
             set_paper_mode(ui.ctx(), paper);
             ui.close();
         }
         if in_chat {
             ui.separator();
-            if ui.button("Open in score pane").clicked() {
+            if ui.button(rust_i18n::t!("score_pane")).clicked() {
                 out.open_pane = Some(false);
                 ui.close();
             }
-            if ui.button("Open in right pane").clicked() {
+            if ui.button(rust_i18n::t!("right_pane")).clicked() {
                 out.open_pane = Some(true);
                 ui.close();
             }
@@ -514,6 +520,7 @@ fn collect(state: &mut BlockState) {
 
 /// Starts drawing on a worker thread, unless enough are running already;
 /// a finished job asks for a repaint, and the next frame tries again.
+#[cfg(not(target_arch = "wasm32"))]
 fn start(ctx: &egui::Context, code: &str, code_hash: u64, width: f32, ppp: f32) -> Option<JobSlot> {
     if RUNNING.fetch_add(1, Ordering::SeqCst) >= MAX_JOBS {
         RUNNING.fetch_sub(1, Ordering::SeqCst);
@@ -539,12 +546,14 @@ fn start(ctx: &egui::Context, code: &str, code_hash: u64, width: f32, ppp: f32) 
 
 /// Counts a job as running for as long as it lives. A job that ends without
 /// a picture (the engraver panicked) is marked failed.
+#[cfg(not(target_arch = "wasm32"))]
 struct Worker {
     slot: JobSlot,
     ctx: egui::Context,
     code_hash: u64,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for Worker {
     fn drop(&mut self) {
         let mut job = self.slot.lock().unwrap_or_else(|e| e.into_inner());
@@ -558,7 +567,30 @@ impl Drop for Worker {
 }
 
 /// Parses, engraves and rasterizes one score. Runs on a worker thread.
+#[cfg(not(target_arch = "wasm32"))]
 fn draw(ctx: &egui::Context, code: &str, code_hash: u64, width: f32, ppp: f32) -> Drawn {
+    let (mut score, prefix_len, diagnostics) = prepare(code, width);
+    let texture = nulla_render::rasterize(&score.engraving, fonts(), POINTS_PER_SPACE * ppp).map(|r| {
+        let image = egui::ColorImage::from_rgba_unmultiplied(
+            [r.width as usize, r.height as usize],
+            &r.white_mask(),
+        );
+        ctx.load_texture(format!("abc_score_{code_hash:x}"), image, egui::TextureOptions::default())
+    });
+
+    Drawn {
+        code_hash,
+        width,
+        pixels_per_point: ppp,
+        texture,
+        engraving: std::mem::take(&mut score.engraving),
+        prefix_len,
+        diagnostics,
+    }
+}
+
+
+fn prepare(code: &str, width: f32) -> (Score, usize, Vec<(usize, String)>) {
     // Without an X: line the parser sees no tune, and models often leave it out.
     let prefix = if code.lines().any(|l| l.starts_with("X:")) { "" } else { "X:1\n" };
     let source = format!("{prefix}{code}");
@@ -576,21 +608,70 @@ fn draw(ctx: &egui::Context, code: &str, code_hash: u64, width: f32, ppp: f32) -
         })
         .collect();
 
-    let texture = nulla_render::rasterize(&score.engraving, fonts(), POINTS_PER_SPACE * ppp).map(|r| {
-        let image = egui::ColorImage::from_rgba_unmultiplied(
-            [r.width as usize, r.height as usize],
-            &r.white_mask(),
-        );
-        ctx.load_texture(format!("abc_score_{code_hash:x}"), image, egui::TextureOptions::default())
-    });
+    (score, prefix.len(), diagnostics)
+}
 
-    Drawn {
-        code_hash,
-        width,
-        pixels_per_point: ppp,
-        texture,
-        engraving: std::mem::take(&mut score.engraving),
-        prefix_len: prefix.len(),
+#[cfg(target_arch = "wasm32")]
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Page {
+    size: [usize; 2],
+    width: f32,
+    height: f32,
+    prefix_len: usize,
+    diagnostics: Vec<(usize, String)>,
+    hits: Vec<([f32; 4], usize, usize)>,
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn render_web(code: &str, width: f32, ppp: f32) -> Vec<u8> {
+    let (score, prefix_len, diagnostics) = prepare(code, width);
+    let page = &score.engraving;
+    let Some(raster) = nulla_render::rasterize(page, fonts(), POINTS_PER_SPACE * ppp) else {
+        return Vec::new();
+    };
+    let header = Page {
+        size: [raster.width as usize, raster.height as usize],
+        width: page.width,
+        height: page.height,
+        prefix_len,
         diagnostics,
-    }
+        hits: page.hits.iter().map(|hit| {
+            let r = &hit.rect;
+            ([r.x0, r.y0, r.x1, r.y1], hit.span.start, hit.span.end)
+        }).collect(),
+    };
+    let alpha: Vec<_> = raster.pixels.into_iter().skip(3).step_by(4).collect();
+    crate::worker::pack(header, &alpha)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn start(ctx: &egui::Context, code: &str, code_hash: u64, width: f32, ppp: f32) -> Option<JobSlot> {
+    use crate::worker;
+    let slot = Arc::new(Mutex::new(Job::Running));
+    let result = slot.clone();
+    let ctx = ctx.clone();
+    worker::submit(worker::Request::Score(code.into(), width, ppp), move |bytes| {
+        let job = if let Some((page, alpha)) = worker::unpack::<Page>(&bytes)
+            && page.size[0].checked_mul(page.size[1]) == Some(alpha.len())
+        {
+            let pixels = alpha.iter().copied().map(egui::Color32::from_white_alpha).collect();
+            let image = egui::ColorImage::new(page.size, pixels);
+            let texture = ctx.load_texture(format!("abc_score_{code_hash:x}"), image, Default::default());
+            let hits = page.hits.into_iter().map(|([x0, y0, x1, y1], a, b)| Hit {
+                rect: engrave::Rect { x0, y0, x1, y1 },
+                span: Span::new(a, b),
+            }).collect();
+            Job::Done(Drawn {
+                code_hash, width, pixels_per_point: ppp, texture: Some(texture),
+                engraving: Engraving { width: page.width, height: page.height, hits, ..Default::default() },
+                prefix_len: page.prefix_len,
+                diagnostics: page.diagnostics,
+            })
+        } else {
+            Job::Failed(code_hash)
+        };
+        *result.lock().unwrap() = job;
+        ctx.request_repaint();
+    });
+    Some(slot)
 }

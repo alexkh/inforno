@@ -106,13 +106,13 @@ impl<'a> Behavior<Pane> for PaneBehavior<'a> {
         if let Some(active_id) = tabs.active {
             // Grab the active pane, clone it, and attach the split direction.
             if let Some(egui_tiles::Tile::Pane(active_pane)) = tiles.get(active_id) {
-                if ui.button("◫").on_hover_text("Split Right").clicked() {
+                if ui.button("◫").on_hover_text(rust_i18n::t!("split_right")).clicked() {
                     self.split_requests.push((active_pane.clone(), SplitAction::Right));
                 }
-                if ui.button("⊟").on_hover_text("Split Down").clicked() {
+                if ui.button("⊟").on_hover_text(rust_i18n::t!("split_down")).clicked() {
                     self.split_requests.push((active_pane.clone(), SplitAction::Down));
                 }
-                if ui.button("🗗").on_hover_text("Float in a window").clicked() {
+                if ui.button("🗗").on_hover_text(rust_i18n::t!("float")).clicked() {
                     self.float_requests.push(active_id);
                 }
             }
@@ -164,12 +164,13 @@ impl<'a> Behavior<Pane> for PaneBehavior<'a> {
             }
             Pane::Score { source } => {
                 // the tune's title, if it has one
+                let fallback = rust_i18n::t!("score_title");
                 let title = source
                     .lines()
                     .find_map(|l| l.strip_prefix("T:"))
                     .map(str::trim)
                     .filter(|t| !t.is_empty())
-                    .unwrap_or("Score");
+                    .unwrap_or(&fallback);
                 format!("♫ {} ✖", title).into()
             }
         }
@@ -397,7 +398,7 @@ impl PaneBehavior<'_> {
                         ui.disable();
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                        if ui.small_button("🗖 Dock as tab").on_hover_text("Put this window back as a tab").clicked() {
+                        if ui.small_button(rust_i18n::t!("dock")).on_hover_text(rust_i18n::t!("dock_hint")).clicked() {
                             actions.push(FloatingAction::Dock(fp.id));
                         }
                     });

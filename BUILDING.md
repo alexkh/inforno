@@ -259,3 +259,50 @@ IP exposure and possible data leaks. Internet access for anything a model
 or script does will be a Realm permission, given only to trusted duties.
 Each permission will name the hosts a duty may reach, and every access will
 be checked.
+
+## Web demo (stage 2)
+
+`inforno_web/` is its own Cargo workspace. Its lockfile selects the browser
+bindings for SQLite. Keep `rusqlite/wasm-bindgen` there. The root lockfile
+still serves the desktop. The web app uses the shared Folio schema in
+memory and the same chat view, panes and cell editor. Reloading discards
+the Folio. Only the two optional font switches use localStorage.
+
+From the repository root, with a recent stable Rust toolchain, Clang and
+an archiver on PATH, run
+
+~~~sh
+rustup target add wasm32-unknown-unknown
+cargo install --locked --version 0.2.128 wasm-bindgen-cli
+cargo xtask check
+sh inforno_web/build.sh
+python3 -m http.server 8000 --bind 127.0.0.1 --directory inforno_web/target/site
+~~~
+
+Use <http://127.0.0.1:8000/inforno/>. If Clang has a versioned name, set
+`CC_wasm32_unknown_unknown` to it. The CLI must match the web lockfile's
+`wasm-bindgen` version. The build script uses `--release --locked` and
+writes the entire site to `inforno_web/target/site/inforno/`. It does not
+deploy or sign anything. The standalone `cargo xtask check` command checks
+both dependency trees separately, including the ban on remote image
+loaders. Run it before each web build.
+
+Serve the directory over HTTP locally or HTTPS on the VPS. All assets
+use relative URLs. Serve `.wasm` as `application/wasm`, JavaScript as a
+module-compatible MIME type and enable gzip or Brotli for wasm. With
+compression off the wasm alone is about 37 MB. No cross-origin isolation
+headers are needed. The main thread and a dedicated worker instantiate
+the same compiled module with separate memories. A failed render leaves
+the original text intact. The next job can start a fresh worker.
+
+The build selects New Computer Modern Math from Typst's bundled fonts.
+Bravura and Liberation Serif come from the shared score renderer.
+The two optional Noto files are copied beside the app and requested
+only while enabled. No font or script CDN is used.
+
+For the optional browser smoke test, install Playwright for Python and
+its Chromium browser, then run `python3 inforno_web/smoke.py` after the
+release build. Set `CHROMIUM` to use an existing Chromium executable.
+The test starts its own loopback server, checks real math and score
+replies, simulates a failed worker reply and verifies font requests
+before and after reload.

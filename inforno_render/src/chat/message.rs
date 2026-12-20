@@ -191,9 +191,12 @@ pub(super) fn render_msg_menu(
     actions: &mut ChatActions,
     is_cell: bool,
 ) {
+    if cfg!(target_arch = "wasm32") && !is_cell {
+        return;
+    }
     let popup_id = ui.make_persistent_id(format!("msg_wrench_{}", msg_id));
     let confirm_id = popup_id.with("confirm_convert");
-    let wrench_resp = ui.button("🔧").on_hover_text("Message Options");
+    let wrench_resp = ui.button("🔧").on_hover_text(rust_i18n::t!("msg_options"));
     if wrench_resp.clicked() {
         ui.data_mut(|d| d.remove::<bool>(confirm_id));
     }
@@ -204,7 +207,14 @@ pub(super) fn render_msg_menu(
         .show(|ui| {
             ui.set_min_width(140.0); // Prevent text wrapping
             ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
-                if is_cell {
+                #[cfg(target_arch = "wasm32")]
+                for (label, down) in [(t!("move_up"), false), (t!("move_down"), true)] {
+                    if ui.button(label).clicked() {
+                        actions.move_note = Some((msg_id, down));
+                        ui.close();
+                    }
+                }
+                if is_cell && !cfg!(target_arch = "wasm32") {
                     let confirming = ui.data(|d| d.get_temp::<bool>(confirm_id).unwrap_or(false));
                     if !confirming {
                         let convert_btn = egui::Button::new(RichText::new(t!("convert_cell_btn"))).frame(false);
@@ -229,9 +239,9 @@ pub(super) fn render_msg_menu(
                     }
                     ui.separator();
                 }
-                let insert_btn = egui::Button::new(RichText::new("Insert note below")).frame(false);
+                let insert_btn = egui::Button::new(RichText::new(rust_i18n::t!("insert_below"))).frame(false);
                 if ui.add(insert_btn)
-                    .on_hover_text(RichText::new("Add an empty note right after this message, in every talker").strong().heading())
+                    .on_hover_text(RichText::new(rust_i18n::t!("insert_hint")).strong().heading())
                     .clicked()
                 {
                     actions.insert_note_below.push(msg_id);

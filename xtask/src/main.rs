@@ -229,7 +229,8 @@ fn check(root: &Path) -> Result<(), String> {
                 .ok_or_else(|| format!("the workspace has no member in {dir}/"))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    check_no_fetch(root, &names)
+    check_no_fetch(root, &names)?;
+    check_no_fetch(&root.join("inforno_web"), &["inforno_web"])
 }
 
 /// Fails if an http image loader or OpenSSL is in the build of `packages`,

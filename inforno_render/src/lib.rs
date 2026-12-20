@@ -12,3 +12,6 @@ pub mod score;
 pub mod search_highlight;
 pub mod split_button;
 pub mod view;
+
+#[cfg(target_arch = "wasm32")]
+pub mod worker;
