@@ -20,6 +20,8 @@ works where the daemon isn't installed. This crate is the daemon, the
 inspector and the admin commands, in one executable; its library exists
 for that executable and its tests, and isn't a stable API.
 
+See the [browser integration roadmap](ROADMAP.md) for the proposed optional extension.
+
 ## What's here
 
 | Crate | What |

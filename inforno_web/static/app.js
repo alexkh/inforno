@@ -32,7 +32,7 @@ document.addEventListener("pointerdown", e => {
 });
 
 async function download(path, progress, signal) {
-    const response = await fetch(path, { signal });
+    const response = await fetch(new URL(path, import.meta.url), { signal });
     if (!response.ok) throw new Error(response.statusText);
     const reader = response.body.getReader();
     const parts = [];
@@ -55,7 +55,7 @@ function renderer(module) {
     function run(request) {
         return new Promise(resolve => {
             if (!worker) {
-                worker = new Worker("./worker.js", { type: "module" });
+                worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
                 worker.postMessage(module);
             }
             const timeout = setTimeout(fail, 30000);

@@ -9,3 +9,4 @@ wasm-bindgen --target web --no-typescript --out-dir "$out" \
 cp static/* "$out/"
 cp ../inforno_gui/assets/fonts/NotoSansCJKsc-Regular.otf \
    ../inforno_gui/assets/fonts/NotoColorEmoji.ttf "$out/"
+python3 package_site.py

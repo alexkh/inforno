@@ -260,7 +260,7 @@ or script does will be a Realm permission, given only to trusted duties.
 Each permission will name the hosts a duty may reach, and every access will
 be checked.
 
-## Web demo (stage 3)
+## Web demo (stage 4)
 
 `inforno_web/` is its own Cargo workspace. Its lockfile selects the browser
 bindings for SQLite. Keep `rusqlite/wasm-bindgen` there. The root lockfile
@@ -284,7 +284,7 @@ for backups, especially if autosave fails. Wait for the browser to finish
 the download before closing the tab.
 
 From the repository root, with a recent stable Rust toolchain, Clang and
-an archiver on PATH, run
+an archiver on PATH, plus Python 3.10 or newer, run
 
 ~~~sh
 rustup target add wasm32-unknown-unknown
@@ -334,3 +334,92 @@ fixture, edits a note, reloads, tests a two-tab conflict and reopens a
 download. The native test harness checks the result with `connect_folio_db`,
 including model history, presets and custom data. Invalid imports must
 leave the open Folio intact.
+
+## VPS deployment
+
+The release build creates `inforno_web/target/inforno-site.zip` as well
+as the flat development server directory above. Use that ZIP for the VPS.
+It contains `index.html` and a content-versioned `assets/` directory.
+Do not serve the repository or the source patch. No backend is required.
+The site's files work under both `/` and a subpath ending in `/`.
+
+The optional GitHub Actions workflow **Build Inforno Web** is manual.
+When incorporating the patch by hand, include the hidden `.github`
+directory. The root ignore pattern matches it, so use
+`git add -f .github/workflows/inforno-web.yml` the first time. Run the
+workflow from Actions after it is on the default branch. It checks
+features, builds, tests and uploads an artifact with seven-day retention.
+Download the artifact and take the inner `inforno-site.zip`. There is no
+SSH key, deployment job, release signing or Pages configuration.
+
+### Server setup
+
+Choose a dedicated HTTPS origin. Different URL paths on one origin share
+IndexedDB and font preferences. Moving to a new origin leaves locally saved
+notes behind. Download backups before moving. Ordinary `.rno` data is still
+plaintext. Keep the origin free of other apps and untrusted scripts.
+
+For Nginx, set the document root and certificates in a dedicated TLS
+server block. Include [the example](inforno_web/nginx.conf) inside that
+block, outside the public document root. Merge any existing header,
+location and MIME directives first. Check inherited headers such as HSTS.
+Run `nginx -t` before reloading. Other servers should return HTML with
+`Cache-Control: no-cache`, allow long caching for versioned assets, enable
+compression and return 404 for missing modules. Never substitute HTML for
+a missing WASM file.
+
+### Manual switch and rollback
+
+After approval, transfer the site ZIP to a private staging directory.
+Keep the previous ZIP there too. Run the following on the VPS as the
+site owner. Set `WEBROOT` to the existing directory for the app, including
+its subdirectory if applicable. Keep the trailing slash on the public URL.
+
+~~~sh
+set -eu
+: "${WEBROOT:?Set WEBROOT to the existing site directory}"
+test -d "$WEBROOT"
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+unzip -q inforno-site.zip -d "$stage"
+mkdir -p "$WEBROOT/assets"
+cp -R "$stage/assets/." "$WEBROOT/assets/"
+entry=$(mktemp "$WEBROOT/.index.XXXXXXXX")
+cp "$stage/index.html" "$entry"
+chmod 644 "$entry"
+mv -f "$entry" "$WEBROOT/index.html"
+~~~
+
+The final rename switches the entry page on the same filesystem. Keep old
+asset directories available to open tabs that start a worker or enable
+an optional font later. For rollback use the previous ZIP and repeat the
+switch. Check the actual HTTPS URL in a clean browser profile, edit a
+note, reload, download and reopen it. The packaged smoke test runs the
+archive at both the root and `/demo/inforno/` before deployment.
+
+## Standalone server
+
+Stage 4.0.1 adds an independent Rust workspace in `inforno_server/`.
+It serves the packaged site at the root over offline HTTP, local HTTPS or
+Let's Encrypt. The static ZIP and existing web workflow remain available.
+See [server configuration](inforno_server/README.md) for ports, TLS,
+persistent state and the optional Linux systemd unit.
+
+Build from the repository root with the web prerequisites above, a native C
+toolchain and Python 3. The local integration test also uses the OpenSSL CLI
+to generate a temporary certificate. The server itself uses rustls.
+
+~~~sh
+cargo xtask check
+sh inforno_web/build.sh
+cd inforno_server
+cargo build --release --locked
+cargo test --release --locked
+python3 test_server.py
+./target/release/inforno_server --offline --port 9321
+~~~
+
+Visit <http://127.0.0.1:9321/>. The server build consumes the release ZIP,
+checks its inventory and asset digest, and embeds gzip streams. Always
+regenerate that ZIP after web changes. The server binary is unsigned.
+No desktop signing, ACME registration or deployment runs during the build.

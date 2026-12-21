@@ -1,0 +1,43 @@
+name: Build Inforno Web
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install release build and browser dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libfuse-dev libasound2-dev libudev-dev pkg-config
+          rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown
+          rustup override set 1.100.1
+          cargo install --locked --version 0.2.128 wasm-bindgen-cli
+          python3 -m venv "$RUNNER_TEMP/browser"
+          "$RUNNER_TEMP/browser/bin/python" -m pip install playwright==1.62.0
+          "$RUNNER_TEMP/browser/bin/python" -m playwright install --with-deps chromium
+          echo "$RUNNER_TEMP/browser/bin" >> "$GITHUB_PATH"
+      - name: Check both dependency trees and build the site
+        run: |
+          cargo xtask check
+          sh inforno_web/build.sh
+      - name: Test archive and desktop interoperability
+        run: |
+          python3 inforno_web/smoke.py
+          cargo test --release --workspace --locked --test web_roundtrip -- --include-ignored
+      - uses: actions/upload-artifact@v7
+        with:
+          name: inforno-site
+          path: inforno_web/target/inforno-site.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

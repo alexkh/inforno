@@ -7,6 +7,8 @@
 
 ---
 
+See the [web and encrypted Folio roadmap](ROADMAP.md).
+
 ## 📽 Intro Video
 
 [![Inforno Intro Video](https://img.youtube.com/vi/oJyj0mroFtY/0.jpg)](https://www.youtube.com/watch?v=oJyj0mroFtY)
