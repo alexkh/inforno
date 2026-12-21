@@ -8,6 +8,7 @@ members = [
     "inforno_folio",
     "inforno_gui",
     "inforno_render",
+    "inforno_rne",
     "nulla_render",
     "vaultorno",
     "vaultorno_client",

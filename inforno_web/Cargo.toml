@@ -32,3 +32,10 @@ strip = true
 
 [build-dependencies]
 typst-assets = { version = "=0.14.2", features = ["fonts"] }
+
+[dev-dependencies]
+inforno_rne = { path = "../inforno_rne" }
+
+[[example]]
+name = "rne_interop"
+crate-type = ["cdylib"]

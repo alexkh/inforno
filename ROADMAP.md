@@ -12,8 +12,9 @@ are plaintext. No cloud provider, hardware unlock or extension is required.
 2. **Stage 4.0.1.** The [standalone server](inforno_server/README.md) embeds
    the site and supports configurable ports, offline hosting and automatic
    HTTPS. Validate public certificate issuance and renewal before rollout.
-3. **Stage 4.1.** Specify and test [the encrypted working format](inforno_web/RNZ.md)
-   in a shared Rust crate. Keep the existing Folio schema and file format.
+3. **Stage 4.1.** [RNE draft 1](inforno_rne/FORMAT.md) has a shared codec
+   and native and Chromium tests. Review before freezing v1. The desktop
+   schema and the public web app still use ordinary .rno files.
 4. **Stage 4.2.** Open, edit, autosave and download protected Folios on web
    and desktop with passphrase and recovery access. Verify both directions
    on real desktop fixtures. Require explicit consent for plaintext export.

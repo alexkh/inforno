@@ -33,6 +33,8 @@ jobs:
       - name: Test archive and desktop interoperability
         run: |
           python3 inforno_web/smoke.py
+          sh inforno_web/build-rne-test.sh
+          cargo test --release --locked -p inforno_rne
           cargo test --release --workspace --locked --test web_roundtrip -- --include-ignored
       - uses: actions/upload-artifact@v7
         with:

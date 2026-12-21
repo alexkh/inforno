@@ -63,13 +63,17 @@ fn roundtrip(browser: bool) {
     let expected = image::decode(&input).unwrap();
     expected.execute("UPDATE rno_msg SET content='Revised' WHERE id=?1", [id]).unwrap();
     let actual = db::connect_folio_db(&downloaded).unwrap();
+    compare(&expected, &actual);
+}
+
+fn compare(expected: &Connection, actual: &Connection) {
     for table in ["rno_chat", "rno_talker", "rno_msg", "rno_msg_map", "rno_model_preset",
                   "rno_schema_version", "private_data", "sqlite_schema"] {
         let sql = format!("SELECT * FROM {table} ORDER BY rowid");
-        assert_eq!(rows(&expected, &sql), rows(&actual, &sql), "{table}");
+        assert_eq!(rows(expected, &sql), rows(actual, &sql), "{table}");
     }
     for sql in ["SELECT * FROM private_view", "PRAGMA user_version", "PRAGMA integrity_check"] {
-        assert_eq!(rows(&expected, sql), rows(&actual, sql));
+        assert_eq!(rows(expected, sql), rows(actual, sql));
     }
 }
 
@@ -82,4 +86,34 @@ fn preserves_desktop_folio() {
 #[ignore = "requires the web release build, Python Playwright and Chromium"]
 fn chromium_desktop_folio() {
     roundtrip(true);
+}
+
+#[test]
+#[ignore = "requires the release rne_interop wasm example, Playwright and Chromium"]
+fn rne_desktop_worker_roundtrip() {
+    use inforno_rne::{Session, Unlock};
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    let id = fixture(&path("original.rno"));
+    let original = fs::read(path("original.rno")).unwrap();
+    let (session, recovery) = Session::create("test пароль").unwrap();
+    fs::write(path("native.rne"), session.save(&original).unwrap()).unwrap();
+    fs::write(path("recovery"), &*recovery).unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../inforno_web/rne_interop.py");
+    assert!(std::process::Command::new("python3").arg(script)
+        .arg(dir.path()).arg(id.to_string()).status().unwrap().success());
+
+    let created = fs::read(path("created.rne")).unwrap();
+    let (_, same) = Session::open(&created, Unlock::Passphrase("browser test")).unwrap();
+    assert_eq!(*same, original);
+    let edited = fs::read(path("edited.rne")).unwrap();
+    let (_, plain) = Session::open(&edited, Unlock::Recovery(&recovery)).unwrap();
+    let (_, by_pass) = Session::open(&edited, Unlock::Passphrase("test пароль")).unwrap();
+    assert_eq!(*plain, *by_pass);
+    image::decode(&plain).unwrap();
+    fs::write(path("result.rno"), &*plain).unwrap();
+    let expected = image::decode(&original).unwrap();
+    db::mod_msg_content(&expected, id, "Revised").unwrap();
+    let actual = db::connect_folio_db(&path("result.rno")).unwrap();
+    compare(&expected, &actual);
 }

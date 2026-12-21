@@ -326,10 +326,12 @@ After building the web release, use the same Playwright setup for the
 desktop interoperability test. Run it from the repository root.
 
 ~~~sh
+sh inforno_web/build-rne-test.sh
+cargo test --release --locked -p inforno_rne
 cargo test --release --workspace --locked --test web_roundtrip -- --include-ignored
 ~~~
 
-This also runs the normally ignored Chromium test. It imports a desktop
+This also runs both ignored Chromium tests. The editor test imports a desktop
 fixture, edits a note, reloads, tests a two-tab conflict and reopens a
 download. The native test harness checks the result with `connect_folio_db`,
 including model history, presets and custom data. Invalid imports must
@@ -396,6 +398,30 @@ an optional font later. For rollback use the previous ZIP and repeat the
 switch. Check the actual HTTPS URL in a clean browser profile, edit a
 note, reload, download and reopen it. The packaged smoke test runs the
 archive at both the root and `/demo/inforno/` before deployment.
+
+### RNE format tests
+
+Stage 4.1 adds the [draft codec](inforno_rne/FORMAT.md). The example
+module is built under `inforno_web/target/rne` and excluded from the site
+ZIP. The second Chromium test uses a dedicated worker, disposable keys
+and a temporary loopback server serving only synthetic test data. It
+opens a desktop Folio with both credentials, changes one note and returns
+encrypted bytes to Rust. A new browser-created container must also decode
+to the original SQLite image byte for byte. Use only the test fixture.
+
+The native vector needs no Python dependencies. To independently generate
+it, use Python with argon2-cffi, PyNaCl and zstandard. The two output lines
+are hex for a synthetic SQLite image and its RNE container. Another Zstandard
+version may produce a different valid compressed representation.
+
+~~~sh
+python3 inforno_rne/tests/vector.py
+cargo run --release --locked -p inforno_rne --example measure -- /path/to/test.rno
+~~~
+
+The measurement example takes a disposable local file. It reports setup,
+median save time for eleven warm saves, size and Linux peak RSS. It reads
+and verifies in memory without writing a file.
 
 ## Standalone server
 
