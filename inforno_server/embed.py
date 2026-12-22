@@ -9,8 +9,9 @@ from zipfile import ZipFile
 out = Path(os.environ["OUT_DIR"])
 types = {"html": "text/html; charset=utf-8", "css": "text/css", "js": "text/javascript",
          "wasm": "application/wasm", "ttf": "font/ttf", "otf": "font/otf"}
-names = ["app.js", "app.css", "folios.js", "storage.js", "worker.js", "inforno_web.js",
-         "inforno_web_bg.wasm", "NotoColorEmoji.ttf", "NotoSansCJKsc-Regular.otf"]
+names = ["app.js", "app.css", "folios.js", "storage.js", "worker.js", "rne.js", "inforno_web.js",
+         "inforno_web_bg.wasm", "NotoColorEmoji.ttf", "NotoSansCJKsc-Regular.otf",
+         "rne_worker.js", "inforno_rne_web.js", "inforno_rne_web_bg.wasm"]
 with ZipFile("../inforno_web/target/inforno-site.zip") as bundle:
     html = bundle.read("index.html")
     prefix = re.search(rb'src="(assets/[a-f0-9]{24}/)app.js"', html)[1].decode()

@@ -35,9 +35,36 @@ document. Neither slot requires the other.
 
 Profile 1 fixes Argon2id v19 at 65,536 KiB, 3 passes, 4 lanes, 32 output
 bytes and the 16-byte salt above. Passphrases are 1 through 1024 UTF-8
-bytes, with no trimming or normalization. UI strength policy belongs to
-the caller. Future cost profiles require explicit support. Do not accept
-file-supplied memory or work factors.
+bytes, with no trimming or normalization. Inforno never asks people to
+choose one. It generates an access code and passes its canonical form,
+below, as the passphrase. Future cost profiles require explicit support.
+Do not accept file-supplied memory or work factors.
+
+## Credential text
+
+These forms are not stored in the container. Desktop and web must parse
+them identically.
+
+The access code is 14 characters from the 32-symbol alphabet
+`ABCDEFGHJKMNPQRSTUVWXYZ123456789`, with no I, L, O or 0. Generate it from
+70 uniformly random bits, five bits per symbol, most significant bit first.
+To canonicalize typed input, drop spaces and hyphens, convert ASCII letters
+to upper case and read I and L as 1. Any other symbol, or any other length,
+is not an access code. Argon2id receives the 14 canonical ASCII bytes.
+
+The recovery key has two equally valid spellings of the same 32 bytes.
+Show both. Either one unlocks.
+
+- Code: Bech32m (BIP-350) with the human-readable part `rnekey` and the 32
+  key bytes as data, written in lower case, 65 characters in total. Accept
+  either case but not a mix, and ignore spaces and hyphens.
+- Words: the 24-word BIP-39 English mnemonic whose entropy is the 32 key
+  bytes. Use the words only as a spelling. Never derive a BIP-39 seed.
+  Accept any case and the first four letters of each word.
+
+Input with whitespace between words is read as words, otherwise as a code
+starting with `rnekey1`, otherwise as an access code. A checksum failure is
+reported as a typing error before any key derivation.
 
 Let H be the header bytes. Associated data is the following ASCII label
 without a terminator followed by the listed bytes in order.
@@ -64,7 +91,12 @@ Authentication does not establish that an arbitrary database is safe.
 Each save uses fresh payload and header nonces. An unlocked session holds
 the data key and wrapped slots so autosaves require no passphrase.
 A passphrase change verifies the old file and replaces only the passphrase
-slot and header nonce/tag. Discard previous sessions before saving again.
+slot and header nonce/tag. An unlocked session can also derive a new
+session with a replaced passphrase or recovery slot. Keep using the old
+session until a container saved by the new one is stored. A session opened
+before such a change still holds the old slots. Before it saves again, it
+adopts the slots of the newer container after verifying that container's
+header under its own data key and container ID.
 If a key is exposed, create a new container with new credentials. Earlier
 copies may remain readable. This format cannot detect rollback to a
 complete old version. It exposes lengths and links saves via the ID.

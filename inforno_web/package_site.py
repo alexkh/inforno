@@ -9,9 +9,11 @@ site = target / "site/inforno"
 # An explicit inventory prevents stale builds, hidden files and local notes
 # from ending up in the server archive.
 optional = ["NotoColorEmoji.ttf", "NotoSansCJKsc-Regular.otf"]
-required = ["app.js", "app.css", "folios.js", "storage.js", "worker.js",
+required = ["app.js", "app.css", "folios.js", "storage.js", "worker.js", "rne.js",
             "inforno_web.js", "inforno_web_bg.wasm"]
-assets = {name: (site / name).read_bytes() for name in required + optional}
+# Downloaded only when an encrypted Folio is created, opened or unlocked.
+lazy = ["rne_worker.js", "inforno_rne_web.js", "inforno_rne_web_bg.wasm"]
+assets = {name: (site / name).read_bytes() for name in required + optional + lazy}
 html = (site / "index.html").read_text(encoding="utf-8")
 digest = sha256()
 for name, data in assets.items():
@@ -25,6 +27,8 @@ for entry in ["app.js", "app.css"]:
 size = sum(len(gzip.compress(data, compresslevel=6, mtime=0))
            for data in [html.encode()] + [assets[name] for name in required])
 print(f"{version} · initial gzip estimate {size / 1_000_000:.2f} MB")
+extra = sum(len(gzip.compress(assets[name], compresslevel=6, mtime=0)) for name in lazy)
+print(f"encryption module on demand · gzip estimate {extra / 1_000_000:.2f} MB")
 archive = target / "inforno-site.zip"
 with ZipFile(archive.with_suffix(".tmp"), "w", ZIP_DEFLATED) as out:
     for name, data in assets.items():

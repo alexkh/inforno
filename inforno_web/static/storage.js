@@ -66,8 +66,12 @@ export function select(db, id) {
     });
 }
 
+const encrypted = bytes =>
+    bytes?.length >= 4 && bytes[0] === 82 && bytes[1] === 78 && bytes[2] === 69 && bytes[3] === 0;
+
 // IndexedDB serializes overlapping read/write transactions across tabs.
 // Compare and advance the revision in the SAME transaction as the image.
+// A record marked encrypted only ever receives an encrypted container.
 export function write(db, meta, bytes) {
     return transaction(db, ["folios", "images", "state"], "readwrite", (store, abort) => {
         const rows = store("folios");
@@ -75,6 +79,8 @@ export function write(db, meta, bytes) {
         const next = { ...meta, revision: meta.revision + 1, modified: Date.now() };
         current.onsuccess = () => {
             if ((current.result?.revision ?? 0) !== meta.revision) return abort("conflict");
+            const secure = meta.kind === "rne" || current.result?.kind === "rne";
+            if (secure && (meta.kind !== "rne" || !encrypted(bytes))) return abort("downgrade");
             try {
                 rows.put(next);
                 store("images").put(bytes, meta.id);
@@ -84,5 +90,38 @@ export function write(db, meta, bytes) {
             }
         };
         return () => next;
+    });
+}
+
+// Delete one browser copy, including any credential remembered for it.
+export function remove(db, id) {
+    return transaction(db, ["folios", "images", "state"], "readwrite", store => {
+        store("folios").delete(id);
+        store("images").delete(id);
+        store("state").delete("remember:" + id);
+        const last = store("state").get("last");
+        last.onsuccess = () => {
+            if (last.result === id) store("state").delete("last");
+        };
+    });
+}
+
+// A remembered credential: ciphertext under a non-extractable WebCrypto key.
+export function recall(db, id) {
+    return transaction(db, ["state"], "readonly", store => {
+        const entry = store("state").get("remember:" + id);
+        return () => entry.result;
+    });
+}
+
+export function keep(db, id, entry) {
+    return transaction(db, ["state"], "readwrite", store => {
+        store("state").put(entry, "remember:" + id);
+    });
+}
+
+export function forget(db, id) {
+    return transaction(db, ["state"], "readwrite", store => {
+        store("state").delete("remember:" + id);
     });
 }

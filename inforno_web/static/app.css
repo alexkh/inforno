@@ -1,4 +1,5 @@
 * { box-sizing: border-box }
+[hidden] { display: none !important }
 body { margin: 0; background: #f5f7fa; color: #173134; font: 14px system-ui, sans-serif }
 header { display: flex; align-items: center; gap: 12px; padding: 0 22px; height: 58px; background: #123536; color: white }
 strong { display: flex; align-items: center; gap: 10px; font-size: 21px; letter-spacing: -.5px; margin-right: 24px }
@@ -32,3 +33,38 @@ nav p { margin-bottom: 0 }
 nav h3 { margin: 0 0 6px; font-size: 14px }
 #error { position: fixed; top: 115px; left: 50%; transform: translateX(-50%); z-index: 12; border-radius: 7px; background: #fff3e7; color: #81290b; padding: 12px; box-shadow: 0 3px 10px #0002 }
 #error button { margin-left: 10px; border: 1px solid }
+#badge { color: #006963; font-size: 13px; font-weight: 600; white-space: nowrap }
+#lock { color: #006963; font-weight: 600; background: #e7f5f1; padding: 7px 13px }
+#download:disabled, button:disabled { opacity: .55; cursor: default }
+.option { align-items: center; font-size: 13px }
+.option select { margin-left: auto; font: inherit }
+.wide { display: block; width: 100%; text-align: left; color: #006963 }
+.link { color: #006963; padding: 4px 0; margin-top: 8px }
+.entry-row { display: flex; align-items: stretch; gap: 4px }
+.entry-row .entry { flex: 1 }
+.drop { color: #a53814; font-size: 12px }
+#locked { position: fixed; inset: 106px 0 0; z-index: 5; display: grid; place-content: center; justify-items: center; gap: 4px; background: #f5f7fa; text-align: center }
+#locked[hidden] { display: none }
+#locked h2 { margin: 0 }
+#locked p { margin: 4px 0; color: #426361; overflow-wrap: anywhere; max-width: 80vw }
+.primary { background: #006963; color: white; padding: 8px 14px; margin-top: 8px }
+.primary:hover { background: #004e49 }
+dialog { border: 0; border-radius: 10px; padding: 22px 24px; width: min(560px, 94vw); color: #162d32; box-shadow: 0 8px 40px #10303055; line-height: 1.5 }
+dialog::backdrop { background: #10303066 }
+dialog h2 { margin: 0 0 10px; font-size: 19px }
+dialog h3 { margin: 16px 0 4px; font-size: 14px }
+dialog p { margin: 6px 0 }
+.field { display: grid; gap: 4px; padding: 6px 0 }
+.field input { border-radius: 5px; border: 1px solid #b5c8c6; padding: 9px; font: inherit }
+.field input:read-only { background: #eef3f2 }
+.note { color: #496568; font-size: 12.5px }
+.problem { color: #a53814; min-height: 1.4em }
+.actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px }
+.actions button:not(.primary), .tools button, #codeBlock button, #recoveryBlock button { border: 1px solid #b5c8c6; color: #006963 }
+.tools { display: flex; gap: 8px; margin-top: 14px }
+code.secret { display: block; padding: 9px 10px; margin: 4px 0; border-radius: 6px; background: #eef3f2; font: 15px ui-monospace, monospace; letter-spacing: .5px; overflow-wrap: anywhere; user-select: all }
+code.secret.hidden { filter: blur(6px); user-select: none }
+#codeValue { font-size: 20px; letter-spacing: 2px }
+#protect section { left: auto; right: 0 }
+.actions { align-items: center } .actions .primary { margin-top: 0 }
+dialog button:not(.primary):hover, .drop:hover, .wide:hover, .link:hover { background: #e7f5f1 }

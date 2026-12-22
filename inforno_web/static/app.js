@@ -129,6 +129,7 @@ try {
     app = await Demo.start(byId("app"), russian);
     refresh = await startFolios(app, t);
     for (const item of document.querySelectorAll("[inert]")) item.inert = false;
+    refresh();
     loader.remove();
     font("asian", "./NotoSansCJKsc-Regular.otf");
     font("emoji", "./NotoColorEmoji.ttf");

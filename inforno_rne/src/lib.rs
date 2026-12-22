@@ -15,9 +15,11 @@ const TAG: usize = 16;
 const MAX_PACKED: usize = 65 * 1024 * 1024;
 pub const MAX_IMAGE: usize = 64 * 1024 * 1024;
 pub const MAX_FILE: usize = HEADER + MAX_PACKED + TAG;
-type Key = Zeroizing<[u8; 32]>;
+pub type Key = Zeroizing<[u8; 32]>;
 type Bytes = Zeroizing<Vec<u8>>;
 type Result<T> = std::result::Result<T, Error>;
+
+pub mod credential;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum Error {
@@ -35,6 +37,8 @@ pub enum Error {
     Derivation,
     #[error("incorrect credential or damaged container")]
     Authentication,
+    #[error("not an access code or recovery key")]
+    Credential,
     #[error("invalid Zstandard frame or compression failure")]
     Compression,
     #[error("not a SQLite image")]
@@ -161,11 +165,17 @@ impl Session {
         session.slots[..8].copy_from_slice(MAGIC);
         random(&mut session.slots[8..24])?;
         session.set_passphrase(pass)?;
+        let recovery = session.set_recovery()?;
+        Ok((session, recovery))
+    }
+
+    fn set_recovery(&mut self) -> Result<Key> {
         let mut recovery = Zeroizing::new([0; 32]);
         random(&mut *recovery)?;
-        let h = &mut session.slots;
+        let h = &mut self.slots;
         random(&mut h[112..136])?;
-        let mut wrapped = Zeroizing::new(session.key.to_vec());
+        let mut wrapped = Zeroizing::new(self.key.to_vec());
+        wrapped.reserve_exact(TAG);
         seal(
             &recovery,
             &h[112..136],
@@ -173,7 +183,47 @@ impl Session {
             &mut wrapped,
         )?;
         h[136..184].copy_from_slice(&wrapped);
-        Ok((session, recovery))
+        Ok(recovery)
+    }
+
+    fn copy(&self) -> Self {
+        Self {
+            slots: self.slots,
+            key: self.key.clone(),
+        }
+    }
+
+    /// The same document with a new passphrase slot, effective in its next save.
+    /// Keep using `self` until a container saved by the result is stored.
+    pub fn with_passphrase(&self, pass: &str) -> Result<Self> {
+        let mut next = self.copy();
+        next.set_passphrase(pass)?;
+        Ok(next)
+    }
+
+    /// The same document with a new recovery slot and the only copy of its key.
+    /// Keep using `self` until a container saved by the result is stored.
+    pub fn with_new_recovery(&self) -> Result<(Self, Key)> {
+        let mut next = self.copy();
+        let recovery = next.set_recovery()?;
+        Ok((next, recovery))
+    }
+
+    /// Take the key slots of a newer save of the same document, so this
+    /// session cannot restore a credential that was replaced elsewhere.
+    pub fn adopt_slots(&mut self, newer: &[u8]) -> Result<()> {
+        inspect(newer)?;
+        if newer[8..24] != self.slots[8..24] {
+            return Err(Error::Authentication);
+        }
+        unseal(
+            &self.key,
+            &newer[216..240],
+            &[b"RNE1/header".as_slice(), &newer[..240]].concat(),
+            &newer[240..256],
+        )?;
+        self.slots.copy_from_slice(&newer[..SLOTS]);
+        Ok(())
     }
 
     fn set_passphrase(&mut self, pass: &str) -> Result<()> {
@@ -181,6 +231,7 @@ impl Session {
         random(&mut h[24..64])?;
         let wrapping = derive(pass, &h[24..40])?;
         let mut wrapped = Zeroizing::new(self.key.to_vec());
+        wrapped.reserve_exact(TAG);
         seal(
             &wrapping,
             &h[40..64],
@@ -204,6 +255,8 @@ impl Session {
         if data.len() > MAX_PACKED {
             return Err(Error::Size);
         }
+        // Sealing appends the tag. Avoid leaving a freed compressed copy.
+        data.reserve_exact(TAG);
         let mut h = vec![0; HEADER];
         h[..SLOTS].copy_from_slice(&self.slots);
         h[184..188].copy_from_slice(&(image.len() as u32).to_le_bytes());

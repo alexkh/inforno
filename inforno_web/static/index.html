@@ -24,7 +24,7 @@
   </details>
   <details>
     <summary data-ru="Приватность">Privacy</summary>
-    <section data-ru="Фолио сохраняются в IndexedDB этого браузера. Браузер может удалить данные сайта. Скачивайте резервные копии. При открытии файла создаётся копия, исходный файл не меняется. Заметки не отправляются на сервер или в Google. Сервер видит IP-адрес при загрузке приложения и шрифтов. GitHub видит его при переходе по ссылке.">Folios autosave to IndexedDB in this browser. Browsers can clear site data. Download backups regularly. Opening a file creates a browser copy and leaves the original unchanged. Notes never go to our server or Google. The host sees your IP when serving the app and fonts. GitHub sees it if you follow the desktop link.</section>
+    <section data-ru="Фолио сохраняются в IndexedDB этого браузера. Браузер может удалить данные сайта. Скачивайте резервные копии. При открытии файла создаётся копия, исходный файл не меняется. Зашифрованные фолио хранятся в браузере тоже зашифрованными. Заметки не отправляются на сервер или в Google. Сервер видит IP-адрес при загрузке приложения и шрифтов. GitHub видит его при переходе по ссылке.">Folios autosave to IndexedDB in this browser. Browsers can clear site data. Download backups regularly. Opening a file creates a browser copy and leaves the original unchanged. Encrypted Folios stay encrypted in the browser too. Notes never go to our server or Google. The host sees your IP when serving the app and fonts. GitHub sees it if you follow the desktop link.</section>
   </details>
   <a href="https://github.com/alexkh/inforno" rel="noopener noreferrer" target="_blank" data-ru="Для компьютера ↗">Desktop app ↗</a>
 </header>
@@ -32,24 +32,108 @@
   <details id="library">
     <summary data-ru="Мои фолио">Folios</summary>
     <section>
-      <button id="open" data-ru="Открыть файл .rno…">Open .rno file…</button>
-      <input hidden type="file" id="file" accept=".rno">
+      <button id="open" data-ru="Открыть файл .rno или .rne…">Open .rno or .rne file…</button>
+      <input hidden type="file" id="file" accept=".rno,.rne">
       <form id="new">
         <input id="name" maxlength="120" required placeholder="New Folio name" aria-label="Folio name">
         <button data-ru="Создать">Create</button>
       </form>
+      <label class="option"><input type="checkbox" id="secure"><span data-ru="Зашифровать — для фолио с паролями и другими секретами">Encrypt — for Folios with logins or other secrets</span></label>
       <h3 data-ru="В этом браузере">In this browser</h3>
       <div id="entries"></div>
+      <button id="rename" class="link" data-ru="Переименовать текущий фолио…">Rename the current Folio…</button>
       <p data-ru="Браузер может удалить данные сайта. Скачивайте резервные копии.">Browsers can clear site data. Download a backup to keep your work.</p>
     </section>
   </details>
+  <span id="badge" hidden data-ru="🔒 Зашифрован">🔒 Encrypted</span>
   <b id="current"></b>
   <span id="status" role="status"></span>
   <button id="copy" hidden data-ru="Сохранить копию">Save a copy</button>
-  <button id="download" data-ru="↓ Скачать .rno">↓ Download .rno</button>
+  <button id="lock" hidden data-ru="Заблокировать">Lock</button>
+  <details id="protect">
+    <summary data-ru="Шифрование">Encryption</summary>
+    <section>
+      <div id="plainActions">
+        <button id="encrypt" class="wide" data-ru="Зашифровать этот фолио…">Encrypt this Folio…</button>
+        <p data-ru="Создаётся зашифрованная копия. Незашифрованная копия в браузере остаётся, пока вы её не удалите. Ранее скачанные файлы и резервные копии остаются читаемыми.">Creates an encrypted copy. The unencrypted browser copy stays until you delete it. Earlier downloads and backups stay readable.</p>
+      </div>
+      <div id="secureActions">
+        <button id="newCode" class="wide" data-ru="Новый код доступа…">New access code…</button>
+        <button id="newRecovery" class="wide" data-ru="Новый ключ восстановления…">New recovery key…</button>
+        <button id="forget" class="wide" hidden data-ru="Забыть на этом устройстве">Forget on this device</button>
+        <button id="exportPlain" class="wide" data-ru="Экспорт без шифрования (.rno)…">Export unencrypted .rno…</button>
+        <label class="option"><span data-ru="Блокировать после бездействия">Lock after inactivity</span>
+          <select id="autolock">
+            <option value="0" data-ru="Никогда">Never</option>
+            <option value="5" data-ru="5 минут">5 minutes</option>
+            <option value="15" data-ru="15 минут">15 minutes</option>
+            <option value="60" data-ru="1 час">1 hour</option>
+          </select>
+        </label>
+      </div>
+      <p data-ru="Шифрование защищает фолио, когда файл находится в другом месте: в облаке, в резервной копии, на потерянном диске. Оно не защищает от программ и администраторов, которые управляют этим компьютером, пока фолио открыт.">Encryption protects a Folio when the file is somewhere else: in the cloud, in a backup, on a lost drive. It doesn't protect it from programs or administrators that control this computer while the Folio is open.</p>
+    </section>
+  </details>
+  <button id="download">↓ Download .rno</button>
 </nav>
 <div id="error" role="alert" hidden><span id="reason"></span><button id="dismiss">OK</button></div>
+<div id="locked" hidden>
+  <h2 data-ru="Фолио заблокирован">This Folio is locked</h2>
+  <p id="lockedName"></p>
+  <p data-ru="Введите код доступа или ключ восстановления.">Enter its access code or recovery key.</p>
+  <button id="unlock" class="primary" data-ru="Разблокировать…">Unlock…</button>
+  <button id="unlockRemembered" class="primary" hidden data-ru="Разблокировать сохранённым кодом">Unlock with the saved code</button>
+</div>
 <canvas id="app" inert></canvas>
+<dialog id="unlockDialog">
+  <form id="unlockForm">
+    <h2 data-ru="Разблокировать зашифрованный фолио">Unlock an encrypted Folio</h2>
+    <label class="field"><span data-ru="Название в этом браузере">Nickname in this browser</span>
+      <input id="nickname" maxlength="120" autocomplete="username" spellcheck="false"></label>
+    <label class="field"><span data-ru="Код доступа или ключ восстановления">Access code or recovery key</span>
+      <input id="credential" type="password" autocomplete="current-password" spellcheck="false" autocapitalize="off"></label>
+    <label class="option"><input type="checkbox" id="showCredential"><span data-ru="Показать">Show</span></label>
+    <label class="option" id="rememberRow"><input type="checkbox" id="remember"><span data-ru="Запомнить на этом устройстве">Remember on this device</span></label>
+    <p class="note" data-ru="Тогда на этом устройстве фолио защищён не лучше, чем ваш профиль браузера.">On this device, the Folio is then only as protected as your browser profile.</p>
+    <p id="unlockError" class="problem" role="alert"></p>
+    <div class="actions">
+      <button type="button" id="unlockCancel" data-ru="Отмена">Cancel</button>
+      <button id="unlockSubmit" class="primary">Unlock</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="secrets">
+  <form id="secretsForm">
+    <h2 id="secretsTitle"></h2>
+    <p id="protectNote" data-ru="Шифрование защищает фолио, когда файл находится в другом месте: в облаке, в резервной копии, на потерянном диске. Оно не защищает от программ и администраторов, которые управляют этим компьютером, пока фолио открыт.">Encryption protects a Folio when the file is somewhere else: in the cloud, in a backup, on a lost drive. It doesn't protect it from programs or administrators that control this computer while the Folio is open.</p>
+    <p data-ru="Inforno их не хранит. Без кода доступа и ключа восстановления фолио не откроет никто, даже вы.">Inforno doesn't keep these. Without the access code or the recovery key, nobody can open this Folio, not even you.</p>
+    <div id="codeBlock">
+      <h3 data-ru="Код доступа — для ежедневной разблокировки">Access code — for everyday unlocking</h3>
+      <code id="codeValue" class="secret"></code>
+      <button type="button" id="copyCode" data-ru="Копировать код доступа">Copy access code</button>
+    </div>
+    <div id="recoveryBlock">
+      <h3 data-ru="Ключ восстановления — храните отдельно от этого браузера">Recovery key — keep it away from this browser</h3>
+      <p class="note" data-ru="Два написания одного и того же ключа. Любое из них открывает фолио. Сохраните хотя бы одно, например на бумаге или в менеджере паролей.">Two spellings of the same key. Either one opens this Folio. Keep at least one, for example on paper or in a password manager.</p>
+      <code id="rnekeyValue" class="secret"></code>
+      <button type="button" id="copyKey" data-ru="Копировать ключ">Copy key</button>
+      <code id="wordsValue" class="secret"></code>
+      <button type="button" id="copyWords" data-ru="Копировать слова">Copy words</button>
+      <p class="note" data-ru="Это ключ восстановления Inforno, а не фраза криптовалютного кошелька.">This is an Inforno recovery key, not a cryptocurrency wallet phrase.</p>
+    </div>
+    <div class="tools">
+      <button type="button" id="reveal" data-ru="Показать">Show</button>
+      <button type="button" id="saveSecrets" data-ru="Сохранить в текстовый файл">Save as a text file</button>
+    </div>
+    <label class="option" id="dropRow"><input type="checkbox" id="dropPlain"><span data-ru="Удалить незашифрованную копию из этого браузера">Delete the unencrypted copy from this browser</span></label>
+    <label class="option"><input type="checkbox" id="stored"><span id="storedLabel"></span></label>
+    <p id="secretsError" class="problem" role="alert"></p>
+    <div class="actions">
+      <button type="button" id="secretsCancel" data-ru="Отмена">Cancel</button>
+      <button id="secretsOk" class="primary" disabled data-ru="Продолжить">Continue</button>
+    </div>
+  </form>
+</dialog>
 <div id="loading" role="status">Loading Inforno…</div>
 </body>
 </html>

@@ -15,20 +15,32 @@ are plaintext. No cloud provider, hardware unlock or extension is required.
 3. **Stage 4.1.** [RNE draft 1](inforno_rne/FORMAT.md) has a shared codec
    and native and Chromium tests. Review before freezing v1. The desktop
    schema and the public web app still use ordinary .rno files.
-4. **Stage 4.2.** Open, edit, autosave and download protected Folios on web
-   and desktop with passphrase and recovery access. Verify both directions
-   on real desktop fixtures. Require explicit consent for plaintext export.
+4. **Stage 4.2.** [Encrypted Folios](inforno_web/RNE.md) are opt-in.
+   Plain `.rno` stays the default, including the Home Folio. Open, edit,
+   autosave, lock and download `.rne` Folios on web and desktop with a
+   generated access code and an offline recovery key. Load encryption in
+   the browser only when needed. Verify both directions on real desktop
+   fixtures. Require explicit consent for plaintext export.
 5. **Stages 4.3 and 4.4.** Add optional desktop device unlock, then browser
    hardware unlock. Test lost credentials, a second device and recovery
    without a daemon. Track [vaultorno_web](vaultorno/ROADMAP.md) separately
    so users can always work without an extension.
 
+## Smaller follow-ups
+
+- Move math and score rendering into its own lazily loaded WASM module,
+  like the encryption worker, so the first download shrinks.
+- Hide sensitive details, such as file paths, behind a click to reveal,
+  desktop first and web later. Chat titles stay visible.
+
 ## Stage 5 and beyond
 
 Start Google Drive only after protected saves pass interoperability tests.
 Use the narrow drive.file scope, an in-memory token and explicit connection.
-Upload encrypted bytes only. Detect concurrent updates and retain local work
-on conflict or token expiry. Ask before adding Google Picker. Evaluate other
+Let the user choose per file between an encrypted `.rne` and a plain `.rno`
+upload. Consider keeping a local `.rno` and encrypting only on upload.
+Detect concurrent updates and retain local work on conflict or token
+expiry. Ask before adding Google Picker. Evaluate other
 providers such as Dropbox after the Drive path works.
 
 Public deployment, release automation and signing changes require separate

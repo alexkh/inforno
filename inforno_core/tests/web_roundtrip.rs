@@ -117,3 +117,75 @@ fn rne_desktop_worker_roundtrip() {
     let actual = db::connect_folio_db(&path("result.rno")).unwrap();
     compare(&expected, &actual);
 }
+
+#[test]
+#[ignore = "requires the web release build, Python Playwright and Chromium"]
+fn chromium_encrypted_folios() {
+    use inforno_rne::{Session, Unlock, credential};
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    let id = fixture(&path("original.rno"));
+    let original = fs::read(path("original.rno")).unwrap();
+    // Disposable credentials for this synthetic Folio only.
+    let code = credential::access_code().unwrap();
+    let (session, recovery) = Session::create(&code).unwrap();
+    fs::write(path("Desktop.rne"), session.save(&original).unwrap()).unwrap();
+    let rnekey = credential::recovery_code(&recovery);
+    let words = credential::recovery_words(&recovery);
+    fs::write(path("credentials.txt"), format!("{}\n{}\n{}\n", *code, *rnekey, *words)).unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../inforno_web/encrypted.py");
+    assert!(std::process::Command::new("python3").arg(script).arg(dir.path())
+        .status().unwrap().success());
+
+    let open = |name: &str, text: &str| {
+        let file = fs::read(path(name)).unwrap();
+        let credential = credential::parse(text).unwrap();
+        Session::open(&file, credential.unlock()).map(|(_, image)| image.to_vec())
+    };
+    let read = |name: &str| fs::read_to_string(path(name)).unwrap().trim().to_owned();
+    let expect = |text: &str| {
+        let expected = image::decode(&original).unwrap();
+        db::mod_msg_content(&expected, id, text).unwrap();
+        expected
+    };
+    let check = |image: Vec<u8>, text: &str| {
+        image::decode(&image).unwrap();
+        fs::write(path("check.rno"), &image).unwrap();
+        compare(&expect(text), &db::connect_folio_db(&path("check.rno")).unwrap());
+    };
+
+    // Edited in the browser: every original credential still opens it.
+    for text in [&*code, &*rnekey, &*words] {
+        check(open("edited.rne", text).unwrap(), "Revised");
+    }
+    check(fs::read(path("plain.rno")).unwrap(), "Revised");
+    // A new access code replaces the old one. The recovery key stays.
+    let second = read("second.txt");
+    assert!(matches!(open("second.rne", &code), Err(inforno_rne::Error::Authentication)));
+    check(open("second.rne", &second).unwrap(), "Revised");
+    check(open("second.rne", &words).unwrap(), "Revised");
+    // The stale tab's copy adopted the third code instead of restoring the second.
+    let third = read("third.txt");
+    assert!(open("copy.rne", &second).is_err());
+    check(open("copy.rne", &third).unwrap(), "My copy");
+    check(open("resumed.rne", &third).unwrap(), "After restart");
+    // Created in the browser: its saved text file and dialog agree.
+    let created = read("created-secrets.txt");
+    let file = read("created.txt");
+    let lines: Vec<&str> = created.lines().collect();
+    for text in &lines {
+        assert!(file.contains(text), "credentials file lacks a line");
+        let image = open("created.rne", text).unwrap();
+        image::decode(&image).unwrap();
+    }
+    assert!(Session::open(&fs::read(path("created.rne")).unwrap(), Unlock::Passphrase("wrong")).is_err());
+    // Converted from the plain fixture, unchanged.
+    let converted = fs::read(path("converted.rne")).unwrap();
+    assert_ne!(converted[8..24], fs::read(path("Desktop.rne")).unwrap()[8..24]);
+    for text in read("converted-secrets.txt").lines() {
+        check(open("converted.rne", text).unwrap(), "First draft");
+    }
+    for text in &lines {
+        assert!(open("converted.rne", text).is_err(), "each Folio has its own credentials");
+    }
+}

@@ -1,0 +1,17 @@
+[package]
+name = "inforno_rne_web"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# A separate, lazily downloaded module for the encryption worker.
+# Plain .rno users never download it.
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+inforno_rne = { path = "../../inforno_rne" }
+getrandom = { version = "0.4", features = ["wasm_js"] }
+wasm-bindgen = "=0.2.128"
+js-sys = "0.3"
+zeroize = "1.9"

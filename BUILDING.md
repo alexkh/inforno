@@ -283,6 +283,11 @@ versions. Browser storage can be cleared or evicted. Use **Download .rno**
 for backups, especially if autosave fails. Wait for the browser to finish
 the download before closing the tab.
 
+Encrypted `.rne` Folios are optional. See [the encrypted Folio notes](inforno_web/RNE.md).
+The browser stores only their containers. The build produces a second, small
+module, `inforno_rne_web`, which the page downloads only when an encrypted
+Folio is created, opened or unlocked. It runs in its own worker.
+
 From the repository root, with a recent stable Rust toolchain, Clang and
 an archiver on PATH, plus Python 3.10 or newer, run
 
@@ -295,7 +300,10 @@ python3 -m http.server 8000 --bind 127.0.0.1 --directory inforno_web/target/site
 ~~~
 
 Use <http://127.0.0.1:8000/inforno/>. If Clang has a versioned name, set
-`CC_wasm32_unknown_unknown` to it. The CLI must match the web lockfile's
+`CC_wasm32_unknown_unknown` to it. If the wasm32 standard library cannot be
+installed, build it from the source of the exact compiler version, linked
+at `$(rustc --print sysroot)/lib/rustlib/src/rust`, and run the build with
+`RUSTC_BOOTSTRAP=1 CARGO_UNSTABLE_BUILD_STD=std,panic_abort`. The CLI must match the web lockfile's
 `wasm-bindgen` version. The build script uses `--release --locked` and
 writes the entire site to `inforno_web/target/site/inforno/`. It does not
 deploy or sign anything. The standalone `cargo xtask check` command checks
@@ -331,9 +339,14 @@ cargo test --release --locked -p inforno_rne
 cargo test --release --workspace --locked --test web_roundtrip -- --include-ignored
 ~~~
 
-This also runs both ignored Chromium tests. The editor test imports a desktop
+This also runs the ignored Chromium tests. The editor test imports a desktop
 fixture, edits a note, reloads, tests a two-tab conflict and reopens a
-download. The native test harness checks the result with `connect_folio_db`,
+download. The encrypted Folio test drives the real interface: it unlocks a
+desktop container, rejects wrong and damaged input, reloads into the locked
+state, replaces credentials, resolves a two-tab conflict, simulates failed
+saves and a stopped worker, scans IndexedDB for plaintext and converts a
+plain Folio. Native code then opens every download. Set `SCREENSHOTS` to a
+folder to keep screenshots. The native test harness checks the result with `connect_folio_db`,
 including model history, presets and custom data. Invalid imports must
 leave the open Folio intact.
 
