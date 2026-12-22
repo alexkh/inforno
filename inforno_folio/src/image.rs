@@ -29,6 +29,10 @@ fn memory(bytes: &[u8]) -> rusqlite::Result<Connection> {
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
     conn.deserialize_read_exact(MAIN_DB, bytes, bytes.len(), false)?;
     conn.pragma_update(None, "foreign_keys", true)?;
+    // The journal of a deserialized database is already in memory. Keep
+    // sorts, temporary tables and VACUUM there too: the desktop's bundled
+    // SQLite otherwise spills them to temporary files.
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
     Ok(conn)
 }
 

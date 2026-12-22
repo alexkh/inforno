@@ -25,6 +25,7 @@ mod key_manager;
 mod model_preset_editor;
 mod security_report;
 mod side_panel;
+mod protect;
 mod state;
 mod top_panel;
 mod realm_config;

@@ -1,0 +1,708 @@
+//! Encrypted Folios in the desktop app: unlocking, autosave, locking,
+//! credentials and explicit plain or encrypted copies. The decrypted Folio is
+//! an in-memory connection; `inforno_core::db::protected` writes the files.
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, mpsc::{Receiver, TryRecvError, channel}},
+    time::{Duration, Instant},
+};
+use eframe::egui;
+use inforno_core::common::FileOp;
+use inforno_core::db::protected::{self, Pending, Protected, ProtectedError};
+use rusqlite::Connection;
+use rust_i18n::t;
+use zeroize::{Zeroize, Zeroizing};
+use crate::state::State;
+
+/// Save this long after the last change. Model replies and typing in quick
+/// succession become one save.
+const QUIET: Duration = Duration::from_secs(2);
+const RETRY: Duration = Duration::from_secs(10);
+
+type SaveResult = Result<(), (bool, String)>;
+
+/// What a failure means to the person, in their language. Never contents.
+pub fn describe(error: &ProtectedError) -> String {
+    use protected::RneError as E;
+    match error {
+        ProtectedError::Conflict => t!("protect_err_conflict").into(),
+        ProtectedError::Rne(E::Authentication) => t!("protect_err_auth").into(),
+        ProtectedError::Rne(E::Credential | E::Passphrase) => t!("protect_err_credential").into(),
+        ProtectedError::Rne(E::Size) => t!("protect_err_size").into(),
+        ProtectedError::Rne(E::Unsupported) => t!("protect_err_newer").into(),
+        ProtectedError::Rne(E::Format) => t!("protect_err_format").into(),
+        ProtectedError::Rne(_) => t!("protect_err_crypto").into(),
+        ProtectedError::Folio(e) => t!("protect_err_folio", detail = e.to_string()).into(),
+        ProtectedError::Io(e) => t!("protect_err_io", detail = e.to_string()).into(),
+        ProtectedError::Sqlite(e) => t!("protect_err_io", detail = e.to_string()).into(),
+    }
+}
+
+fn failure(error: ProtectedError) -> (bool, String) {
+    (matches!(error, ProtectedError::Conflict), describe(&error))
+}
+
+/// The open encrypted Folio and its save state.
+pub struct Protection {
+    folio: Arc<Mutex<Protected>>,
+    /// The connection's change counter when last looked at.
+    seen: u64,
+    /// Bumped on every change. `saved` is the generation on disk.
+    generation: u64,
+    saved: u64,
+    changed: Instant,
+    job: Option<(u64, Receiver<SaveResult>)>,
+    pub problem: Option<String>,
+    /// Another program replaced the file. Autosave stops until Save As.
+    conflict: bool,
+    retry: Option<Instant>,
+    /// The window asked to close and waits for the last save.
+    closing: bool,
+    /// The person chose to quit without saving.
+    discard: bool,
+}
+
+impl Protection {
+    pub fn new(folio: Protected, conn: &Connection) -> Self {
+        Self {
+            folio: Arc::new(Mutex::new(folio)),
+            seen: conn.total_changes(),
+            generation: 0,
+            saved: 0,
+            changed: Instant::now(),
+            job: None,
+            problem: None,
+            conflict: false,
+            retry: None,
+            closing: false,
+            discard: false,
+        }
+    }
+
+    pub fn path(&self) -> PathBuf {
+        self.folio.lock().unwrap().path().to_owned()
+    }
+
+    fn dirty(&self) -> bool {
+        self.generation != self.saved
+    }
+
+    fn observe(&mut self, conn: &Connection) {
+        let changes = conn.total_changes();
+        if changes != self.seen {
+            self.seen = changes;
+            self.touch();
+        }
+    }
+
+    /// Mark a change the counter does not see, such as dropped tables.
+    pub fn touch(&mut self) {
+        self.generation += 1;
+        self.changed = Instant::now();
+    }
+
+    fn finish(&mut self, generation: u64, result: SaveResult) {
+        match result {
+            Ok(()) => {
+                self.saved = generation;
+                self.problem = None;
+                self.retry = None;
+            }
+            Err((conflict, message)) => {
+                self.conflict |= conflict;
+                self.problem = Some(message);
+                self.retry = Some(Instant::now() + RETRY);
+            }
+        }
+    }
+
+    /// Wait for a save in flight. Only for moments that must not race it.
+    fn settle(&mut self) {
+        if let Some((generation, rx)) = self.job.take() {
+            if let Ok(result) = rx.recv() {
+                self.finish(generation, result);
+            }
+        }
+    }
+}
+
+/// The prompt for a locked Folio. The typed text is wiped when it is gone.
+pub struct UnlockPrompt {
+    pub path: PathBuf,
+    pub open: bool,
+    /// Put the cursor in the field once, when the prompt appears.
+    pub focus: bool,
+    text: String,
+    show: bool,
+    error: Option<String>,
+    job: Option<Receiver<Result<(Connection, Protected), String>>>,
+}
+
+impl UnlockPrompt {
+    pub fn new(path: PathBuf) -> Self {
+        Self { path, open: true, focus: true, text: String::new(), show: false, error: None, job: None }
+    }
+}
+
+impl Drop for UnlockPrompt {
+    fn drop(&mut self) {
+        self.text.zeroize();
+    }
+}
+
+enum Purpose {
+    /// Encrypt the open plain Folio into a new file and switch to it.
+    Copy(PathBuf),
+    Code,
+    Recovery,
+}
+
+struct Credentials {
+    purpose: Purpose,
+    pending: Pending,
+    shown: bool,
+    stored: bool,
+}
+
+#[derive(Default)]
+pub struct ProtectUi {
+    pub unlock: Option<UnlockPrompt>,
+    preparing: Option<(Purpose, Receiver<Result<Pending, String>>)>,
+    credentials: Option<Credentials>,
+    confirm_plain: bool,
+    confirm_lock: bool,
+    notice: Option<String>,
+}
+
+fn unsaved_edits(state: &State) -> bool {
+    state.view.open_chats.values().any(|chat| {
+        !chat.draft_note.trim().is_empty() || chat.msg_pool.values().any(|m| m.is_unsaved)
+    })
+}
+
+/// Once per frame: notice changes, autosave, collect results, guard closing.
+pub fn tick(ctx: &egui::Context, state: &mut State) {
+    poll_windows(ctx, state);
+    let close_requested = ctx.input(|i| i.viewport().close_requested());
+    let Some(p) = state.protection.as_mut() else { return };
+    p.observe(&state.view.db_conn);
+    if let Some((generation, rx)) = &p.job {
+        match rx.try_recv() {
+            Ok(result) => {
+                let generation = *generation;
+                p.job = None;
+                p.finish(generation, result);
+            }
+            Err(TryRecvError::Disconnected) => p.job = None,
+            Err(TryRecvError::Empty) => {}
+        }
+    }
+    let now = Instant::now();
+    let due = p.closing || (p.changed + QUIET <= now && p.retry.is_none_or(|t| t <= now));
+    if p.job.is_none() && p.dirty() && !p.conflict && due && !(p.closing && p.problem.is_some()) {
+        match protected::image_of(&mut state.view.db_conn) {
+            Ok(image) => {
+                let (tx, rx) = channel();
+                let folio = p.folio.clone();
+                let ctx = ctx.clone();
+                std::thread::spawn(move || {
+                    let result = folio.lock().unwrap().save(&image).map_err(failure);
+                    let _ = tx.send(result);
+                    ctx.request_repaint();
+                });
+                p.job = Some((p.generation, rx));
+            }
+            Err(e) => p.finish(p.generation, Err(failure(e))),
+        }
+    }
+    if close_requested && !p.discard && (p.dirty() || p.job.is_some()) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        p.closing = true;
+        // One more attempt, unless another program owns the file now: then
+        // the close dialog offers Save As instead.
+        if !p.conflict {
+            p.problem = None;
+            p.retry = None;
+        }
+    }
+    if p.closing && p.job.is_none() && (!p.dirty() || p.discard) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+    if p.dirty() || p.job.is_some() {
+        ctx.request_repaint_after(Duration::from_millis(500));
+    }
+}
+
+/// Save now and wait. Before anything replaces or reopens the Folio.
+pub fn flush(state: &mut State) -> Result<(), String> {
+    let Some(p) = state.protection.as_mut() else { return Ok(()) };
+    p.settle();
+    p.observe(&state.view.db_conn);
+    if p.conflict {
+        return Err(p.problem.clone().unwrap_or_else(|| t!("protect_err_conflict").into()));
+    }
+    if !p.dirty() {
+        return Ok(());
+    }
+    let generation = p.generation;
+    let result = protected::image_of(&mut state.view.db_conn)
+        .and_then(|image| p.folio.lock().unwrap().save(&image))
+        .map_err(failure);
+    p.finish(generation, result.clone());
+    result.map_err(|(_, message)| message)
+}
+
+/// After Clear Folio: save, then rebuild the view on the same connection.
+pub fn cleared(state: &mut State) {
+    if let Some(p) = state.protection.as_mut() {
+        p.touch();
+    }
+    if let Err(message) = flush(state) {
+        state.error_msg = Some(message);
+    }
+    rebuild(state);
+}
+
+fn rebuild(state: &mut State) {
+    let Some(protection) = state.protection.take() else { return };
+    let conn = std::mem::replace(
+        &mut state.view.db_conn,
+        inforno_core::db::open_scratch_folio().expect("an empty Folio in memory always opens"),
+    );
+    let error = state.error_msg.take();
+    let path = protection.path();
+    *state = State::unlocked(state.perma.clone(), path, conn, protection, state.op_tx.clone());
+    state.error_msg = error;
+    state.is_modal_open = state.error_msg.is_some();
+}
+
+/// Save As for an encrypted Folio: write the current state to the new path
+/// with the same credentials and continue there.
+pub fn save_as(state: &mut State, path: &Path) {
+    let Some(p) = state.protection.as_mut() else { return };
+    let path = protected::with_extension(path, protected::EXTENSION);
+    p.settle();
+    p.observe(&state.view.db_conn);
+    let generation = p.generation;
+    let result = protected::image_of(&mut state.view.db_conn)
+        .and_then(|image| p.folio.lock().unwrap().save_as(&path, &image));
+    match result {
+        Ok(()) => {
+            p.conflict = false;
+            p.finish(generation, Ok(()));
+            state.folio = path;
+        }
+        Err(e) => state.error_msg = Some(describe(&e)),
+    }
+}
+
+/// Save a Copy for an encrypted Folio: the current container, same credentials.
+pub fn save_copy(state: &mut State, path: &Path) {
+    let path = protected::with_extension(path, protected::EXTENSION);
+    let result = flush(state).and_then(|()| {
+        std::fs::copy(&state.folio, &path).map(|_| ()).map_err(|e| t!("protect_err_io", detail = e.to_string()).into())
+    });
+    if let Err(message) = result {
+        state.error_msg = Some(message);
+    }
+}
+
+/// The path picked for a plain copy or a new encrypted copy.
+pub fn picked(state: &mut State, op: FileOp, path: &Path) {
+    match op {
+        FileOp::SavePlainCopy => {
+            let path = protected::with_extension(path, "rno");
+            match protected::write_plain(&path, &mut state.view.db_conn) {
+                Ok(()) => state.protect_ui.notice = Some(t!("protect_plain_saved", path = path.display().to_string()).into()),
+                Err(e) => state.error_msg = Some(describe(&e)),
+            }
+        }
+        FileOp::SaveEncryptedCopy => {
+            let path = protected::with_extension(path, protected::EXTENSION);
+            prepare(state, Purpose::Copy(path), protected::new_credentials);
+        }
+        _ => {}
+    }
+}
+
+/// Argon2id takes about a second. Prepare credentials off the UI thread.
+fn prepare(state: &mut State, purpose: Purpose, work: impl FnOnce() -> Result<Pending, ProtectedError> + Send + 'static) {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(work().map_err(|e| describe(&e)));
+    });
+    state.protect_ui.preparing = Some((purpose, rx));
+}
+
+fn prepare_from_folio(state: &mut State, purpose: Purpose) {
+    let Some(p) = state.protection.as_ref() else { return };
+    let folio = p.folio.clone();
+    let recovery = matches!(purpose, Purpose::Recovery);
+    prepare(state, purpose, move || {
+        let folio = folio.lock().unwrap();
+        if recovery { folio.new_recovery() } else { folio.new_code() }
+    });
+}
+
+fn poll_windows(ctx: &egui::Context, state: &mut State) {
+    if let Some((_, rx)) = &state.protect_ui.preparing {
+        match rx.try_recv() {
+            Ok(result) => {
+                let (purpose, _) = state.protect_ui.preparing.take().unwrap();
+                match result {
+                    Ok(pending) => state.protect_ui.credentials = Some(Credentials { purpose, pending, shown: false, stored: false }),
+                    Err(message) => state.error_msg = Some(message),
+                }
+            }
+            Err(TryRecvError::Disconnected) => state.protect_ui.preparing = None,
+            Err(TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(100)),
+        }
+    }
+    let Some(prompt) = state.protect_ui.unlock.as_mut() else { return };
+    let Some(rx) = &prompt.job else { return };
+    let opened = match rx.try_recv() {
+        Ok(Ok(opened)) => opened,
+        Ok(Err(message)) => {
+            prompt.job = None;
+            prompt.error = Some(message);
+            prompt.focus = true;
+            return;
+        }
+        Err(TryRecvError::Disconnected) => {
+            prompt.job = None;
+            return;
+        }
+        Err(TryRecvError::Empty) => {
+            ctx.request_repaint_after(Duration::from_millis(100));
+            return;
+        }
+    };
+    let (conn, folio) = opened;
+    let path = prompt.path.clone();
+    let protection = Protection::new(folio, &conn);
+    *state = State::unlocked(state.perma.clone(), path, conn, protection, state.op_tx.clone());
+}
+
+fn lock(state: &mut State) {
+    match flush(state) {
+        Ok(()) => {
+            let path = state.protection.as_ref().map(Protection::path).unwrap_or_else(|| state.folio.clone());
+            state.reload(Some(path));
+        }
+        Err(message) => state.error_msg = Some(t!("protect_lock_failed", detail = message).into()),
+    }
+}
+
+/// The status next to the Folio menu.
+pub fn status(ui: &mut egui::Ui, state: &State) {
+    if let Some(p) = &state.protection {
+        let (text, color) = match (&p.problem, p.job.is_some() || p.dirty()) {
+            (Some(problem), _) => (format!("🔒 {}", t!("protect_status_failed")), Some((ui.visuals().error_fg_color, problem.clone()))),
+            (None, true) => (format!("🔒 {}", t!("protect_status_saving")), None),
+            (None, false) => (format!("🔒 {}", t!("protect_status_saved")), None),
+        };
+        match color {
+            Some((color, problem)) => { ui.colored_label(color, text).on_hover_text(problem); }
+            None => { ui.label(text).on_hover_text(t!("protect_status_tooltip")); }
+        }
+    } else if state.protect_ui.unlock.is_some() {
+        ui.label(format!("🔒 {}", t!("protect_status_locked")));
+    }
+}
+
+/// Entries for the Folio menu.
+pub fn menu(ui: &mut egui::Ui, state: &mut State) {
+    if state.protection.is_some() {
+        if ui.button(t!("protect_lock_btn")).on_hover_text(t!("protect_lock_tooltip")).clicked() {
+            if unsaved_edits(state) { state.protect_ui.confirm_lock = true } else { lock(state) }
+            ui.close();
+        }
+        if ui.button(t!("protect_new_code_btn")).clicked() {
+            prepare_from_folio(state, Purpose::Code);
+            ui.close();
+        }
+        if ui.button(t!("protect_new_recovery_btn")).clicked() {
+            prepare_from_folio(state, Purpose::Recovery);
+            ui.close();
+        }
+        if ui.button(t!("protect_plain_copy_btn")).clicked() {
+            state.protect_ui.confirm_plain = true;
+            ui.close();
+        }
+    } else if state.protect_ui.unlock.is_some() {
+        if ui.button(t!("protect_unlock_btn")).clicked() {
+            if let Some(prompt) = state.protect_ui.unlock.as_mut() { prompt.open = true; prompt.focus = true; }
+            ui.close();
+        }
+    } else if ui.button(t!("protect_encrypted_copy_btn")).on_hover_text(t!("protect_encrypted_copy_tooltip")).clicked() {
+        save_dialog(state, FileOp::SaveEncryptedCopy, protected::EXTENSION);
+        ui.close();
+    }
+}
+
+fn save_dialog(state: &mut State, op: FileOp, extension: &'static str) {
+    state.pending_file_dialog_op = Some(op);
+    state.file_dialog = egui_file_dialog::FileDialog::new()
+        .default_file_name("")
+        .add_file_filter(
+            "Inforno Folio",
+            egui_file_dialog::Filter::new(move |p: &Path| p.extension().is_some_and(|e| e == extension)),
+        );
+    state.file_dialog.save_file();
+}
+
+fn modal(title: impl Into<egui::WidgetText>) -> egui::Window<'static> {
+    egui::Window::new(title)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+}
+
+fn secret(ui: &mut egui::Ui, value: &str, shown: bool, copy: impl Into<egui::WidgetText>) {
+    ui.horizontal_wrapped(|ui| {
+        let text = if shown { value.to_owned() } else { "•".repeat(value.len().min(24)) };
+        ui.add(egui::Label::new(egui::RichText::new(text).monospace().size(15.0)).wrap());
+    });
+    if ui.button(copy).clicked() {
+        ui.ctx().copy_text(value.to_owned());
+    }
+    ui.add_space(6.0);
+}
+
+/// Every window of this module. Called after the panels.
+pub fn ui_windows(ctx: &egui::Context, state: &mut State) {
+    unlock_window(ctx, state);
+    if state.protect_ui.preparing.is_some() {
+        modal(t!("protect_preparing_title")).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(t!("protect_preparing"));
+            });
+        });
+    }
+    credentials_window(ctx, state);
+    if state.protect_ui.confirm_plain {
+        modal(t!("protect_plain_copy_title")).show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            ui.label(t!("protect_plain_copy_warning"));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button(t!("protect_cancel")).clicked() {
+                    state.protect_ui.confirm_plain = false;
+                }
+                if ui.button(t!("protect_plain_copy_confirm")).clicked() {
+                    state.protect_ui.confirm_plain = false;
+                    save_dialog(state, FileOp::SavePlainCopy, "rno");
+                }
+            });
+        });
+    }
+    if state.protect_ui.confirm_lock {
+        modal(t!("protect_lock_btn")).show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            ui.label(t!("protect_lock_unsaved"));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button(t!("protect_keep_editing")).clicked() {
+                    state.protect_ui.confirm_lock = false;
+                }
+                if ui.button(t!("protect_lock_anyway")).clicked() {
+                    state.protect_ui.confirm_lock = false;
+                    lock(state);
+                }
+            });
+        });
+    }
+    close_window(ctx, state);
+    if let Some(notice) = state.protect_ui.notice.clone() {
+        modal(t!("protect_notice_title")).show(ctx, |ui| {
+            ui.set_max_width(460.0);
+            ui.label(notice);
+            if ui.button("OK").clicked() {
+                state.protect_ui.notice = None;
+            }
+        });
+    }
+}
+
+fn unlock_window(ctx: &egui::Context, state: &mut State) {
+    let Some(prompt) = state.protect_ui.unlock.as_mut() else { return };
+    if !prompt.open {
+        return;
+    }
+    let busy = prompt.job.is_some();
+    let mut submit = false;
+    modal(t!("protect_unlock_title")).show(ctx, |ui| {
+        ui.set_max_width(460.0);
+        let name = prompt.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        ui.label(egui::RichText::new(name).strong());
+        ui.add_space(6.0);
+        ui.label(t!("protect_credential_label"));
+        let field = ui.add_enabled(!busy, egui::TextEdit::singleline(&mut prompt.text)
+            .password(!prompt.show)
+            .hint_text(t!("protect_credential_hint"))
+            .desired_width(420.0));
+        if std::mem::take(&mut prompt.focus) {
+            field.request_focus();
+        }
+        submit = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        ui.checkbox(&mut prompt.show, t!("protect_show"));
+        if let Some(error) = &prompt.error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.add_enabled(!busy, egui::Button::new(t!("protect_cancel"))).clicked() {
+                prompt.open = false;
+                prompt.text.zeroize();
+                prompt.error = None;
+            }
+            if busy {
+                ui.spinner();
+                ui.label(t!("protect_unlocking"));
+            } else if ui.button(t!("protect_unlock_submit")).clicked() {
+                submit = true;
+            }
+        });
+    });
+    if submit && !busy && !prompt.text.trim().is_empty() {
+        let text = Zeroizing::new(std::mem::take(&mut prompt.text));
+        let path = prompt.path.clone();
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(Protected::open(&path, &text).map_err(|e| describe(&e)));
+            ctx.request_repaint();
+        });
+        prompt.error = None;
+        prompt.job = Some(rx);
+    }
+}
+
+fn credentials_window(ctx: &egui::Context, state: &mut State) {
+    let Some(window) = state.protect_ui.credentials.as_mut() else { return };
+    let title = match window.purpose {
+        Purpose::Copy(_) => t!("protect_new_folio_title"),
+        Purpose::Code => t!("protect_new_code_title"),
+        Purpose::Recovery => t!("protect_new_recovery_title"),
+    };
+    let mut decision = None;
+    modal(title).show(ctx, |ui| {
+        ui.set_max_width(520.0);
+        if matches!(window.purpose, Purpose::Copy(_)) {
+            ui.label(t!("protect_what_it_protects"));
+            ui.add_space(4.0);
+        }
+        ui.label(t!("protect_not_kept"));
+        ui.add_space(8.0);
+        let secrets = &window.pending.secrets;
+        if let Some(code) = &secrets.code {
+            ui.strong(t!("protect_code_heading"));
+            secret(ui, code, window.shown, t!("protect_copy_code"));
+        }
+        if let (Some(rnekey), Some(words)) = (&secrets.rnekey, &secrets.words) {
+            ui.strong(t!("protect_recovery_heading"));
+            ui.small(t!("protect_recovery_note"));
+            secret(ui, rnekey, window.shown, t!("protect_copy_key"));
+            secret(ui, words, window.shown, t!("protect_copy_words"));
+            ui.small(t!("protect_not_wallet"));
+        }
+        ui.add_space(6.0);
+        let toggle = if window.shown { t!("protect_hide") } else { t!("protect_show") };
+        if ui.button(toggle).clicked() {
+            window.shown = !window.shown;
+        }
+        let stored = match window.purpose {
+            Purpose::Copy(_) => t!("protect_stored_both"),
+            Purpose::Code => t!("protect_stored_code"),
+            Purpose::Recovery => t!("protect_stored_recovery"),
+        };
+        ui.checkbox(&mut window.stored, stored);
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.button(t!("protect_cancel")).clicked() {
+                decision = Some(false);
+            }
+            if ui.add_enabled(window.stored, egui::Button::new(t!("protect_continue"))).clicked() {
+                decision = Some(true);
+            }
+        });
+    });
+    match decision {
+        Some(false) => state.protect_ui.credentials = None,
+        Some(true) => {
+            let window = state.protect_ui.credentials.take().unwrap();
+            apply(state, window.purpose, window.pending);
+        }
+        None => {}
+    }
+}
+
+fn apply(state: &mut State, purpose: Purpose, pending: Pending) {
+    match purpose {
+        Purpose::Copy(path) => {
+            let plain = state.folio.clone();
+            let result = protected::memory_copy(&mut state.view.db_conn).and_then(|mut conn| {
+                let folio = Protected::create(&path, pending, &mut conn)?;
+                Ok((conn, folio))
+            });
+            match result {
+                Ok((conn, folio)) => {
+                    let protection = Protection::new(folio, &conn);
+                    *state = State::unlocked(state.perma.clone(), path, conn, protection, state.op_tx.clone());
+                    state.protect_ui.notice = Some(t!("protect_copy_done", path = plain.display().to_string()).into());
+                }
+                Err(e) => state.error_msg = Some(describe(&e)),
+            }
+        }
+        Purpose::Code | Purpose::Recovery => {
+            let Some(p) = state.protection.as_mut() else { return };
+            p.settle();
+            p.observe(&state.view.db_conn);
+            let generation = p.generation;
+            let result = protected::image_of(&mut state.view.db_conn)
+                .and_then(|image| p.folio.lock().unwrap().apply(pending, &image));
+            match result {
+                Ok(()) => {
+                    p.finish(generation, Ok(()));
+                    state.protect_ui.notice = Some(t!("protect_credentials_saved").into());
+                }
+                Err(e) => state.error_msg = Some(describe(&e)),
+            }
+        }
+    }
+}
+
+/// The window is closing but the last save failed or conflicts.
+fn close_window(ctx: &egui::Context, state: &mut State) {
+    let Some(p) = state.protection.as_mut() else { return };
+    if !p.closing || p.job.is_some() || p.problem.is_none() {
+        return;
+    }
+    let problem = p.problem.clone().unwrap_or_default();
+    let mut action = None;
+    modal(t!("protect_close_title")).show(ctx, |ui| {
+        ui.set_max_width(460.0);
+        ui.label(problem);
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(t!("protect_keep_editing")).clicked() { action = Some(0); }
+            if ui.button(t!("protect_try_again")).clicked() { action = Some(1); }
+            if ui.button(t!("menu_folio_save_as_btn")).clicked() { action = Some(2); }
+            if ui.button(egui::RichText::new(t!("protect_quit_discard")).color(ui.visuals().error_fg_color)).clicked() { action = Some(3); }
+        });
+    });
+    match action {
+        Some(0) => { p.closing = false; }
+        // A conflict stays a conflict: the core refuses to overwrite.
+        Some(1) => { p.problem = None; p.retry = None; }
+        Some(2) => {
+            p.closing = false;
+            state.pending_file_dialog_op = Some(FileOp::SaveAs);
+            state.file_dialog = egui_file_dialog::FileDialog::new().default_file_name("");
+            state.file_dialog.save_file();
+        }
+        Some(3) => { p.discard = true; ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
+        _ => {}
+    }
+}

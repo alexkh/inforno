@@ -41,6 +41,7 @@ serde_json = "1.0.150"
 strum = { version = "0.28.0", features = ["derive"] }
 tokio-stream = { version = "0.1.18", features = ["io-util"] }
 rust-i18n = "3.1.5"
+zeroize = "1.9"
 futures-util = "0.3.32"
 msix = "0.4.0"
 regex = "1.12.4"

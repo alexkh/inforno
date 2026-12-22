@@ -33,10 +33,11 @@ argon2 = "0.6.0"
 getrandom = "0.4.3"
 hex = "0.4.3"
 tempfile = "3.27.0"
+inforno_rne = { path = "../inforno_rne" }
+zeroize = "1.9"
 vaultorno_client = { path = "../vaultorno_client" }
 
 [dev-dependencies]
-inforno_rne = { path = "../inforno_rne" }
 # FakeSealer and FakeClock, for api_keys' tests. Resolver 3 keeps this
 # feature out of normal builds, so the fakes never reach a release.
 vaultorno_client = { path = "../vaultorno_client", features = ["testing"] }

@@ -50,7 +50,7 @@ def run(browser, url):
     context = browser.new_context(viewport={"width": 1320, "height": 900}, locale="en")
     page = open_page(context, url)
     page.set_input_files("#file", original)
-    page.wait_for_function("document.querySelector('#current').textContent === 'Notebook'")
+    page.wait_for_selector("#current:text-is('Notebook')")  # the CSP forbids eval
     ready(page)
     other = open_page(context, url)
     page.bring_to_front()
@@ -71,7 +71,7 @@ def run(browser, url):
     download(other, output.with_name("unchanged.rno"), "Revised")
     page.bring_to_front()
     page.set_input_files("#file", output)
-    page.wait_for_function("document.querySelector('#current').textContent === 'Downloaded'")
+    page.wait_for_selector("#current:text-is('Downloaded')")  # the CSP forbids eval
     ready(page)
     download(page, output.with_name("again.rno"), "Revised")
     for data, reason in [(b"not sqlite", "not an Inforno Folio"),

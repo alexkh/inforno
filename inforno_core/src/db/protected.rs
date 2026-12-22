@@ -1,0 +1,279 @@
+//! Encrypted Folios on disk (`.rne`, see `inforno_rne/FORMAT.md`).
+//!
+//! The decrypted Folio lives only in an in-memory SQLite connection, whose
+//! journal and temporary storage stay in memory. A file only ever receives a
+//! complete container, written beside it and atomically renamed over it.
+//! Plaintext is never created at an `.rne` path.
+use std::{
+    fs::{self, File},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+};
+use inforno_folio::image::{self, OpenError};
+use inforno_rne::{MAX_FILE, Session, credential};
+pub use inforno_rne::Error as RneError;
+use rusqlite::Connection;
+use zeroize::Zeroizing;
+
+pub const EXTENSION: &str = "rne";
+const MAGIC: &[u8; 4] = b"RNE\0";
+/// Temporary files are written beside the destination and end with this.
+const TEMPORARY: &str = ".inforno-tmp";
+
+#[derive(Debug, thiserror::Error)]
+pub enum ProtectedError {
+    #[error("{0}")]
+    Io(#[from] io::Error),
+    #[error("{0}")]
+    Rne(#[from] inforno_rne::Error),
+    #[error("{0}")]
+    Folio(#[from] OpenError),
+    #[error("{0}")]
+    Sqlite(#[from] rusqlite::Error),
+    /// Someone else replaced the file since it was opened or last saved.
+    #[error("another program changed the file since it was opened")]
+    Conflict,
+}
+
+type Result<T> = std::result::Result<T, ProtectedError>;
+
+/// An `.rne` name, or a file that starts like a container.
+pub fn is_encrypted(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION)) || {
+        let mut start = [0; 4];
+        File::open(path).and_then(|mut f| f.read_exact(&mut start)).is_ok() && &start == MAGIC
+    }
+}
+
+/// `path` with the given extension, unless it already has it.
+pub fn with_extension(path: &Path, extension: &str) -> PathBuf {
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case(extension)) {
+        path.to_owned()
+    } else {
+        let mut name = path.as_os_str().to_owned();
+        name.push(".");
+        name.push(extension);
+        PathBuf::from(name)
+    }
+}
+
+/// New credentials, shown once. Inforno never stores them.
+#[derive(Default)]
+pub struct Secrets {
+    pub code: Option<Zeroizing<String>>,
+    pub rnekey: Option<Zeroizing<String>>,
+    pub words: Option<Zeroizing<String>>,
+}
+
+impl Secrets {
+    fn recovery(key: &[u8; 32]) -> Self {
+        Self {
+            code: None,
+            rnekey: Some(credential::recovery_code(key)),
+            words: Some(credential::recovery_words(key)),
+        }
+    }
+}
+
+/// A session with new credentials. It replaces nothing until a container
+/// saved with it has been stored, so cancelling changes nothing.
+pub struct Pending {
+    session: Session,
+    pub secrets: Secrets,
+}
+
+/// A new Folio key with a fresh access code and recovery key. Runs Argon2id.
+pub fn new_credentials() -> Result<Pending> {
+    let code = credential::access_code()?;
+    let (session, key) = Session::create(&code)?;
+    let mut secrets = Secrets::recovery(&key);
+    secrets.code = Some(code);
+    Ok(Pending { session, secrets })
+}
+
+/// Read a container without allocating more than the format allows.
+fn read_container(path: &Path) -> Result<Vec<u8>> {
+    let file = File::open(path)?;
+    if file.metadata()?.len() > MAX_FILE as u64 {
+        return Err(inforno_rne::Error::Size.into());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE as u64 + 1).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// The payload nonce. Every save draws a fresh one, so it names one save.
+fn stamp(file: &[u8]) -> [u8; 24] {
+    let mut stamp = [0; 24];
+    if let Some(bytes) = file.get(192..216) {
+        stamp.copy_from_slice(bytes);
+    }
+    stamp
+}
+
+fn stamp_on_disk(path: &Path) -> Result<Option<[u8; 24]>> {
+    let mut head = Vec::with_capacity(256);
+    match File::open(path) {
+        Ok(file) => file.take(256).read_to_end(&mut head)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    Ok(Some(stamp(&head)))
+}
+
+fn temporary_prefix(path: &Path) -> io::Result<String> {
+    let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    Ok(format!(".{}.", name.to_string_lossy()))
+}
+
+fn directory(path: &Path) -> &Path {
+    path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."))
+}
+
+/// Write `bytes` beside `path`, sync, rename over `path` and sync the folder.
+/// A crash leaves either the old file or the new one, never a mix. A new
+/// file is private to the user; a replaced one keeps its permissions. The
+/// temporary file is removed on failure.
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let dir = directory(path);
+    let mut file = tempfile::Builder::new()
+        .prefix(&temporary_prefix(path)?)
+        .suffix(TEMPORARY)
+        .tempfile_in(dir)?;
+    if let Ok(existing) = fs::metadata(path) {
+        file.as_file().set_permissions(existing.permissions())?;
+    }
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    file.persist(path).map_err(|e| e.error)?;
+    #[cfg(unix)]
+    {
+        // Some file systems cannot sync a folder. The rename has happened.
+        if let Ok(folder) = File::open(dir) {
+            let _ = folder.sync_all();
+        }
+    }
+    Ok(())
+}
+
+/// Remove temporary files an interrupted save left beside `path`. They only
+/// ever hold complete containers or plain copies the user asked for.
+fn sweep(path: &Path) {
+    let Ok(prefix) = temporary_prefix(path) else { return };
+    let Ok(entries) = fs::read_dir(directory(path)) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with(&prefix) && name.ends_with(TEMPORARY) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// A plain `.rno` copy of an open Folio, written atomically. Only on request.
+pub fn write_plain(path: &Path, conn: &mut Connection) -> Result<()> {
+    let image = Zeroizing::new(image::encode(conn)?);
+    atomic_write(path, &image)?;
+    Ok(())
+}
+
+/// The complete image of an open Folio, wiped from memory when dropped.
+pub fn image_of(conn: &mut Connection) -> Result<Zeroizing<Vec<u8>>> {
+    Ok(Zeroizing::new(image::encode(conn)?))
+}
+
+/// A validated in-memory copy of any open Folio, for an encrypted copy.
+pub fn memory_copy(conn: &mut Connection) -> Result<Connection> {
+    let image = Zeroizing::new(image::encode(conn)?);
+    Ok(image::decode(&image)?)
+}
+
+/// The unlocked `.rne` file behind an in-memory Folio.
+pub struct Protected {
+    path: PathBuf,
+    session: Session,
+    /// Which save is on disk, as far as this process knows.
+    stamp: Option<[u8; 24]>,
+}
+
+impl Protected {
+    /// Decrypt `path` with an access code or either spelling of its recovery
+    /// key. The image is validated before a connection is returned.
+    pub fn open(path: &Path, text: &str) -> Result<(Connection, Self)> {
+        let file = read_container(path)?;
+        let credential = credential::parse(text)?;
+        let (session, plain) = Session::open(&file, credential.unlock())?;
+        let conn = image::decode(&plain)?;
+        drop(plain);
+        sweep(path);
+        let stamp = Some(stamp(&file));
+        Ok((conn, Self { path: path.to_owned(), session, stamp }))
+    }
+
+    /// Encrypt an in-memory Folio into a new file at `path`.
+    pub fn create(path: &Path, pending: Pending, conn: &mut Connection) -> Result<Self> {
+        let image = Zeroizing::new(image::encode(conn)?);
+        let file = pending.session.save(&image)?;
+        atomic_write(path, &file)?;
+        Ok(Self { path: path.to_owned(), session: pending.session, stamp: Some(stamp(&file)) })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn check(&self) -> Result<()> {
+        match (stamp_on_disk(&self.path)?, self.stamp) {
+            (Some(on_disk), Some(ours)) if on_disk != ours => Err(ProtectedError::Conflict),
+            _ => Ok(()),
+        }
+    }
+
+    /// Save a complete image. Refuses if another program replaced the file.
+    pub fn save(&mut self, image: &[u8]) -> Result<()> {
+        self.check()?;
+        self.stamp = Some(store(&self.session, &self.path, image)?);
+        Ok(())
+    }
+
+    /// Save to `path` and continue there. The old file is removed only if
+    /// it still holds this process's last save, as a move would.
+    pub fn save_as(&mut self, path: &Path, image: &[u8]) -> Result<()> {
+        let stamp = store(&self.session, path, image)?;
+        if self.path != path && self.check().is_ok() {
+            let _ = fs::remove_file(&self.path);
+        }
+        self.path = path.to_owned();
+        self.stamp = Some(stamp);
+        Ok(())
+    }
+
+    /// The same Folio with a new access code. Runs Argon2id.
+    pub fn new_code(&self) -> Result<Pending> {
+        let code = credential::access_code()?;
+        let session = self.session.with_passphrase(&code)?;
+        Ok(Pending { session, secrets: Secrets { code: Some(code), ..Default::default() } })
+    }
+
+    /// The same Folio with a new recovery key.
+    pub fn new_recovery(&self) -> Result<Pending> {
+        let (session, key) = self.session.with_new_recovery()?;
+        Ok(Pending { session, secrets: Secrets::recovery(&key) })
+    }
+
+    /// Store a save made with new credentials, then use them from now on.
+    pub fn apply(&mut self, pending: Pending, image: &[u8]) -> Result<()> {
+        self.check()?;
+        self.stamp = Some(store(&pending.session, &self.path, image)?);
+        self.session = pending.session;
+        Ok(())
+    }
+}
+
+fn store(session: &Session, path: &Path, image: &[u8]) -> Result<[u8; 24]> {
+    let file = session.save(image)?;
+    atomic_write(path, &file)?;
+    Ok(stamp(&file))
+}
+
+#[cfg(test)]
+mod tests;

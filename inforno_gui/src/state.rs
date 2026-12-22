@@ -181,6 +181,10 @@ pub struct State {
     pub converted_folio_notice: Option<crate::folio_convert::ConvertedFolioNotice>,
     /// "Delete…" on a chat: what it would delete, then what it did.
     pub delete_chat_window: Option<crate::side_panel::DeleteChatWindow>,
+    /// The open encrypted Folio, decrypted in memory. None for a plain one.
+    pub protection: Option<crate::protect::Protection>,
+    /// Unlock prompt, credentials and confirmations for encrypted Folios.
+    pub protect_ui: crate::protect::ProtectUi,
 }
 
 impl State {
@@ -190,6 +194,26 @@ impl State {
         permanent: Arc<MyAppPermanent>,
         new_folio: Option<PathBuf>,
         op_tx: Sender<FileOpMsg>
+    ) -> Self {
+        Self::build(permanent, new_folio, op_tx, None)
+    }
+
+    /// An unlocked encrypted Folio: its in-memory connection and its file.
+    pub fn unlocked(
+        permanent: Arc<MyAppPermanent>,
+        path: PathBuf,
+        conn: rusqlite::Connection,
+        protection: crate::protect::Protection,
+        op_tx: Sender<FileOpMsg>,
+    ) -> Self {
+        Self::build(permanent, Some(path), op_tx, Some((conn, protection)))
+    }
+
+    fn build(
+        permanent: Arc<MyAppPermanent>,
+        new_folio: Option<PathBuf>,
+        op_tx: Sender<FileOpMsg>,
+        unlocked: Option<(rusqlite::Connection, crate::protect::Protection)>,
     ) -> Self {
         let is_home = new_folio.is_none();
         let mut openr_model_names: Vec<String> = vec![];
@@ -204,8 +228,22 @@ impl State {
         let mut legacy_folio = None;
         let mut folio_unavailable = None;
         let scratch = || open_scratch_folio().expect("an empty Folio in memory always opens");
-        let (conn, folio) = match folio_or_home_path(&new_folio) {
-            Ok(path) => match connect_folio_db(&path) {
+        let mut protection = None;
+        let mut protect_ui = crate::protect::ProtectUi::default();
+        let (conn, folio) = match (unlocked, folio_or_home_path(&new_folio)) {
+            (Some((conn, unlocked)), _) => {
+                let path = unlocked.path();
+                protection = Some(unlocked);
+                (conn, path)
+            }
+            // Never hand an encrypted file to SQLite. Ask for its code instead.
+            (None, Ok(path)) if inforno_core::db::protected::is_encrypted(&path) => {
+                folio_unavailable = Some(rust_i18n::t!("protect_banner_locked",
+                    path = path.display().to_string()).into());
+                protect_ui.unlock = Some(crate::protect::UnlockPrompt::new(path.clone()));
+                (scratch(), path)
+            }
+            (None, Ok(path)) => match connect_folio_db(&path) {
                 Ok(conn) => (conn, path),
                 Err(MyError::LegacyFolio(version)) => {
                     folio_unavailable = Some(format!(
@@ -234,7 +272,7 @@ impl State {
                     (scratch(), path)
                 }
             },
-            Err(e) => {
+            (None, Err(e)) => {
                 eprintln!("Error finding the Home Folio: {}", e);
                 folio_unavailable = Some(format!("Couldn't find where the Home Folio goes: {}.", e));
                 (scratch(), PathBuf::new())
@@ -527,6 +565,8 @@ impl State {
             folio_unavailable,
             converted_folio_notice: None,
             delete_chat_window: None,
+            protection,
+            protect_ui,
         }
     }
 
@@ -534,6 +574,12 @@ impl State {
     /// Useful if you want to refresh DB connections or reload API keys
     /// without restarting the application.
     pub fn reload(&mut self, folio: Option<PathBuf>) {
+        // An encrypted Folio exists only in memory. Save it first, or stay.
+        if let Err(message) = crate::protect::flush(self) {
+            self.error_msg = Some(rust_i18n::t!("protect_reload_failed", detail = message).into());
+            self.is_modal_open = true;
+            return;
+        }
         *self = Self::new(self.perma.clone(), folio, self.op_tx.clone());
     }
 }
@@ -690,6 +736,7 @@ impl eframe::App for MyApp {
 
         let state = &mut self.state;
 
+
         // Generate our Tile Map ---
         state.view.update_tile_labels();
 
@@ -708,6 +755,26 @@ impl eframe::App for MyApp {
                         state.reload(file_op_msg.path);
                     }
                 },
+                FileOp::SaveAs if state.protection.is_some() => {
+                    if let (false, Some(path)) = (file_op_msg.cancelled, &file_op_msg.path) {
+                        crate::protect::save_as(state, path);
+                    }
+                }
+                FileOp::SaveCopy if state.protection.is_some() => {
+                    if let (false, Some(path)) = (file_op_msg.cancelled, &file_op_msg.path) {
+                        crate::protect::save_copy(state, path);
+                    }
+                }
+                FileOp::SavePlainCopy | FileOp::SaveEncryptedCopy => {
+                    if let (false, Some(path)) = (file_op_msg.cancelled, &file_op_msg.path) {
+                        crate::protect::picked(state, file_op_msg.op.clone(), path);
+                    }
+                }
+                FileOp::Clear if state.protection.is_some() => {
+                    if !file_op_msg.cancelled {
+                        crate::protect::cleared(state);
+                    }
+                }
                 FileOp::SaveAs => {
                     // "Save As window dialog" closed
                     if !file_op_msg.cancelled {
@@ -1089,6 +1156,9 @@ impl eframe::App for MyApp {
 
         crate::folio_convert::ui_legacy_folio_prompt(&ctx, state);
         crate::folio_convert::ui_converted_folio_notice(&ctx, state);
+        crate::protect::ui_windows(&ctx, state);
+        // Last, so this frame's edits are seen: autosave, guard closing.
+        crate::protect::tick(&ctx, state);
 
         // Realm Folio Initialization Modal. Only ever shown, never triggered
         // automatically: a Realm with no resolvable `folios:` entry is

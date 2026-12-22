@@ -59,12 +59,38 @@ browser and on any domain.
 
 ## Desktop
 
-Stage 4.2.3 opens `.rne` files into an in-memory SQLite connection with
-`temp_store=MEMORY`, saves complete containers atomically beside the
-destination and never creates plaintext at an `.rne` path. The Home Folio
-stays `.rno`. "Save an encrypted copy" and "Save a plain copy" convert
-explicitly. Opening a downloaded `.rne` keeps it encrypted unless the user
-chooses a plain copy.
+`inforno_core::db::protected` opens an `.rne` file into an in-memory SQLite
+connection. Its journal is in memory and `temp_store=MEMORY` keeps sorts,
+temporary tables and VACUUM there too. `connect_folio_db` refuses any `.rne`
+name or container, so SQLite never creates plaintext at that path.
+`inforno_gui/src/protect.rs` holds the interface.
+
+- Opening an encrypted path from Open, `--folio` or a Realm shows a locked
+  banner and the unlock prompt. Argon2id runs off the UI thread. Cancelling
+  writes nothing.
+- Autosave notices changes through `total_changes()` and saves two seconds
+  after the last one, on a background thread. A save writes a complete
+  container to a temporary file beside the destination, syncs it, renames
+  it over the file and syncs the folder. A new file is private to the user,
+  a replaced one keeps its permissions. Leftover temporary files from an
+  interrupted save are removed the next time the Folio opens.
+- Each save checks that the file still holds this process's last save. If
+  another program replaced it, autosave stops and the status says why. Save
+  As keeps both versions.
+- Reloading, opening another Folio, switching Realms and locking save first
+  and stay if saving fails. Closing the window waits for the last save. If
+  it fails, a dialog offers to retry, Save As or quit without saving.
+- Clear Folio keeps working on the in-memory connection and saves.
+- Save As writes the current state with the same credentials and continues
+  there. The old file is removed only if it still holds the last save.
+- New access codes and recovery keys take effect only once a container
+  saved with them is stored. Cancelling changes nothing.
+- "Save a plain copy" asks first. "Save an encrypted copy" encrypts a plain
+  Folio into a new `.rne` and opens it, leaving the plain file unchanged.
+- The Home Folio stays `.rno`. Opening a downloaded `.rne` keeps it
+  encrypted unless the user chooses a plain copy.
+- The decrypted Folio can be swapped to disk like any memory of the app.
+  Drafts that are not yet notes are not saved, as with `.rno` files.
 
 ## Later slots
 

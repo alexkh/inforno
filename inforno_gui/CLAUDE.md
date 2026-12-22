@@ -77,7 +77,9 @@ Neither crate may depend on Realms, FUSE, vaultorno, tokio, ollama-rs or openrou
 - `ChatQue`, `ChatStreamEvent`, `FileOp` / `FileOpMsg`: `run_chat_stream_router` sends a query to the backend its preset's `ChatRouter` names. A `Manual` preset sends nothing anywhere
 - Conversions to the Ollama and OpenRouter message types (`WireRole`, `WireMessages`); note cells never reach a model
 
-**`db/mod.rs`**: where Folios live on disk, and opening them (`connect_folio_db`)
+**`db/mod.rs`**: where Folios live on disk, and opening them (`connect_folio_db`, which refuses encrypted `.rne` files)
+
+**`db/protected.rs`**: encrypted `.rne` Folios. `Protected::open` decrypts into an in-memory connection; `save` writes complete containers atomically and refuses with `Conflict` if another program replaced the file; `new_code`, `new_recovery` and `apply` replace credentials only once stored. `inforno_web/RNE.md` has the rules
 
 **`db/migrate.rs`**
 - Converts older Folios (version 2, and development builds of version 3) to the current format
@@ -125,6 +127,8 @@ Neither crate may depend on Realms, FUSE, vaultorno, tokio, ollama-rs or openrou
 **Panels**: `top_panel.rs`, `side_panel.rs` (chat list), `bottom_panel.rs` (prompt, talkers, `submit_prompt`)
 
 **Windows**: `key_manager.rs`, `model_preset_editor.rs`, `talker_config.rs`, `realm_config.rs`, `workflow_editor.rs` (ComfyUI workflows), `folio_convert.rs`, `security_report.rs`
+
+**`protect.rs`**: encrypted Folios. `State::protection` is `Some` while an `.rne` is unlocked; its connection is in memory, so nothing reaches the file until `tick` (at the end of each frame) or `flush` saves it. Anything that replaces the State goes through `State::reload`, which flushes first; `State::unlocked` builds a State around an unlocked connection
 
 **Helpers**: `image_guard.rs` (which local image files may load), `autocomplete.rs`
 
@@ -201,6 +205,7 @@ Neither crate may depend on Realms, FUSE, vaultorno, tokio, ollama-rs or openrou
 - **Save As** (`FileOp::SaveAs`): Move current Folio to new location
 - **Save Copy** (`FileOp::SaveCopy`): Duplicate Folio file
 - Also `Clear` (Clear Folio), `Attach` (files for the prompt), `ExportChat` (Markdown), `ExportNotebook` (`.ron`), and `OpenEditor` / `OpenMerge` with their `...Right` variants for the right pane
+- `SavePlainCopy` and `SaveEncryptedCopy` (`protect.rs`). For an unlocked `.rne`, `SaveAs`, `SaveCopy` and `Clear` work on the in-memory Folio instead of the file
 - Uses `egui-file-dialog` crate for file dialogs (`state.file_dialog`)
 - File ops sent as `FileOpMsg` via channel (`op_tx`) to avoid blocking UI thread
 

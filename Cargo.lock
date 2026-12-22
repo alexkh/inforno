@@ -4303,6 +4303,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tracing-tracy",
+ "zeroize",
 ]
 
 [[package]]
@@ -4340,6 +4341,7 @@ dependencies = [
  "tracing",
  "vaultorno_client",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

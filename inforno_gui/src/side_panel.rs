@@ -182,7 +182,8 @@ pub fn ui_side_panel(ui: &mut egui::Ui, state: &mut State) {
 
                                     ui.separator();
 
-                                    if ui.add(egui::Button::new(egui::RichText::new(t!("export_chat_btn"))).frame(false)).on_hover_text(egui::RichText::new(t!("export_chat_tooltip")).heading()).clicked() {
+                                    let plain_note = if state.protection.is_some() { format!("\n{}", t!("protect_export_plain")) } else { String::new() };
+                                    if ui.add(egui::Button::new(egui::RichText::new(t!("export_chat_btn"))).frame(false)).on_hover_text(egui::RichText::new(format!("{}{}", t!("export_chat_tooltip"), plain_note)).heading()).clicked() {
                                         if let Ok(markdown) = export_chat_to_markdown(&state.view.db_conn, db_chat.id, &state.view.presets) {
                                             // Trigger the native egui dialog for saving
                                             state.pending_file_dialog_op = Some(inforno_core::common::FileOp::ExportChat);
@@ -205,7 +206,7 @@ pub fn ui_side_panel(ui: &mut egui::Ui, state: &mut State) {
                                         ui.close();
                                     }
 
-                                    if ui.add(egui::Button::new(egui::RichText::new("Export Notebook")).frame(false)).on_hover_text(egui::RichText::new("Export as a raw Rhai Notebook v2").heading()).clicked() {
+                                    if ui.add(egui::Button::new(egui::RichText::new("Export Notebook")).frame(false)).on_hover_text(egui::RichText::new(format!("Export as a raw Rhai Notebook v2{}", plain_note)).heading()).clicked() {
                                         if let Ok(ron_data) = inforno_core::db::export_notebook_to_ron(&state.view.db_conn, db_chat.id, &state.view.presets) {
                                             state.pending_file_dialog_op = Some(inforno_core::common::FileOp::ExportNotebook);
                                             state.pending_export_content = Some(ron_data);

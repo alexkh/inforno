@@ -85,6 +85,8 @@ pub enum MyError {
     OutdatedFolio,
     #[error("Folio Conversion Error: {0}")]
     FolioConvert(String),
+    #[error("Encrypted Folio: this file needs its access code or recovery key")]
+    EncryptedFolio,
 }
 
 /// Who a message is from. The Folio stores it by its short code

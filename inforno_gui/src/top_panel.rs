@@ -186,7 +186,7 @@ pub fn ui_top_panel(ui: &mut egui::Ui, state: &mut State) {
                         .add_file_filter(
                             "Inforno Folio",
                             egui_file_dialog::Filter::new(|p: &std::path::Path| {
-                                p.extension().is_some_and(|ext| ext == "rno")
+                                p.extension().is_some_and(|ext| ext == "rno" || ext == "rne")
                             })
                         );
                     state.file_dialog.pick_file();
@@ -225,6 +225,10 @@ pub fn ui_top_panel(ui: &mut egui::Ui, state: &mut State) {
 
                 ui.separator();
 
+                crate::protect::menu(ui, state);
+
+                ui.separator();
+
                 if ui.button(egui::RichText::new(t!("menu_folio_clear")).color(ui.visuals().error_fg_color)).clicked() {
                     let _ = reset_folio_db(&state.view.db_conn);
                     let tx_clone = state.op_tx.clone();
@@ -243,6 +247,8 @@ pub fn ui_top_panel(ui: &mut egui::Ui, state: &mut State) {
                 .strong()
                 .heading()
             );
+
+            crate::protect::status(ui, state);
 
             #[cfg(target_os = "linux")]
             {

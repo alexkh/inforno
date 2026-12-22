@@ -66,6 +66,12 @@ pub fn ui_folio_banner(ui: &mut egui::Ui, state: &mut State) {
                 ui.visuals().error_fg_color,
                 format!("{} Nothing you do now is saved.", reason),
             );
+            if let Some(prompt) = state.protect_ui.unlock.as_mut() {
+                if !prompt.open && ui.button(rust_i18n::t!("protect_unlock_btn")).clicked() {
+                    prompt.open = true;
+                    prompt.focus = true;
+                }
+            }
             if let Some(prompt) = state.legacy_folio.as_mut() {
                 if !prompt.open && ui.button("Convert…").clicked() {
                     prompt.open = true;
