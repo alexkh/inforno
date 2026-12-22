@@ -344,6 +344,15 @@ fn prepare_from_folio(state: &mut State, purpose: Purpose) {
     });
 }
 
+/// File > Open is provisional. Flush before reading (the selected path
+/// could be our own), then check again when the background job finishes.
+pub fn open_candidate(state: &mut State, path: PathBuf) {
+    match flush(state) {
+        Ok(()) => state.protect_ui.unlock = Some(UnlockPrompt::new(path)),
+        Err(message) => state.error_msg = Some(t!("protect_reload_failed", detail = message).into()),
+    }
+}
+
 fn poll_windows(ctx: &egui::Context, state: &mut State) {
     if let Some((_, rx)) = &state.protect_ui.preparing {
         match rx.try_recv() {
@@ -379,6 +388,11 @@ fn poll_windows(ctx: &egui::Context, state: &mut State) {
     };
     let (conn, folio) = opened;
     let path = prompt.path.clone();
+    if let Err(message) = flush(state) {
+        state.protect_ui.unlock = None;
+        state.error_msg = Some(t!("protect_reload_failed", detail = message).into());
+        return;
+    }
     let protection = Protection::new(folio, &conn);
     *state = State::unlocked(state.perma.clone(), path, conn, protection, state.op_tx.clone());
 }
@@ -405,7 +419,7 @@ pub fn status(ui: &mut egui::Ui, state: &State) {
             Some((color, problem)) => { ui.colored_label(color, text).on_hover_text(problem); }
             None => { ui.label(text).on_hover_text(t!("protect_status_tooltip")); }
         }
-    } else if state.protect_ui.unlock.is_some() {
+    } else if state.folio_unavailable.is_some() && state.protect_ui.unlock.is_some() {
         ui.label(format!("🔒 {}", t!("protect_status_locked")));
     }
 }
@@ -429,7 +443,7 @@ pub fn menu(ui: &mut egui::Ui, state: &mut State) {
             state.protect_ui.confirm_plain = true;
             ui.close();
         }
-    } else if state.protect_ui.unlock.is_some() {
+    } else if state.folio_unavailable.is_some() && state.protect_ui.unlock.is_some() {
         if ui.button(t!("protect_unlock_btn")).clicked() {
             if let Some(prompt) = state.protect_ui.unlock.as_mut() { prompt.open = true; prompt.focus = true; }
             ui.close();
@@ -565,6 +579,10 @@ fn unlock_window(ctx: &egui::Context, state: &mut State) {
             }
         });
     });
+    if !prompt.open && state.folio_unavailable.is_none() {
+        state.protect_ui.unlock = None;
+        return;
+    }
     if submit && !busy && !prompt.text.trim().is_empty() {
         let text = Zeroizing::new(std::mem::take(&mut prompt.text));
         let path = prompt.path.clone();
@@ -695,7 +713,7 @@ fn close_window(ctx: &egui::Context, state: &mut State) {
     match action {
         Some(0) => { p.closing = false; }
         // A conflict stays a conflict: the core refuses to overwrite.
-        Some(1) => { p.problem = None; p.retry = None; }
+        Some(1) => { p.conflict = false; p.problem = None; p.retry = None; }
         Some(2) => {
             p.closing = false;
             state.pending_file_dialog_op = Some(FileOp::SaveAs);

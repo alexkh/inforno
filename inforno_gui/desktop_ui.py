@@ -1,0 +1,153 @@
+"""Run only via the desktop_ui integration test in a disposable X11 session."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+binary = Path(os.environ["INFORNO_DESKTOP"]).resolve(strict=True)
+folio = Path(sys.argv[1]).resolve(strict=True)
+shots = Path(os.environ["SCREENSHOTS"]).resolve()
+shots.mkdir(parents=True, exist_ok=True)
+code, key, words = sys.stdin.read().splitlines()
+home = folio.parent / "home"
+home.mkdir()
+def launch(profile):
+    env = dict(os.environ, HOME=str(profile), XDG_DATA_HOME=str(profile / "data"),
+               XDG_CONFIG_HOME=str(profile / "config"), XDG_CACHE_HOME=str(profile / "cache"),
+               XDG_STATE_HOME=str(profile / "state"), LIBGL_ALWAYS_SOFTWARE="1")
+    return subprocess.Popen([binary, "--folio", folio], env=env, cwd=folio.parent)
+
+
+def x(*args):
+    return subprocess.check_output(["xdotool", *map(str, args)], text=True).strip()
+
+
+def focused():
+    assert app.poll() is None, "desktop exited"
+    assert x("getactivewindow", "getwindowpid") == str(app.pid), "unexpected active window"
+
+
+def click(a, b):
+    focused()
+    x("mousemove", a, b, "mousedown", 1, "sleep", "0.15", "mouseup", 1)
+    time.sleep(0.4)
+
+
+def shot(name):
+    focused()
+    subprocess.run(["import", "-window", "root", str(shots / (name + ".png"))], check=True)
+
+
+def enter(text):
+    focused()
+    subprocess.run(["xdotool", "type", "--delay", "25", "--file", "-"],
+                   text=True, input=text, check=True)
+    time.sleep(0.25)
+    x("key", "Return")
+    time.sleep(1.2)
+
+
+def activate(process):
+    for _ in range(100):
+        if process.poll() is not None:
+            raise RuntimeError("desktop startup failed")
+        found = subprocess.run(["xdotool", "search", "--onlyvisible", "--pid", str(process.pid)],
+                               capture_output=True, text=True)
+        if found.returncode == 0:
+            x("windowactivate", "--sync", found.stdout.splitlines()[-1])
+            time.sleep(1)
+            focused()
+            return
+        time.sleep(0.2)
+    raise TimeoutError("desktop window not found")
+
+
+assert x("getdisplaygeometry") == "800 600", "use a dedicated 800x600 Xvfb display"
+other = None
+with launch(home) as first:
+    app = first
+    try:
+        activate(first)
+        shot("01-locked")
+        enter("AAAAAAAAAAAAAA")
+        shot("02-invalid")
+        enter(code.lower())
+        shot("03-open")
+        other = launch(home / "other")
+        app = other
+        activate(app)
+        enter(key.upper())
+        shot("03-second-instance")
+        app = first
+        activate(first)
+        before = folio.read_bytes()
+        click(340, 513)
+        x("type", "--delay", 35, "Saved in the desktop Folio")
+        time.sleep(0.4)
+        click(68, 282)  # Leave the draft editor to commit the note.
+        for _ in range(60):
+            if folio.read_bytes() != before:
+                break
+            time.sleep(0.2)
+        assert folio.read_bytes() != before, "desktop autosave did not publish"
+        time.sleep(0.8)
+        shot("04-autosaved")
+        click(60, 35)
+        click(80, 115)
+        click(240, 160)
+        click(601, 389)
+        enter(code)
+        shot("05-newer-rejected")
+        click(220, 395)
+        click(60, 35)
+        click(77, 202)
+        shot("06-locked-again")
+        enter(" ".join(w[:4] for w in words.split()).upper())
+        shot("07-recovered")
+        before = folio.read_bytes()
+        folio.parent.chmod(0o500)
+        click(335, 171)
+        x("type", "--delay", 35, "Recovered after retry")
+        time.sleep(0.4)
+        click(68, 282)  # Leave the draft editor to commit the note.
+        time.sleep(4)
+        assert folio.read_bytes() == before
+        shot("08-save-failed")
+        x("key", "alt+F4")
+        time.sleep(1.5)
+        shot("09-close-guard")
+        folio.parent.chmod(0o700)
+        click(306, 360)  # Try again
+        assert first.wait(timeout=15) == 0
+        assert folio.read_bytes() != before
+        app = other
+        activate(other)
+        before = folio.read_bytes()
+        click(340, 513)
+        x("type", "--delay", 35, "Concurrent edit")
+        time.sleep(0.4)
+        click(68, 282)
+        time.sleep(4)
+        assert folio.read_bytes() == before
+        shot("10-conflict")
+        x("key", "alt+F4")
+        time.sleep(1)
+        shot("11-conflict-close")
+        click(310, 360)  # Retry must re-check the stamp and return to the conflict.
+        time.sleep(1.5)
+        shot("12-conflict-retry")
+        click(405, 360)
+        shot("13-save-as")
+        enter("Separate.rne")
+        assert folio.with_name("Separate.rne").is_file()
+        assert folio.read_bytes() == before
+        shot("14-separate")
+        x("key", "alt+F4")
+        assert other.wait(timeout=15) == 0
+    finally:
+        folio.parent.chmod(0o700)
+        for process in (first, other):
+            if process and process.poll() is None:
+                process.terminate()
+                process.wait(timeout=10)

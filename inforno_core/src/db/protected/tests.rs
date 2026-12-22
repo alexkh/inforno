@@ -53,7 +53,8 @@ fn every_credential_opens_an_in_memory_folio() {
 #[test]
 fn rejects_wrong_input_before_touching_anything() {
     let dir = tempfile::tempdir().unwrap();
-    let (path, _, _, _) = created(dir.path());
+    let (path, _, _, secrets) = created(dir.path());
+    let code = secrets.code.unwrap();
     let original = fs::read(&path).unwrap();
     assert!(matches!(Protected::open(&path, "AAAAAAAAAAAAAA"),
         Err(ProtectedError::Rne(inforno_rne::Error::Authentication))));
@@ -63,14 +64,20 @@ fn rejects_wrong_input_before_touching_anything() {
     let mut bytes = original.clone();
     *bytes.last_mut().unwrap() ^= 1;
     fs::write(&damaged, &bytes).unwrap();
-    assert!(Protected::open(&damaged, "AAAAAAAAAAAAAA").is_err());
+    assert!(matches!(Protected::open(&damaged, &code),
+        Err(ProtectedError::Rne(RneError::Authentication))));
+    let mut newer = original.clone();
+    newer[4] = 2;
+    fs::write(&damaged, &newer).unwrap();
+    assert!(matches!(Protected::open(&damaged, &code),
+        Err(ProtectedError::Rne(RneError::Unsupported))));
     fs::write(&damaged, &original[..original.len() - 1]).unwrap();
-    assert!(matches!(Protected::open(&damaged, "AAAAAAAAAAAAAA"),
+    assert!(matches!(Protected::open(&damaged, &code),
         Err(ProtectedError::Rne(inforno_rne::Error::Size))));
     // An oversized file is refused from its length alone.
     let huge = File::create(&damaged).unwrap();
     huge.set_len(MAX_FILE as u64 + 1).unwrap();
-    assert!(matches!(Protected::open(&damaged, "AAAAAAAAAAAAAA"),
+    assert!(matches!(Protected::open(&damaged, &code),
         Err(ProtectedError::Rne(inforno_rne::Error::Size))));
     assert_eq!(fs::read(&path).unwrap(), original);
 }
@@ -178,4 +185,123 @@ fn replacing_keeps_permissions_and_new_files_are_private() {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
     protected.save(&image::encode(&mut conn).unwrap()).unwrap();
     assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o640);
+}
+
+#[cfg(unix)]
+#[test]
+fn permission_denied_preserves_state_and_credentials() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let locked = dir.path().join("locked");
+    fs::create_dir(&locked).unwrap();
+    let (path, mut conn, mut file, secrets) = created(&locked);
+    let original = fs::read(&path).unwrap();
+    conn.execute("UPDATE private_data SET v='retry'", []).unwrap();
+    let bytes = image_of(&mut conn).unwrap();
+    let change = file.new_recovery().unwrap();
+    let new = change.secrets.words.clone().unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+    // A privileged test runner may bypass mode bits. Never report that as a pass.
+    let denied = file.apply(change, &bytes);
+    let retry = file.save(&bytes);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    for result in [denied, retry] {
+        assert!(matches!(result, Err(ProtectedError::Io(ref e)) if e.kind() == io::ErrorKind::PermissionDenied),
+            "run this test as a non-privileged user: {result:?}");
+    }
+    assert_eq!(fs::read(&path).unwrap(), original);
+    file.save(&bytes).unwrap();
+    assert_eq!(value(&Protected::open(&path, &secrets.words.unwrap()).unwrap().0), "retry");
+    assert!(Protected::open(&path, &new).is_err());
+}
+
+fn wait_for(path: &Path) {
+    let start = std::time::Instant::now();
+    while !path.exists() {
+        assert!(start.elapsed().as_secs() < 30, "timed out waiting for {path:?}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+// Only the isolated child pauses here. The file is synced but not renamed.
+pub(super) fn before_replace(path: &Path) {
+    if std::env::var_os("INFORNO_TEST_PAUSE").as_deref() == Some(path.as_os_str()) {
+        fs::write(path.with_extension("ready"), []).unwrap();
+        wait_for(&path.with_extension("resume"));
+    }
+}
+
+#[test]
+#[ignore = "subprocess of the save tests"]
+fn paused_writer() {
+    use std::io::BufRead;
+    let Some(path) = std::env::var_os("INFORNO_TEST_PAUSE") else { return };
+    let mut key = String::new();
+    io::stdin().lock().read_line(&mut key).unwrap();
+    let (mut conn, mut file) = Protected::open(Path::new(&path), key.trim()).unwrap();
+    conn.execute("UPDATE private_data SET v='child'", []).unwrap();
+    file.save(&image_of(&mut conn).unwrap()).unwrap();
+}
+
+fn start_writer(path: &Path, key: &str) -> std::process::Child {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "db::protected::tests::paused_writer"])
+        .env("INFORNO_TEST_PAUSE", path)
+        .stdin(Stdio::piped()).spawn().unwrap();
+    writeln!(child.stdin.take().unwrap(), "{key}").unwrap();
+    wait_for(&path.with_extension("ready"));
+    child
+}
+
+#[test]
+fn killed_writer_leaves_only_ciphertext_and_last_good_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, _, _, secrets) = created(dir.path());
+    let key = secrets.rnekey.unwrap();
+    let before = fs::read(&path).unwrap();
+    let mut child = start_writer(&path, &key);
+    child.kill().unwrap();
+    assert!(!child.wait().unwrap().success());
+    let temps = leftovers(dir.path());
+    assert_eq!(temps.len(), 1);
+    let file = fs::read(dir.path().join(&temps[0])).unwrap();
+    let credential = credential::parse(&key).unwrap();
+    let (_, plain) = Session::open(&file, credential.unlock()).unwrap();
+    assert_eq!(value(&image::decode(&plain).unwrap()), "child");
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(value(&Protected::open(&path, &key).unwrap().0), "secret note");
+    assert!(leftovers(dir.path()).is_empty());
+}
+
+#[test]
+fn overlapping_processes_keep_both_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut conn, mut file, secrets) = created(dir.path());
+    let key = secrets.rnekey.unwrap();
+    let mut child = start_writer(&path, &key);
+    conn.execute("UPDATE private_data SET v='parent'", []).unwrap();
+    let bytes = image_of(&mut conn).unwrap();
+    let result = file.save(&bytes);
+    fs::write(path.with_extension("resume"), []).unwrap();
+    assert!(child.wait().unwrap().success());
+    assert!(matches!(result, Err(ProtectedError::Conflict)), "{result:?}");
+    assert!(matches!(file.save_as(&path, &bytes), Err(ProtectedError::Conflict)));
+    let copy = dir.path().join("Parent.rne");
+    file.save_as(&copy, &bytes).unwrap();
+    assert_eq!(value(&Protected::open(&path, &key).unwrap().0), "child");
+    assert_eq!(value(&Protected::open(&copy, &key).unwrap().0), "parent");
+}
+
+#[test]
+fn open_does_not_sweep_an_active_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, _, _, secrets) = created(dir.path());
+    let key = secrets.rnekey.unwrap();
+    let mut child = start_writer(&path, &key);
+    let opened = Protected::open(&path, &key);
+    fs::write(path.with_extension("resume"), []).unwrap();
+    assert!(child.wait().unwrap().success());
+    assert_eq!(value(&opened.unwrap().0), "secret note");
+    assert_eq!(value(&Protected::open(&path, &key).unwrap().0), "child");
 }

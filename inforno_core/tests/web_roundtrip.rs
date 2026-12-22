@@ -32,6 +32,8 @@ fn fixture(path: &Path) -> i64 {
         "CREATE TABLE private_data(k INTEGER PRIMARY KEY, v BLOB);
          INSERT INTO private_data VALUES (1, x'007F80FF');
          CREATE VIEW private_view AS SELECT k FROM private_data;
+         CREATE TRIGGER private_insert AFTER INSERT ON private_data
+         BEGIN UPDATE private_data SET v=x'CAFE' WHERE k=NEW.k; END;
          PRAGMA user_version=42;"
     ).unwrap();
     cell.id
@@ -75,6 +77,11 @@ fn compare(expected: &Connection, actual: &Connection) {
     for sql in ["SELECT * FROM private_view", "PRAGMA user_version", "PRAGMA integrity_check"] {
         assert_eq!(rows(expected, sql), rows(actual, sql));
     }
+    // Exercise the trigger, keeping the compared image unchanged.
+    actual.execute_batch("SAVEPOINT probe; INSERT INTO private_data VALUES (2, NULL);").unwrap();
+    assert_eq!(rows(actual, "SELECT v FROM private_data WHERE k=2"),
+               vec![vec![Value::Blob(vec![0xca, 0xfe])]]);
+    actual.execute_batch("ROLLBACK TO probe; RELEASE probe;").unwrap();
 }
 
 #[test]
@@ -83,13 +90,13 @@ fn preserves_desktop_folio() {
 }
 
 #[test]
-#[ignore = "requires the web release build, Python Playwright and Chromium"]
-fn chromium_desktop_folio() {
+#[ignore = "requires the web release build, Python Playwright and a browser"]
+fn browser_desktop_folio() {
     roundtrip(true);
 }
 
 #[test]
-#[ignore = "requires the release rne_interop wasm example, Playwright and Chromium"]
+#[ignore = "requires the release rne_interop wasm example, Playwright and a browser"]
 fn rne_desktop_worker_roundtrip() {
     use inforno_rne::{Session, Unlock};
     let dir = tempfile::tempdir().unwrap();
@@ -119,49 +126,60 @@ fn rne_desktop_worker_roundtrip() {
 }
 
 #[test]
-#[ignore = "requires the web release build, Python Playwright and Chromium"]
-fn chromium_encrypted_folios() {
-    use inforno_rne::{Session, Unlock, credential};
+#[ignore = "requires the web release build, Python Playwright and a browser"]
+fn browser_encrypted_folios() {
+    use db::protected::{self, Protected, ProtectedError, RneError};
     let dir = tempfile::tempdir().unwrap();
     let path = |name: &str| dir.path().join(name);
     let id = fixture(&path("original.rno"));
     let original = fs::read(path("original.rno")).unwrap();
     // Disposable credentials for this synthetic Folio only.
-    let code = credential::access_code().unwrap();
-    let (session, recovery) = Session::create(&code).unwrap();
-    fs::write(path("Desktop.rne"), session.save(&original).unwrap()).unwrap();
-    let rnekey = credential::recovery_code(&recovery);
-    let words = credential::recovery_words(&recovery);
+    let pending = protected::new_credentials().unwrap();
+    let code = pending.secrets.code.clone().unwrap();
+    let rnekey = pending.secrets.rnekey.clone().unwrap();
+    let words = pending.secrets.words.clone().unwrap();
+    let mut conn = protected::memory_copy(&mut db::connect_folio_db(&path("original.rno")).unwrap()).unwrap();
+    let mut desktop = Protected::create(&path("Recovery.rne"), pending, &mut conn).unwrap();
     fs::write(path("credentials.txt"), format!("{}\n{}\n{}\n", *code, *rnekey, *words)).unwrap();
+
+    // Keep snapshots for browser checks after each independent desktop change.
+    fs::copy(path("Recovery.rne"), path("Desktop.rne")).unwrap();
+    let change = desktop.new_code().unwrap();
+    let rotated = change.secrets.code.clone().unwrap();
+    desktop.apply(change, &protected::image_of(&mut conn).unwrap()).unwrap();
+    fs::copy(path("Recovery.rne"), path("Access.rne")).unwrap();
+    let change = desktop.new_recovery().unwrap();
+    fs::write(path("rotated.txt"), format!("{}\n{}\n{}\n", *rotated,
+        **change.secrets.rnekey.as_ref().unwrap(), **change.secrets.words.as_ref().unwrap())).unwrap();
+    desktop.apply(change, &protected::image_of(&mut conn).unwrap()).unwrap();
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../inforno_web/encrypted.py");
     assert!(std::process::Command::new("python3").arg(script).arg(dir.path())
         .status().unwrap().success());
 
-    let open = |name: &str, text: &str| {
-        let file = fs::read(path(name)).unwrap();
-        let credential = credential::parse(text).unwrap();
-        Session::open(&file, credential.unlock()).map(|(_, image)| image.to_vec())
-    };
+    let open = |name: &str, text: &str| Protected::open(&path(name), text).map(|(conn, _)| conn);
     let read = |name: &str| fs::read_to_string(path(name)).unwrap().trim().to_owned();
     let expect = |text: &str| {
         let expected = image::decode(&original).unwrap();
         db::mod_msg_content(&expected, id, text).unwrap();
         expected
     };
-    let check = |image: Vec<u8>, text: &str| {
-        image::decode(&image).unwrap();
-        fs::write(path("check.rno"), &image).unwrap();
-        compare(&expect(text), &db::connect_folio_db(&path("check.rno")).unwrap());
-    };
-
+    let check = |conn: Connection, text: &str| compare(&expect(text), &conn);
+    assert_eq!(original, fs::read(path("original.rno")).unwrap());
+    check(open("Access.rne", &rotated).unwrap(), "First draft");
+    check(open("Recovery.rne", &rotated).unwrap(), "First draft");
     // Edited in the browser: every original credential still opens it.
     for text in [&*code, &*rnekey, &*words] {
         check(open("edited.rne", text).unwrap(), "Revised");
     }
-    check(fs::read(path("plain.rno")).unwrap(), "Revised");
+    check(db::connect_folio_db(&path("plain.rno")).unwrap(), "Revised");
+    check(db::connect_folio_db(&path("plain-again.rno")).unwrap(), "Plain edit");
+    let (mut edited, mut file) = Protected::open(&path("edited.rne"), &words).unwrap();
+    db::mod_msg_content(&edited, id, "Back on desktop").unwrap();
+    file.save(&protected::image_of(&mut edited).unwrap()).unwrap();
+    check(open("edited.rne", &code).unwrap(), "Back on desktop");
     // A new access code replaces the old one. The recovery key stays.
     let second = read("second.txt");
-    assert!(matches!(open("second.rne", &code), Err(inforno_rne::Error::Authentication)));
+    assert!(matches!(open("second.rne", &code), Err(ProtectedError::Rne(RneError::Authentication))));
     check(open("second.rne", &second).unwrap(), "Revised");
     check(open("second.rne", &words).unwrap(), "Revised");
     // The stale tab's copy adopted the third code instead of restoring the second.
@@ -169,16 +187,43 @@ fn chromium_encrypted_folios() {
     assert!(open("copy.rne", &second).is_err());
     check(open("copy.rne", &third).unwrap(), "My copy");
     check(open("resumed.rne", &third).unwrap(), "After restart");
+    check(open("committed.rne", &third).unwrap(), "Revised");
+    check(open("kept.rne", &third).unwrap(), "After restart");
+    let replacement = read("recovery.txt");
+    for old in [&*rnekey, &*words] {
+        for name in ["rekeyed.rne", "copy.rne"] {
+            assert!(matches!(open(name, old), Err(ProtectedError::Rne(RneError::Authentication))));
+        }
+    }
+    for new in replacement.lines().chain([third.as_str()]) {
+        check(open("rekeyed.rne", new).unwrap(), "Revised");
+        check(open("copy.rne", new).unwrap(), "My copy");
+    }
     // Created in the browser: its saved text file and dialog agree.
     let created = read("created-secrets.txt");
     let file = read("created.txt");
     let lines: Vec<&str> = created.lines().collect();
+    assert_eq!(lines.len(), 3);
+    let [access, key, mnemonic] = lines[..] else { unreachable!() };
+    let short = mnemonic.split_whitespace().map(|w| &w[..w.len().min(4)])
+        .collect::<Vec<_>>().join("  ").to_uppercase();
+    let grouped = |s: &str| format!("{} - {}", &s[..5], &s[5..]);
     for text in &lines {
         assert!(file.contains(text), "credentials file lacks a line");
-        let image = open("created.rne", text).unwrap();
-        image::decode(&image).unwrap();
+        open("created.rne", text).unwrap();
     }
-    assert!(Session::open(&fs::read(path("created.rne")).unwrap(), Unlock::Passphrase("wrong")).is_err());
+    for text in [grouped(&access.to_lowercase().replace('1', "l")),
+                 grouped(&key.to_uppercase()), short, mnemonic.to_uppercase()] {
+        let draft = open("draft.rne", &text).unwrap();
+        assert_eq!(rows(&draft, "SELECT content FROM rno_msg WHERE role='cell'"),
+                   vec![vec![Value::Text("Draft kept".into())]]);
+    }
+    assert!(open("created.rne", &code).is_err());
+    assert!(matches!(open("created.rne", &format!("R{}", &key[1..])),
+        Err(ProtectedError::Rne(RneError::Credential))));
+    let stored = open("stored-draft.rne", access).unwrap();
+    assert_eq!(rows(&stored, "SELECT content FROM rno_msg WHERE role='cell'"),
+               vec![vec![Value::Text("Draft kept".into())]]);
     // Converted from the plain fixture, unchanged.
     let converted = fs::read(path("converted.rne")).unwrap();
     assert_ne!(converted[8..24], fs::read(path("Desktop.rne")).unwrap()[8..24]);

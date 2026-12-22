@@ -751,8 +751,16 @@ impl eframe::App for MyApp {
                     // "open window dialog" closed
                     // if user didn't cancel, we should get path of file to open
                     if !file_op_msg.cancelled {
-                        // perma.folio keeps the Folio the app started with
-                        state.reload(file_op_msg.path);
+                        // Keep the active document until the candidate authenticates
+                        // and its SQLite image passes validation. Lock and startup
+                        // still deliberately construct a blank, locked State.
+                        match file_op_msg.path {
+                            Some(path) if state.folio_unavailable.is_none()
+                                && inforno_core::db::protected::is_encrypted(&path) => {
+                                crate::protect::open_candidate(state, path);
+                            }
+                            path => state.reload(path),
+                        }
                     }
                 },
                 FileOp::SaveAs if state.protection.is_some() => {

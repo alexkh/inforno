@@ -13,14 +13,18 @@ are plaintext. No cloud provider, hardware unlock or extension is required.
    the site and supports configurable ports, offline hosting and automatic
    HTTPS. Validate public certificate issuance and renewal before rollout.
 3. **Stage 4.1.** [RNE draft 1](inforno_rne/FORMAT.md) has a shared codec
-   and native and Chromium tests. Review before freezing v1. The desktop
-   schema and the public web app still use ordinary .rno files.
+   and native and browser tests. Review before freezing v1. The SQLite
+   schema stays the same inside both file formats.
 4. **Stage 4.2.** [Encrypted Folios](inforno_web/RNE.md) are opt-in.
    Plain `.rno` stays the default, including the Home Folio. Open, edit,
    autosave, lock and download `.rne` Folios on web and desktop with a
    generated access code and an offline recovery key. Load encryption in
    the browser only when needed. Verify both directions on real desktop
    fixtures. Require explicit consent for plaintext export.
+   **Stage 4.2.4** adds [repeatable release checks](BUILDING.md#stage-424-interoperability-tests)
+   for Chromium and Firefox, desktop credential changes, custom SQLite
+   objects, concurrent writers, interrupted saves and recovery. Keep
+   visual desktop review and power-loss testing separate.
 5. **Stages 4.3 and 4.4.** Add optional desktop device unlock, then browser
    hardware unlock. Test lost credentials, a second device and recovery
    without a daemon. Track [vaultorno_web](vaultorno/ROADMAP.md) separately

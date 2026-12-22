@@ -128,7 +128,7 @@ Neither crate may depend on Realms, FUSE, vaultorno, tokio, ollama-rs or openrou
 
 **Windows**: `key_manager.rs`, `model_preset_editor.rs`, `talker_config.rs`, `realm_config.rs`, `workflow_editor.rs` (ComfyUI workflows), `folio_convert.rs`, `security_report.rs`
 
-**`protect.rs`**: encrypted Folios. `State::protection` is `Some` while an `.rne` is unlocked; its connection is in memory, so nothing reaches the file until `tick` (at the end of each frame) or `flush` saves it. Anything that replaces the State goes through `State::reload`, which flushes first; `State::unlocked` builds a State around an unlocked connection
+**`protect.rs`**: encrypted Folios. `State::protection` is `Some` while an `.rne` is unlocked; its connection is in memory, so nothing reaches the file until `tick` (at the end of each frame) or `flush` saves it. `State::reload` flushes first. Opening an encrypted candidate from the Folio menu keeps the current State until validation and a second flush succeed. Explicit Lock still reloads into a blank locked State; `State::unlocked` builds a State around an unlocked connection
 
 **Helpers**: `image_guard.rs` (which local image files may load), `autocomplete.rs`
 

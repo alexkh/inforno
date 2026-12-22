@@ -13,6 +13,7 @@ import sys
 from threading import Thread
 
 from playwright.sync_api import sync_playwright
+from browser_test import launch
 
 folder = Path(sys.argv[1])
 shots = Path(os.environ["SCREENSHOTS"]) if os.getenv("SCREENSHOTS") else None
@@ -78,6 +79,7 @@ def unlock(page, text, remember=False, expect=None, nickname=None):
 def secrets(page, mode_shot=None, save_text=None, drop_plain=False):
     page.wait_for_selector("#secrets[open]", timeout=30000)
     result = {k: page.inner_text(f"#{k}Value") for k in ("code", "rnekey", "words")}
+    SECRETS.extend(v for v in result.values() if v)
     assert page.is_disabled("#secretsOk")
     if mode_shot:
         shot(page, mode_shot + "-hidden")
@@ -129,29 +131,48 @@ def storage(page):
                 db.close();
                 resolve({
                     folios: folios().map(([k, v]) => ({ id: k, kind: v.kind, name: v.name,
-                        navigation: v.navigation ?? "" })),
+                        navigation: v.navigation ?? "", hits: hits(v), revision: v.revision })),
                     images: images().map(([k, v]) => ({ id: k, magic: Array.from(v.slice(0, 4)), hits: hits(v) })),
-                    state: state().map(([k, v]) => ({ key: k, hits: hits(v) })),
+                    state: state().map(([k, v]) => ({ key: k, hits: hits(v),
+                        wrapped: v?.key instanceof CryptoKey && !v.key.extractable &&
+                            v.data instanceof ArrayBuffer && v.data.byteLength > 16 })),
                 });
             };
         };
-    })""", SECRETS + [code, rnekey, words.split()[0] + " " + words.split()[1]])
+    })""", SECRETS + [code, rnekey, words, words.upper()])
 
 
 def check_storage(page, expect_plain=()):
     data = storage(page)
     kinds = {f["id"]: f for f in data["folios"]}
+    assert set(kinds) == {image["id"] for image in data["images"]}
     for image in data["images"]:
         meta = kinds[image["id"]]
         if meta.get("kind") == "rne":
             assert image["magic"] == [82, 78, 69, 0], meta
             assert not image["hits"], (meta["name"], image["hits"])
-            assert meta["navigation"] == "", meta
+            assert meta["navigation"] == "" and not meta["hits"], meta["name"]
         else:
             assert meta["name"] in expect_plain, ("unexpected plain record", meta["name"])
     for entry in data["state"]:
-        assert not entry["hits"], entry
+        assert not entry["hits"], entry["key"]
+        if entry["key"].startswith("remember:"):
+            assert entry["wrapped"]
     return data
+
+
+def stored_container(page, nickname):
+    """Read the committed record, independently of the Download action."""
+    data = page.evaluate("""async name => {
+        const storage = await import(new URL("./storage.js", location.href));
+        const db = await storage.openStore();
+        try {
+            const rows = (await storage.list(db)).filter(r => r.name === name && r.kind === "rne");
+            if (rows.length !== 1) throw Error("Expected one encrypted record");
+            return Array.from((await storage.load(db, rows[0].id)).bytes);
+        } finally { db.close(); }
+    }""", nickname)
+    return bytes(data)
 
 
 def sqlite_cells(path):
@@ -162,7 +183,36 @@ def sqlite_cells(path):
 def run(browser, url):
     context = browser.new_context(viewport={"width": 1320, "height": 900}, locale="en",
                                   accept_downloads=True)
-    context.grant_permissions(["clipboard-read", "clipboard-write"])
+
+    # Exercise desktop changes in a separate, fresh browser profile.
+    access, key, mnemonic = (folder / "rotated.txt").read_text().splitlines()
+    SECRETS.extend([access, key, mnemonic])
+    isolated = browser.new_context(viewport={"width": 1320, "height": 900}, locale="en")
+    test = open_page(isolated, url)
+    test.set_input_files("#file", folder / "Access.rne")
+    unlock(test, code, expect="Wrong access code")
+    unlock(test, rnekey.upper())
+    ready(test)
+    test.click("#lock")
+    ready(test, "locked")
+    test.click("#unlock")
+    unlock(test, access)
+    ready(test)
+    test.set_input_files("#file", folder / "Recovery.rne")
+    for old in (code, rnekey, words):
+        unlock(test, old, expect="Wrong access code")
+    unlock(test, key[:1].upper() + key[1:], expect="not an access code")
+    unlock(test, key[:7].upper() + " - " + key[7:].upper())
+    ready(test)
+    for credential in (access.lower().replace("1", "i"), mnemonic,
+                       "  ".join(w[:4] for w in mnemonic.split()).upper()):
+        test.click("#lock")
+        ready(test, "locked")
+        test.click("#unlock")
+        unlock(test, credential)
+        ready(test)
+    check_storage(test, expect_plain=["Quick tour"])
+    isolated.close()
     page = open_page(context, url, "saved")
 
     # Open the desktop container. Typing errors and wrong codes keep the dialog.
@@ -224,6 +274,17 @@ def run(browser, url):
     third = secrets(page)["code"]
     ready(page)
     (folder / "third.txt").write_text(third)
+    page.click("#protect summary")
+    page.click("#newRecovery")
+    recovery = secrets(page)
+    ready(page)
+    (folder / "recovery.txt").write_text(recovery["rnekey"] + "\n" + recovery["words"])
+    download(page, folder / "rekeyed.rne")
+    page.click("#lock")
+    ready(page, "locked")
+    page.click("#unlockRemembered")
+    ready(page)
+    check_storage(page, expect_plain=["Quick tour"])
     # The stale tab conflicts. Its copy must adopt the newest code.
     other.bring_to_front()
     edit(other, "My copy")
@@ -252,6 +313,9 @@ def run(browser, url):
     }""")
     assert refused == ["downgrade", "downgrade"], refused
 
+    before = check_storage(page, expect_plain=["Quick tour"])
+    committed = stored_container(page, "Desktop")
+    (folder / "committed.rne").write_bytes(committed)
     # Simulated storage failure: the edit stays, lock refuses, then recovers.
     page.evaluate("""() => {
         const put = IDBObjectStore.prototype.put;
@@ -261,6 +325,16 @@ def run(browser, url):
             return put.apply(this, args);
         };
     }""")
+    page.click("#protect summary")
+    page.click("#newCode")
+    page.wait_for_selector("#secrets[open]")
+    SECRETS.append(page.inner_text("#codeValue"))
+    page.check("#stored")
+    page.click("#secretsOk")
+    page.wait_for_selector("#secretsError:not(:empty)")
+    page.click("#secretsCancel")
+    assert before == check_storage(page, expect_plain=["Quick tour"])
+    assert stored_container(page, "Desktop") == committed
     edit(page, "Survives failure")
     ready(page, "storage")
     page.click("#lock")
@@ -268,7 +342,9 @@ def run(browser, url):
     assert "stays unlocked" in page.inner_text("#reason")
     shot(page, "07-save-failed")
     page.click("#dismiss")
-    page.evaluate("restorePut()")
+    assert before == check_storage(page, expect_plain=["Quick tour"])
+    assert stored_container(page, "Desktop") == committed
+    page.evaluate("() => restorePut()")
     edit(page, "Saved again")
     ready(page)
 
@@ -285,7 +361,12 @@ def run(browser, url):
     good = (folder / "Desktop.rne").read_bytes()
     flipped = bytearray(good)
     flipped[-1] ^= 1
-    for data, reason in [(bytes(flipped), "Wrong access code"), (good[:-1], "truncated"),
+    newer = bytearray(good)
+    newer[4] = 2
+    page.set_input_files("#file", folder / "Desktop.rne")
+    unlock(page, third, expect="Wrong access code")
+    page.click("#unlockCancel")
+    for data, reason in [(bytes(newer), "newer version"), (bytes(flipped), "Wrong access code"), (good[:-1], "truncated"),
                          (b"RNE\x00" + good[4:300], "truncated")]:
         page.set_input_files("#file", {"name": "bad.rne", "mimeType": "application/octet-stream", "buffer": data})
         unlock(page, code, expect=reason)
@@ -293,6 +374,7 @@ def run(browser, url):
     assert page.inner_text("#current") == "Desktop"
     assert page.get_attribute("#status", "data-state") == "downloaded"
 
+    download(page, folder / "kept.rne")
     # Create an encrypted Folio in the browser and keep its credentials file.
     page.click("#library summary")
     page.fill("#name", "Browser")
@@ -309,6 +391,7 @@ def run(browser, url):
     page.wait_for_timeout(700)
     ready(page)
     check_storage(page, expect_plain=["Quick tour"])
+    (folder / "stored-draft.rne").write_bytes(stored_container(page, "Browser"))
     page.reload()
     ready(page, "locked")
     page.click("#unlock")
@@ -316,6 +399,7 @@ def run(browser, url):
     ready(page)
     page.click("#protect summary")
     download(page, folder / "draft.rno", "#exportPlain")
+    download(page, folder / "draft.rne")
     assert sqlite_cells(folder / "draft.rno") == ["Draft kept"]
 
     # Convert a plain desktop Folio and drop its unencrypted browser copy.
@@ -351,6 +435,11 @@ def run(browser, url):
     unlock(page, third)
     ready(page)
 
+    assert page.evaluate("""needles => [localStorage, sessionStorage].every(store => {
+        const contents = JSON.stringify(store);
+        return !needles.some(n => contents.includes(n));
+    })""", SECRETS + [code, rnekey, words])
+
     # Russian interface.
     page.click("#ru")
     page.click("#lock")
@@ -368,8 +457,7 @@ if __name__ == "__main__":
     handler = partial(SimpleHTTPRequestHandler, directory=str(root))
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_playwright() as pw:
         Thread(target=server.serve_forever, daemon=True).start()
-        browser = pw.chromium.launch(executable_path=os.getenv("CHROMIUM"),
-                                     args=["--enable-unsafe-swiftshader"])
+        browser = launch(pw)
         try:
             run(browser, f"http://127.0.0.1:{server.server_port}/inforno/")
         finally:

@@ -1,13 +1,13 @@
 """Invoked by inforno_core/tests/web_roundtrip.rs with temporary desktop files."""
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-import os
 from pathlib import Path
 import sqlite3
 import sys
 from threading import Thread
 
 from playwright.sync_api import sync_playwright
+from browser_test import launch
 
 original, output = map(Path, sys.argv[1:])
 errors = []
@@ -90,8 +90,7 @@ if __name__ == "__main__":
     handler = partial(SimpleHTTPRequestHandler, directory=str(root))
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_playwright() as pw:
         Thread(target=server.serve_forever, daemon=True).start()
-        browser = pw.chromium.launch(executable_path=os.getenv("CHROMIUM"),
-                                     args=["--enable-unsafe-swiftshader"])
+        browser = launch(pw)
         run(browser, f"http://127.0.0.1:{server.server_port}/inforno/")
         browser.close()
         server.shutdown()

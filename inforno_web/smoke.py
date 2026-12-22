@@ -1,5 +1,4 @@
 """Run against the local release build. Requires Playwright for Python."""
-import os
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -8,17 +7,20 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 from playwright.sync_api import sync_playwright
+from browser_test import launch
 
 
 def check(browser, url):
     page = browser.new_page(viewport={"width": 1320, "height": 900}, locale="en")
     requests, errors = [], []
+    encryption = []
+    page.on("request", lambda r: encryption.append(r.url) if "inforno_rne_web" in r.url or "rne_worker.js" in r.url else None)
     page.on("request", lambda r: requests.append(r.url))
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
     # Observe messages on real workers without exposing a test API in the app.
     page.add_init_script("""
-        window.replies = [];
+        const received = kind => { document.documentElement.dataset[kind] = "ready"; };
         window.workers = [];
         window.Worker = class extends Worker {
             constructor(...args) {
@@ -30,16 +32,23 @@ def check(browser, url):
                     const meta = JSON.parse(new TextDecoder().decode(data.slice(0, n)));
                     const body = data.slice(n + 1);
                     if (meta.size && meta.hits.length && body.some(x => x > 0))
-                        replies.push("score");
+                        received("score");
                     if (Array.isArray(meta) && new TextDecoder().decode(body).includes("<svg"))
-                        replies.push("math");
+                        received("math");
                 });
             }
         };
     """)
-    ready = "() => !document.querySelector('#loading') && replies.includes('math') && replies.includes('score')"
+
+    def ready():
+        page.wait_for_selector("#loading", state="detached")
+        page.wait_for_selector("html[data-math=ready][data-score=ready]")
+
+    def fonts_ready():
+        page.wait_for_selector("#notice:empty", state="attached")
+
     page.goto(url)
-    page.wait_for_function(ready)
+    ready()
     assets = page.locator('script[type="module"]').evaluate("s => new URL('.', s.src).href")
     assert assets.startswith(url + "assets/")
     asian = assets + "NotoSansCJKsc-Regular.otf"
@@ -61,32 +70,29 @@ def check(browser, url):
             throw new Error("worker recovery failed");
     }""")
     page.click("details:first-of-type summary")
-    page.check("#asian")
-    page.wait_for_function("url => performance.getEntriesByName(url).length > 0", arg=asian)
-    page.wait_for_function("() => !document.querySelector('#notice').textContent")
+    with page.expect_event("requestfinished", predicate=lambda r: r.url == asian):
+        page.check("#asian")
+    fonts_ready()
     assert asian in requests and emoji not in requests
-    page.check("#emoji")
-    page.wait_for_function("url => performance.getEntriesByName(url).length > 0", arg=emoji)
-    page.wait_for_function("() => !document.querySelector('#notice').textContent")
+    with page.expect_event("requestfinished", predicate=lambda r: r.url == emoji):
+        page.check("#emoji")
+    fonts_ready()
     assert emoji in requests
     requests.clear()
-    page.reload()
-    page.wait_for_function(ready)
-    # Cached assets can finish startup before Playwright delivers both
-    # request events. Wait for each font response, including cache hits.
-    page.wait_for_function(
-        "urls => urls.every(url => performance.getEntriesByName(url).length > 0)",
-        arg=[asian, emoji],
-    )
+    with page.expect_response(asian), page.expect_response(emoji):
+        page.reload()
+    ready()
     assert asian in requests and emoji in requests
     page.click("details:first-of-type summary")
     page.uncheck("#asian")
     page.uncheck("#emoji")
     requests.clear()
     page.reload()
-    page.wait_for_function(ready)
+    ready()
     assert asian not in requests and emoji not in requests
+    assert not encryption, encryption
     assert not errors, errors
+    page.close()
 
 
 if __name__ == "__main__":
@@ -98,8 +104,7 @@ if __name__ == "__main__":
         with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
             Thread(target=server.serve_forever, daemon=True).start()
             try:
-                browser = pw.chromium.launch(executable_path=os.getenv("CHROMIUM"),
-                                             args=["--enable-unsafe-swiftshader"])
+                browser = launch(pw)
                 for prefix in ["/", "/demo/inforno/"]:
                     check(browser, f"http://127.0.0.1:{server.server_port}{prefix}")
                 browser.close()

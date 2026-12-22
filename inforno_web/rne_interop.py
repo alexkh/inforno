@@ -1,7 +1,6 @@
 """Drive a test-only module worker with a disposable desktop fixture."""
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-import os
 from pathlib import Path
 from shutil import copyfile
 import sys
@@ -9,11 +8,12 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 
 from playwright.sync_api import sync_playwright
+from browser_test import launch
 
 
 def run(folder, port, cell):
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.getenv("CHROMIUM"))
+        browser = launch(pw)
         page = browser.new_page()
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
@@ -34,7 +34,7 @@ def run(folder, port, cell):
         assert not errors, errors
         for name in ("edited", "created"):
             (folder / (name + ".rne")).write_bytes(bytes(result[name]))
-        print("Chromium worker elapsed (ms)", result["ms"])
+        print("RNE worker elapsed (ms)", result["ms"])
         browser.close()
 
 

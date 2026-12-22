@@ -111,6 +111,37 @@ fn stamp(file: &[u8]) -> [u8; 24] {
     stamp
 }
 
+// Keep the guard alive through the rename. On Unix the lock stays on
+// the old inode, so always read the stamp by *path* after acquiring it.
+// Never wait for another writer on the UI thread.
+#[cfg(not(windows))]
+fn writer(path: &Path) -> Result<File> {
+    let file = match File::open(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(ProtectedError::Conflict),
+        result => result?,
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(ProtectedError::Conflict),
+        Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
+// Windows locks on the container would block readers. Use an exclusive,
+// delete-on-close companion instead. A crash closes the handle too.
+#[cfg(windows)]
+fn writer(path: &Path) -> Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x04000000;
+    let guard = directory(path).join(format!("{}inforno-writing", temporary_prefix(path)?));
+    match File::options().write(true).create_new(true).share_mode(0)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE).open(guard)
+    {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(ProtectedError::Conflict),
+        result => Ok(result?),
+    }
+}
+
 fn stamp_on_disk(path: &Path) -> Result<Option<[u8; 24]>> {
     let mut head = Vec::with_capacity(256);
     match File::open(path) {
@@ -140,11 +171,16 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .prefix(&temporary_prefix(path)?)
         .suffix(TEMPORARY)
         .tempfile_in(dir)?;
+    // Keep an active temporary file distinguishable from a crash remnant,
+    // including when Save As writes into a different directory.
+    file.as_file().lock()?;
     if let Ok(existing) = fs::metadata(path) {
         file.as_file().set_permissions(existing.permissions())?;
     }
     file.write_all(bytes)?;
     file.as_file().sync_all()?;
+    #[cfg(test)]
+    tests::before_replace(path);
     file.persist(path).map_err(|e| e.error)?;
     #[cfg(unix)]
     {
@@ -164,7 +200,9 @@ fn sweep(path: &Path) {
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with(&prefix) && name.ends_with(TEMPORARY) {
-            let _ = fs::remove_file(entry.path());
+            if let Ok(temp) = File::open(entry.path()) && temp.try_lock().is_ok() {
+                let _ = fs::remove_file(entry.path());
+            }
         }
     }
 }
@@ -221,16 +259,17 @@ impl Protected {
         &self.path
     }
 
-    fn check(&self) -> Result<()> {
-        match (stamp_on_disk(&self.path)?, self.stamp) {
-            (Some(on_disk), Some(ours)) if on_disk != ours => Err(ProtectedError::Conflict),
-            _ => Ok(()),
+    fn begin_save(&self) -> Result<File> {
+        let guard = writer(&self.path)?;
+        if stamp_on_disk(&self.path)? != self.stamp {
+            return Err(ProtectedError::Conflict);
         }
+        Ok(guard)
     }
 
     /// Save a complete image. Refuses if another program replaced the file.
     pub fn save(&mut self, image: &[u8]) -> Result<()> {
-        self.check()?;
+        let _guard = self.begin_save()?;
         self.stamp = Some(store(&self.session, &self.path, image)?);
         Ok(())
     }
@@ -238,8 +277,13 @@ impl Protected {
     /// Save to `path` and continue there. The old file is removed only if
     /// it still holds this process's last save, as a move would.
     pub fn save_as(&mut self, path: &Path, image: &[u8]) -> Result<()> {
+        if self.path == path || matches!((self.path.canonicalize(), path.canonicalize()),
+            (Ok(a), Ok(b)) if a == b)
+        {
+            return self.save(image);
+        }
         let stamp = store(&self.session, path, image)?;
-        if self.path != path && self.check().is_ok() {
+        if let Ok(_guard) = self.begin_save() {
             let _ = fs::remove_file(&self.path);
         }
         self.path = path.to_owned();
@@ -262,7 +306,7 @@ impl Protected {
 
     /// Store a save made with new credentials, then use them from now on.
     pub fn apply(&mut self, pending: Pending, image: &[u8]) -> Result<()> {
-        self.check()?;
+        let _guard = self.begin_save()?;
         self.stamp = Some(store(&pending.session, &self.path, image)?);
         self.session = pending.session;
         Ok(())

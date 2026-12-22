@@ -65,18 +65,22 @@ temporary tables and VACUUM there too. `connect_folio_db` refuses any `.rne`
 name or container, so SQLite never creates plaintext at that path.
 `inforno_gui/src/protect.rs` holds the interface.
 
-- Opening an encrypted path from Open, `--folio` or a Realm shows a locked
-  banner and the unlock prompt. Argon2id runs off the UI thread. Cancelling
-  writes nothing.
+- Opening an encrypted file from the Folio menu keeps the current document
+  until the new connection is ready. A failed unlock or cancellation returns
+  to it. Startup with `--folio`, a Realm and explicit Lock show the locked
+  banner and unlock prompt. Argon2id runs off the UI thread.
 - Autosave notices changes through `total_changes()` and saves two seconds
   after the last one, on a background thread. A save writes a complete
   container to a temporary file beside the destination, syncs it, renames
   it over the file and syncs the folder. A new file is private to the user,
   a replaced one keeps its permissions. Leftover temporary files from an
   interrupted save are removed the next time the Folio opens.
-- Each save checks that the file still holds this process's last save. If
-  another program replaced it, autosave stops and the status says why. Save
-  As keeps both versions.
+- Desktop writers guard the file while checking the last payload nonce
+  and replacing the container. An overlapping writer, changed nonce or
+  missing original stops autosave. Save As to another name keeps both
+  versions on conflict. Opening a file skips active temporary files.
+  These checks coordinate local Inforno instances. Other editors and
+  remote filesystems may ignore locks.
 - Reloading, opening another Folio, switching Realms and locking save first
   and stay if saving fails. Closing the window waits for the last save. If
   it fails, a dialog offers to retry, Save As or quit without saving.

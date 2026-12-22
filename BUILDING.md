@@ -323,32 +323,79 @@ Bravura and Liberation Serif come from the shared score renderer.
 The two optional Noto files are copied beside the app and requested
 only while enabled. No font or script CDN is used.
 
-For the optional browser smoke test, install Playwright for Python and
-its Chromium browser, then run `python3 inforno_web/smoke.py` after the
-release build. Set `CHROMIUM` to use an existing Chromium executable.
-The test starts its own loopback server, checks real math and score
-replies, simulates a failed worker reply and verifies font requests
-before and after reload.
+### Stage 4.2.4 interoperability tests
 
-After building the web release, use the same Playwright setup for the
-desktop interoperability test. Run it from the repository root.
+Run from the repository root after the release web build above. Use a
+non-privileged account so that the permission-denied test exercises the
+filesystem. The browser scripts start their own loopback servers. The
+fixtures and credentials are disposable. Keep screenshots private if you
+adapt the tests to use your own data.
 
 ~~~sh
+python3 -m pip install playwright
+python3 -m playwright install chromium firefox
 sh inforno_web/build-rne-test.sh
 cargo test --release --locked -p inforno_rne
-cargo test --release --workspace --locked --test web_roundtrip -- --include-ignored
+cargo test --release --locked -p inforno_core --lib db::protected
+cargo build --release --locked -p inforno
+(
+  set -e
+  for engine in chromium firefox; do
+    export INFORNO_BROWSER="$engine" SCREENSHOTS="$PWD/target/screenshots/$engine"
+    python3 inforno_web/smoke.py
+    cargo test --release --locked -p inforno_core --test web_roundtrip -- --include-ignored --test-threads=1
+  done
+)
 ~~~
 
-This also runs the ignored Chromium tests. The editor test imports a desktop
-fixture, edits a note, reloads, tests a two-tab conflict and reopens a
-download. The encrypted Folio test drives the real interface: it unlocks a
-desktop container, rejects wrong and damaged input, reloads into the locked
-state, replaces credentials, resolves a two-tab conflict, simulates failed
-saves and a stopped worker, scans IndexedDB for plaintext and converts a
-plain Folio. Native code then opens every download. Set `SCREENSHOTS` to a
-folder to keep screenshots. The native test harness checks the result with `connect_folio_db`,
-including model history, presets and custom data. Invalid imports must
-leave the open Folio intact.
+The default engine is Chromium. Set `CHROMIUM` to use a local executable.
+Firefox uses Playwright's own build. If headless Firefox cannot create a
+WebGL context, run its tests with `HEADED=1` in a graphical session or
+inside Xvfb. For example, with the same builds on Linux, run
+
+~~~sh
+export INFORNO_BROWSER=firefox HEADED=1 LIBGL_ALWAYS_SOFTWARE=1
+xvfb-run -a -s "-screen 0 1500x1000x24" python3 inforno_web/smoke.py
+xvfb-run -a -s "-screen 0 1500x1000x24" cargo test --release --locked -p inforno_core --test web_roundtrip -- --include-ignored --test-threads=1
+~~~
+
+The smoke test exercises the packaged site at the root and a subdirectory,
+including math, scores, worker recovery, fonts and lazy loading. The plain
+and encrypted editor tests use the real interface. The encrypted fixture
+goes through `Protected::create`, desktop credential changes, browser edits
+and downloads, and `Protected::open`. They check history, presets, a custom
+table, a view, a working trigger and `user_version`. Browser checks include
+two tabs, wrong and damaged inputs, locked reload, an encrypted draft,
+remembered credentials, failed writes and a stopped encryption worker.
+
+The native tests pause an isolated writer after sync and before rename.
+They test a killed process, concurrent edits, Save As and cleanup while a
+writer is active. A process kill does not simulate power loss. The pause
+hook exists only in the unit-test binary.
+
+### Desktop UI regression on Linux
+
+Use a dedicated Xvfb display with Openbox, xdotool and ImageMagick's
+`import` command. This test sends real keyboard and mouse events, so never
+run it on your usual display. Use an unprivileged user, default English
+layout and an 800×600 screen at normal scale. Run from the repository root.
+
+~~~sh
+export INFORNO_DESKTOP="$PWD/target/release/inforno"
+export SCREENSHOTS="$PWD/target/screenshots/desktop"
+xvfb-run -a -s "-screen 0 800x600x24" sh -ec '
+  openbox &
+  sleep 1
+  cargo test --release --locked -p inforno_core --test desktop_ui -- --ignored
+'
+~~~
+
+The driver uses isolated homes and two real desktop windows. It checks
+autosave, a rejected Open, Lock and recovery, permission denial on close,
+Retry and a conflicting Save As. Rust reopens both outputs and compares
+their notes. Inspect the screenshots for wording, focus, layout and
+credential masking. The coordinates depend on the window manager and UI
+scale. Changes in layout can require updating the driver.
 
 ## VPS deployment
 
@@ -416,7 +463,7 @@ archive at both the root and `/demo/inforno/` before deployment.
 
 Stage 4.1 adds the [draft codec](inforno_rne/FORMAT.md). The example
 module is built under `inforno_web/target/rne` and excluded from the site
-ZIP. The second Chromium test uses a dedicated worker, disposable keys
+ZIP. The isolated browser test uses a dedicated worker, disposable keys
 and a temporary loopback server serving only synthetic test data. It
 opens a desktop Folio with both credentials, changes one note and returns
 encrypted bytes to Rust. A new browser-created container must also decode
