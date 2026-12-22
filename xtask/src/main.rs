@@ -11,8 +11,13 @@
 //! Build and sign out of reach of your other programs (§8): a binary
 //! swapped after it was hashed only gets a mismatch, but one swapped before
 //! gets a signed statement of its own.
+//!
+//! `cargo xtask package-site` packages the Inforno Web build into a ZIP;
+//! `inforno_web/build.sh` runs it.
 
 #![forbid(unsafe_code)]
+
+mod site;
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -58,6 +63,8 @@ tasks:
   sign    sign the statements of release binaries already built
   check   check the build for what must not be in it (an http image
           loader, OpenSSL); build and sign run it first
+  package-site
+          package inforno_web/target/site into inforno_web/target/inforno-site.zip
 
 options:
   --key PATH   key for ssh-keygen -Y sign (default ~/.ssh/vaultorno_sign_sk)
@@ -71,6 +78,10 @@ fn main() -> ExitCode {
         Some("check") => match &args[1..] {
             [] => check(&workspace_root()),
             [other, ..] => Err(format!("check takes no options, not {other:?}")),
+        },
+        Some("package-site") => match &args[1..] {
+            [] => site::package(&workspace_root()),
+            [other, ..] => Err(format!("package-site takes no options, not {other:?}")),
         },
         Some("help" | "--help" | "-h") => {
             println!("{USAGE}");

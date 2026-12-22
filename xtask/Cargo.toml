@@ -12,3 +12,6 @@ publish = false
 vaultorno_client = { path = "../vaultorno_client", default-features = false, features = ["verify"] }
 serde_json = "1"
 sha2 = "0.10"
+# package-site: the release ZIP and its size estimate. Deflate only.
+flate2 = "1"
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }

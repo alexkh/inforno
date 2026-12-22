@@ -295,7 +295,7 @@ module, `inforno_rne_web`, which the page downloads only when an encrypted
 Folio is created, opened or unlocked. It runs in its own worker.
 
 From the repository root, with a recent stable Rust toolchain, Clang and
-an archiver on PATH, plus Python 3.10 or newer, run
+an archiver on PATH, run
 
 ~~~sh
 rustup target add wasm32-unknown-unknown
@@ -305,7 +305,8 @@ sh inforno_web/build.sh
 python3 -m http.server 8000 --bind 127.0.0.1 --directory inforno_web/target/site
 ~~~
 
-Use <http://127.0.0.1:8000/inforno/>. If Clang has a versioned name, set
+The build needs no Python. The last line is just one way to serve the
+folder locally. Use <http://127.0.0.1:8000/inforno/>. If Clang has a versioned name, set
 `CC_wasm32_unknown_unknown` to it. If the wasm32 standard library cannot be
 installed, build it from the source of the exact compiler version, linked
 at `$(rustc --print sysroot)/lib/rustlib/src/rust`, and run the build with
@@ -417,6 +418,9 @@ scale. Changes in layout can require updating the driver.
 The release build creates `inforno_web/target/inforno-site.zip` as well
 as the flat development server directory above. Use that ZIP for the VPS.
 It contains `index.html` and a content-versioned `assets/` directory.
+`build.sh` makes it with `cargo xtask package-site` from an explicit list of
+files. The same build gives the same ZIP, with fixed dates, and its files
+unpack readable by a web server account (mode 644).
 Do not serve the repository or the source patch. No backend is required.
 The site's files work under both `/` and a subpath ending in `/`.
 
@@ -506,9 +510,11 @@ Let's Encrypt. The static ZIP and existing web workflow remain available.
 See [server configuration](inforno_server/README.md) for ports, TLS,
 persistent state and the optional Linux systemd unit.
 
-Build from the repository root with the web prerequisites above, a native C
-toolchain and Python 3. The local integration test also uses the OpenSSL CLI
-to generate a temporary certificate. The server itself uses rustls.
+Build from the repository root with the web prerequisites above and a
+native C toolchain. The server's `build.rs` embeds the release ZIP after
+checking its list of files and asset version. The local integration test
+uses Python 3 and the OpenSSL CLI, which makes a temporary certificate.
+The server itself uses rustls.
 
 ~~~sh
 cargo xtask check
