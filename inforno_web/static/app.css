@@ -63,8 +63,38 @@ dialog p { margin: 6px 0 }
 .actions button:not(.primary), .tools button, #codeBlock button, #recoveryBlock button { border: 1px solid #b5c8c6; color: #006963 }
 .tools { display: flex; gap: 8px; margin-top: 14px }
 code.secret { display: block; padding: 9px 10px; margin: 4px 0; border-radius: 6px; background: #eef3f2; font: 15px ui-monospace, monospace; letter-spacing: .5px; overflow-wrap: anywhere; user-select: all }
-code.secret.hidden { filter: blur(6px); user-select: none }
+code.secret.hidden { color: #6a8583; letter-spacing: 3px; user-select: none }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
 #codeValue { font-size: 20px; letter-spacing: 2px }
 #protect section { left: auto; right: 0 }
 .actions { align-items: center } .actions .primary { margin-top: 0 }
 dialog button:not(.primary):hover, .drop:hover, .wide:hover, .link:hover { background: #e7f5f1 }
+/* Small screens: the bar keeps the Folio, its status and Save a copy.
+   Everything else is in one scrollable list under the menu button. */
+#menu { display: none; font-size: 22px; line-height: 1; padding: 6px 10px }
+.compact #menu { display: block }
+.compact header { gap: 6px; padding: 0 8px 0 14px }
+.compact strong { margin-right: 0 }
+.compact nav { gap: 8px; padding: 0 10px; overflow: hidden }
+.compact #current { min-width: 0; max-width: 45vw }
+.compact #status { min-width: 0; font-size: 12px; line-height: 1.25 }
+.compact #badge { font-size: 0 }
+.compact #badge::before { content: "🔒"; font-size: 15px }
+#menuPanel { position: fixed; top: 58px; right: 0; z-index: 20; width: min(360px, 100vw); max-height: calc(100vh - 58px); max-height: calc(100dvh - 58px); overflow-y: auto; overscroll-behavior: contain; background: white; color: #162d32; line-height: 1.5; padding-bottom: 10px; border-radius: 0 0 0 10px; box-shadow: 0 8px 30px #10303044 }
+#menuPanel > * { display: block; width: 100%; margin: 0; padding: 13px 18px; border-radius: 0; border-bottom: 1px solid #e3ecea; text-align: left }
+#menuPanel > details { padding: 0 }
+#menuPanel summary { padding: 13px 18px; border-radius: 0; color: #006963; font-weight: 600; background: none }
+#menuPanel section { position: static; width: auto; max-height: none; overflow: visible; padding: 0 18px 14px; border-radius: 0; box-shadow: none }
+#menuPanel #entries { max-height: none }
+#menuPanel p { color: #496568; font-size: 12px; margin-bottom: 0 }
+#menuPanel h3 { margin: 0 0 6px; font-size: 14px }
+#menuPanel a, #menuPanel > #lock { color: #006963; font-weight: 600; background: none }
+#menuPanel > #download { width: calc(100% - 36px); margin: 12px 18px; padding: 11px 14px; border: 0; border-radius: 6px; text-align: center }
+#menuPanel > #langs { display: flex; gap: 8px; padding: 10px 18px }
+#menuPanel #langs button { border: 1px solid #b5c8c6; color: #006963; padding: 6px 16px }
+#menuPanel #langs button[aria-pressed=true] { background: #d2ede6 }
+#menuPanel > button:hover, #menuPanel summary:hover, #menuPanel section button:hover, #menuPanel #langs button:hover { background: #e7f5f1 }
+#menuPanel > #download:hover, #menuPanel #new button:hover { background: #004e49 }
+#menuPanel > #lock:hover { background: #e7f5f1 }
+#menuPanel :focus-visible { outline: 2px solid #006963; outline-offset: -2px }
+#menu:focus-visible { outline: 2px solid #81e4ca; outline-offset: -2px }

@@ -14,19 +14,21 @@
 <header inert>
   <strong><i></i>Inforno</strong>
   <span id="notice" role="status"></span>
-  <button id="en" aria-pressed="true">EN</button><button id="ru" aria-pressed="false">RU</button>
-  <details>
+  <span id="langs"><button id="en" aria-pressed="true">EN</button><button id="ru" aria-pressed="false">RU</button></span>
+  <details id="fonts">
     <summary data-ru="Шрифты">Fonts</summary>
     <section>
       <label><input type="checkbox" id="asian"><span data-ru="Азиатские шрифты · 14 МБ">Asian fonts · 14 MB</span></label>
       <label><input type="checkbox" id="emoji"><span data-ru="Цветные эмодзи · 10 МБ">Colour emoji · 10 MB</span></label>
     </section>
   </details>
-  <details>
+  <details id="privacy">
     <summary data-ru="Приватность">Privacy</summary>
     <section data-ru="Фолио сохраняются в IndexedDB этого браузера. Браузер может удалить данные сайта. Скачивайте резервные копии. При открытии файла создаётся копия, исходный файл не меняется. Зашифрованные фолио хранятся в браузере тоже зашифрованными. Заметки не отправляются на сервер или в Google. Сервер видит IP-адрес при загрузке приложения и шрифтов. GitHub видит его при переходе по ссылке.">Folios autosave to IndexedDB in this browser. Browsers can clear site data. Download backups regularly. Opening a file creates a browser copy and leaves the original unchanged. Encrypted Folios stay encrypted in the browser too. Notes never go to our server or Google. The host sees your IP when serving the app and fonts. GitHub sees it if you follow the desktop link.</section>
   </details>
-  <a href="https://github.com/alexkh/inforno" rel="noopener noreferrer" target="_blank" data-ru="Для компьютера ↗">Desktop app ↗</a>
+  <a id="desktop" href="https://github.com/alexkh/inforno" rel="noopener noreferrer" target="_blank" data-ru="Для компьютера ↗">Desktop app ↗</a>
+  <button id="menu" aria-expanded="false" aria-controls="menuPanel">☰</button>
+  <div id="menuPanel" hidden></div>
 </header>
 <nav inert>
   <details id="library">
@@ -81,6 +83,7 @@
   <h2 data-ru="Фолио заблокирован">This Folio is locked</h2>
   <p id="lockedName"></p>
   <p data-ru="Введите код доступа или ключ восстановления.">Enter its access code or recovery key.</p>
+  <p class="note" data-ru="Эта копия хранится в браузере. Держите скачанный файл .rne ещё и в другом месте.">This copy lives in this browser. Keep a downloaded .rne file elsewhere too.</p>
   <button id="unlock" class="primary" data-ru="Разблокировать…">Unlock…</button>
   <button id="unlockRemembered" class="primary" hidden data-ru="Разблокировать сохранённым кодом">Unlock with the saved code</button>
 </div>
@@ -107,6 +110,7 @@
     <h2 id="secretsTitle"></h2>
     <p id="protectNote" data-ru="Шифрование защищает фолио, когда файл находится в другом месте: в облаке, в резервной копии, на потерянном диске. Оно не защищает от программ и администраторов, которые управляют этим компьютером, пока фолио открыт.">Encryption protects a Folio when the file is somewhere else: in the cloud, in a backup, on a lost drive. It doesn't protect it from programs or administrators that control this computer while the Folio is open.</p>
     <p data-ru="Inforno их не хранит. Без кода доступа и ключа восстановления фолио не откроет никто, даже вы.">Inforno doesn't keep these. Without the access code or the recovery key, nobody can open this Folio, not even you.</p>
+    <p id="keepNote" class="note"></p>
     <div id="codeBlock">
       <h3 data-ru="Код доступа — для ежедневной разблокировки">Access code — for everyday unlocking</h3>
       <code id="codeValue" class="secret"></code>

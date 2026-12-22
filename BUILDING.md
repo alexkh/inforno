@@ -277,6 +277,12 @@ import limit is 64 MiB. Use desktop for older versions, WAL databases
 and custom triggers on Inforno tables. Close the desktop file before
 copying it. The browser never runs migrations.
 
+On screens up to 860 px wide, a ☰ button in the header opens the
+Folios, download, lock, encryption, language, font and privacy controls
+as one scrollable list. The bar below keeps the Folio name, its status
+and **Save a copy**. The controls are moved, not copied, and return to the
+bars when the window widens.
+
 Each save checks the revision and updates the image in one transaction.
 If a different tab saved first, choose **Save a copy** to keep both
 versions. Browser storage can be cleared or evicted. Use **Download .rno**
@@ -360,13 +366,22 @@ xvfb-run -a -s "-screen 0 1500x1000x24" cargo test --release --locked -p inforno
 ~~~
 
 The smoke test exercises the packaged site at the root and a subdirectory,
-including math, scores, worker recovery, fonts and lazy loading. The plain
+including math, scores, worker recovery, fonts and lazy loading. It also
+opens each path on a 360 px screen in Russian. It checks the menu list,
+a download from it, closing it, no sideways scrolling and that a plain
+visit never fetches the encryption module. The plain
 and encrypted editor tests use the real interface. The encrypted fixture
 goes through `Protected::create`, desktop credential changes, browser edits
 and downloads, and `Protected::open`. They check history, presets, a custom
 table, a view, a working trigger and `user_version`. Browser checks include
 two tabs, wrong and damaged inputs, locked reload, an encrypted draft,
 remembered credentials, failed writes and a stopped encryption worker.
+They check the backup notes in each credentials dialog, the credentials
+text file and the locked screen in English and Russian. A 390 px pass
+creates, downloads, locks and unlocks an encrypted Folio through the
+menu, including keyboard use. Rust opens that download with its
+credentials. Screenshots ending in `-shown` contain revealed disposable
+credentials. Keep them out of shared reports.
 
 The native tests pause an isolated writer after sync and before rename.
 They test a killed process, concurrent edits, Save As and cleanup while a

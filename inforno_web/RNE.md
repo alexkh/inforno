@@ -24,7 +24,10 @@ Nobody chooses a passphrase. Creating or encrypting a Folio generates:
 - a recovery key, shown both as an `rnekey1…` code and as 24 words.
 
 Inforno keeps neither. Both are shown once, hidden until the user reveals
-them, with copy buttons and an explicit text file download. The user must
+them, with copy buttons and an explicit text file download. While hidden,
+the page holds only placeholders, so the values cannot be read from the
+screen, a screenshot or the document. Copying and saving work without
+revealing them. The user must
 confirm that they stored them before the Folio is created. Losing every
 copy of both means losing the Folio. A new access code or recovery key can
 be generated while unlocked. The old one still opens earlier copies.
@@ -56,6 +59,13 @@ browser and on any domain.
 - Converting a plain Folio creates an encrypted copy. The plain browser copy
   stays until deleted. Earlier downloads and backups stay readable.
 - Exporting an unencrypted `.rno` always asks first.
+- The browser copy is not a backup, and keys alone cannot restore a lost
+  Folio. The credentials dialog says so and suggests downloading the
+  `.rne` after changes. After a new access code or recovery key, it says
+  that earlier downloads don't open with the new one. The locked screen
+  says that the copy lives in this browser. The credentials text file
+  says that it holds keys, not notes. The app never claims that a
+  download was kept or is current.
 
 ## Desktop
 

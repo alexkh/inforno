@@ -233,4 +233,8 @@ fn browser_encrypted_folios() {
     for text in &lines {
         assert!(open("converted.rne", text).is_err(), "each Folio has its own credentials");
     }
+    // Created and downloaded through the small-screen menu.
+    for text in read("compact-secrets.txt").lines() {
+        open("compact.rne", text).unwrap();
+    }
 }

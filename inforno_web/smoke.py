@@ -1,5 +1,6 @@
 """Run against the local release build. Requires Playwright for Python."""
 from functools import partial
+import os
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
@@ -8,6 +9,49 @@ from zipfile import ZipFile
 
 from playwright.sync_api import sync_playwright
 from browser_test import launch
+
+
+def compact(browser, url, name):
+    """A plain visit on a phone. One menu button, a scrollable list, no
+    sideways scrolling and no encryption module."""
+    page = browser.new_page(viewport={"width": 360, "height": 740}, locale="ru",
+                            accept_downloads=True)
+    encryption, errors = [], []
+    page.on("request", lambda r: encryption.append(r.url) if "inforno_rne_web" in r.url or "rne_worker.js" in r.url else None)
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+    page.goto(url)
+    page.wait_for_selector("#loading", state="detached")
+    page.wait_for_selector('#status[data-state="saved"]', timeout=30000)
+    assert page.evaluate("() => document.documentElement.scrollWidth <= innerWidth")
+    assert page.is_visible("#menu") and page.get_attribute("#menu", "aria-label") == "Меню"
+    assert page.is_hidden("#download") and page.is_hidden("#menuPanel")
+    page.click("#menu")
+    for item in ["library", "download", "protect", "langs", "fonts", "privacy", "desktop"]:
+        assert page.is_visible(f"#menuPanel > #{item}"), item
+    assert page.is_hidden("#menuPanel > #lock")
+    page.click("#privacy summary")
+    page.click("#library summary")
+    assert page.evaluate("""() => {
+        const list = document.getElementById("menuPanel");
+        const box = list.getBoundingClientRect();
+        return getComputedStyle(list).overflowY === "auto" && box.bottom <= innerHeight;
+    }""")
+    if os.getenv("SCREENSHOTS"):
+        page.screenshot(path=os.path.join(os.environ["SCREENSHOTS"], f"compact-plain-{name}.png"))
+    with page.expect_download(timeout=20000):
+        page.click("#download")
+    page.wait_for_selector("#menuPanel", state="hidden")
+    page.click("#menu")
+    page.mouse.click(30, 710)
+    page.wait_for_selector("#menuPanel", state="hidden")
+    page.set_viewport_size({"width": 1320, "height": 900})
+    page.wait_for_selector("html:not(.compact)", state="attached")
+    assert page.is_hidden("#menu") and page.is_visible("#download")
+    assert page.evaluate("() => document.getElementById('fonts').parentElement.tagName") == "HEADER"
+    assert not encryption, encryption
+    assert not errors, errors
+    page.close()
 
 
 def check(browser, url):
@@ -105,9 +149,12 @@ if __name__ == "__main__":
             Thread(target=server.serve_forever, daemon=True).start()
             try:
                 browser = launch(pw)
-                for prefix in ["/", "/demo/inforno/"]:
+                if os.getenv("SCREENSHOTS"):
+                    os.makedirs(os.environ["SCREENSHOTS"], exist_ok=True)
+                for prefix, name in [("/", "root"), ("/demo/inforno/", "subdirectory")]:
                     check(browser, f"http://127.0.0.1:{server.server_port}{prefix}")
+                    compact(browser, f"http://127.0.0.1:{server.server_port}{prefix}", name)
                 browser.close()
             finally:
                 server.shutdown()
-    print("Packaged tour, worker recovery and font settings passed at both paths.")
+    print("Packaged tour, worker recovery, font settings and the small-screen menu passed at both paths.")

@@ -8,6 +8,50 @@ let russian = navigator.language.startsWith("ru");
 const t = (en, ru) => russian ? ru : en;
 let app, refresh;
 
+// Small screens get one menu button. It opens the same controls as a
+// scrollable list. They are moved, not copied, so ids and handlers stay.
+const compact = matchMedia("(max-width: 860px)");
+const menu = byId("menu");
+const panel = byId("menuPanel");
+const movable = ["library", "download", "lock", "protect", "langs", "fonts", "privacy", "desktop"].map(byId);
+const homes = movable.map(item => {
+    const mark = document.createComment("");
+    item.before(mark);
+    return mark;
+});
+
+function showMenu(open) {
+    panel.hidden = !open;
+    menu.setAttribute("aria-expanded", open);
+    if (!open) for (const d of panel.querySelectorAll("details[open]")) d.open = false;
+}
+
+function layout() {
+    showMenu(false);
+    document.documentElement.classList.toggle("compact", compact.matches);
+    if (compact.matches) panel.append(...movable);
+    else movable.forEach((item, i) => homes[i].after(item));
+}
+compact.addEventListener("change", layout);
+layout();
+menu.onclick = () => showMenu(panel.hidden);
+panel.addEventListener("keydown", event => {
+    if (event.key !== "Escape") return;
+    showMenu(false);
+    menu.focus();
+});
+// An action closes the list once its own handler and any form submission
+// have run. Language buttons and deleting a browser copy keep it open.
+panel.addEventListener("click", event => {
+    const target = event.target.closest("button, a");
+    if (!target || target.closest("#langs") || target.classList.contains("drop")) return;
+    setTimeout(() => {
+        const lost = panel.contains(document.activeElement) || document.activeElement === document.body;
+        showMenu(false);
+        if (lost) menu.focus();
+    });
+});
+
 function language(ru) {
     russian = ru;
     document.documentElement.lang = ru ? "ru" : "en";
@@ -19,17 +63,26 @@ function language(ru) {
     byId("ru").setAttribute("aria-pressed", ru);
     byId("name").placeholder = t("New Folio name", "Название фолио");
     byId("name").setAttribute("aria-label", byId("name").placeholder);
+    menu.title = t("Menu", "Меню");
+    menu.setAttribute("aria-label", menu.title);
     app?.language(ru);
     refresh?.();
 }
 language(russian);
 byId("en").onclick = () => language(false);
 byId("ru").onclick = () => language(true);
+// Popovers close on a press elsewhere. Sections in the menu list stay
+// open until the list closes: collapsing one would move the button
+// under the finger before the press ends.
 document.addEventListener("pointerdown", e => {
     for (const d of document.querySelectorAll("details[open]")) {
-        if (!d.contains(e.target)) d.open = false;
+        if (!d.contains(e.target) && !panel.contains(d)) d.open = false;
     }
 });
+// The canvas stops pointer events from bubbling, so listen while capturing.
+document.addEventListener("pointerdown", e => {
+    if (!panel.hidden && !panel.contains(e.target) && !menu.contains(e.target)) showMenu(false);
+}, true);
 
 async function download(path, progress, signal) {
     const response = await fetch(new URL(path, import.meta.url), { signal });

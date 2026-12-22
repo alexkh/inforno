@@ -19,6 +19,9 @@ folder = Path(sys.argv[1])
 shots = Path(os.environ["SCREENSHOTS"]) if os.getenv("SCREENSHOTS") else None
 code, rnekey, words = (folder / "credentials.txt").read_text().splitlines()
 errors = []
+KEEP = "Keys alone can't bring back a lost Folio."
+REPLACED = "Earlier downloads don't open with the new one."
+LOCKED = "This copy lives in this browser."
 SECRETS = ["Revised", "Keep this transcript", "First draft", "Model history", "Reasoning",
            "SQLite format 3", "Draft kept"]
 
@@ -76,15 +79,34 @@ def unlock(page, text, remember=False, expect=None, nickname=None):
         page.wait_for_selector("#unlockDialog:not([open])", state="attached", timeout=30000)
 
 
+MASKED = """() => [...document.querySelectorAll("#secrets code.secret")].map(field =>
+    field.classList.contains("hidden") && field.children.length === 2 &&
+    field.firstElementChild.getAttribute("aria-hidden") === "true" &&
+    /^•+$/.test(field.firstElementChild.textContent))"""
+
+
+def reveal(page):
+    """Hidden credentials are placeholders only. Show puts them in the page."""
+    assert all(page.evaluate(MASKED))
+    page.click("#reveal")
+    return {k: page.inner_text(f"#{k}Value") for k in ("code", "rnekey", "words")}
+
+
 def secrets(page, mode_shot=None, save_text=None, drop_plain=False):
     page.wait_for_selector("#secrets[open]", timeout=30000)
-    result = {k: page.inner_text(f"#{k}Value") for k in ("code", "rnekey", "words")}
-    SECRETS.extend(v for v in result.values() if v)
-    assert page.is_disabled("#secretsOk")
     if mode_shot:
         shot(page, mode_shot + "-hidden")
-        page.click("#reveal")
+    result = reveal(page)
+    SECRETS.extend(v for v in result.values() if v)
+    if mode_shot:
         shot(page, mode_shot + "-shown")
+    # Hide again: the values leave the page, and copy and save still work.
+    page.click("#reveal")
+    assert all(page.evaluate(MASKED))
+    html = page.evaluate("() => document.getElementById('secrets').outerHTML")
+    assert not any(v and v in html for v in result.values())
+    result["note"] = page.inner_text("#keepNote")
+    assert page.is_disabled("#secretsOk")
     if save_text:
         download(page, save_text, "#saveSecrets")
     if drop_plain:
@@ -235,6 +257,7 @@ def run(browser, url):
     page.reload()
     ready(page, "locked")
     assert page.is_visible("#locked") and not page.is_visible("#lock")
+    assert LOCKED in page.inner_text("#locked")
     shot(page, "03-locked-after-reload")
     page.click("#unlock")
     unlock(page, words.upper(), remember=True)
@@ -258,7 +281,9 @@ def run(browser, url):
     # A new access code. The remembered recovery words keep working.
     page.click("#protect summary")
     page.click("#newCode")
-    second = secrets(page, mode_shot="05-new-code")["code"]
+    rotation = secrets(page, mode_shot="05-new-code")
+    assert rotation["note"].startswith(REPLACED), rotation["note"]
+    second = rotation["code"]
     ready(page)
     (folder / "second.txt").write_text(second)
     download(page, folder / "second.rne")
@@ -277,6 +302,7 @@ def run(browser, url):
     page.click("#protect summary")
     page.click("#newRecovery")
     recovery = secrets(page)
+    assert recovery["note"].startswith(REPLACED), recovery["note"]
     ready(page)
     (folder / "recovery.txt").write_text(recovery["rnekey"] + "\n" + recovery["words"])
     download(page, folder / "rekeyed.rne")
@@ -328,7 +354,7 @@ def run(browser, url):
     page.click("#protect summary")
     page.click("#newCode")
     page.wait_for_selector("#secrets[open]")
-    SECRETS.append(page.inner_text("#codeValue"))
+    SECRETS.append(reveal(page)["code"])
     page.check("#stored")
     page.click("#secretsOk")
     page.wait_for_selector("#secretsError:not(:empty)")
@@ -381,6 +407,8 @@ def run(browser, url):
     page.check("#secure")
     page.click("#new button")
     created = secrets(page, mode_shot="09-create", save_text=folder / "created.txt")
+    assert created["note"].startswith(KEEP), created["note"]
+    assert "This file holds keys, not notes." in (folder / "created.txt").read_text()
     ready(page)
     assert page.inner_text("#current") == "Browser"
     download(page, folder / "created.rne")
@@ -410,6 +438,7 @@ def run(browser, url):
     page.click("#protect summary")
     page.click("#encrypt")
     converted = secrets(page, drop_plain=True)
+    assert converted["note"].startswith(KEEP), converted["note"]
     (folder / "converted-secrets.txt").write_text(
         "\n".join([converted["code"], converted["rnekey"], converted["words"]]))
     ready(page)
@@ -440,14 +469,94 @@ def run(browser, url):
         return !needles.some(n => contents.includes(n));
     })""", SECRETS + [code, rnekey, words])
 
-    # Russian interface.
+    # Russian interface. Cancelling a new Folio keeps the current one.
     page.click("#ru")
+    page.click("#library summary")
+    page.fill("#name", "Проверка")
+    page.check("#secure")
+    page.click("#new button")
+    page.wait_for_selector("#secrets[open]", timeout=30000)
+    assert page.inner_text("#keepNote").startswith("Одни ключи не вернут"), page.inner_text("#keepNote")
+    shot(page, "12-russian-create")
+    page.click("#secretsCancel")
+    assert page.inner_text("#current") == "Desktop"
     page.click("#lock")
     ready(page, "locked")
+    assert "Эта копия хранится в браузере." in page.inner_text("#locked")
+    shot(page, "13-russian-locked")
     page.click("#unlock")
     page.wait_for_selector("#unlockDialog[open]")
     shot(page, "11-russian-unlock")
     page.click("#unlockCancel")
+    assert not errors, errors
+    context.close()
+    compact(browser, url)
+
+
+def compact(browser, url):
+    """A phone-sized screen. Every action goes through the menu list."""
+    context = browser.new_context(viewport={"width": 390, "height": 760}, locale="en",
+                                  accept_downloads=True)
+    page = open_page(context, url)
+    no_sideways = "() => document.documentElement.scrollWidth <= innerWidth"
+    assert page.evaluate(no_sideways)
+    assert page.is_visible("#menu") and not page.is_visible("#download")
+    page.click("#menu")
+    page.click("#library summary")
+    page.fill("#name", "Phone")
+    page.check("#secure")
+    page.click("#new button")
+    page.wait_for_selector("#secrets[open]", timeout=30000)
+    shot(page, "14-compact-create")
+    created = secrets(page)
+    assert created["note"].startswith(KEEP), created["note"]
+    (folder / "compact-secrets.txt").write_text(
+        "\n".join([created["code"], created["rnekey"], created["words"]]))
+    ready(page)
+    assert page.inner_text("#current") == "Phone" and page.is_visible("#badge")
+    assert page.is_hidden("#menuPanel") and page.evaluate(no_sideways)
+    page.click("#menu")
+    assert page.is_visible("#menuPanel #lock") and page.is_visible("#menuPanel #download")
+    shot(page, "15-compact-menu")
+    with page.expect_download(timeout=20000) as transfer:
+        page.click("#download")
+    transfer.value.save_as(folder / "compact.rne")
+    page.wait_for_selector("#menuPanel", state="hidden")
+    assert page.get_attribute("#status", "data-state") == "downloaded"
+
+    # Keyboard: the button opens the list, Tab enters it, Escape returns.
+    page.focus("#menu")
+    page.keyboard.press("Enter")
+    page.wait_for_selector("#menuPanel", state="visible")
+    page.keyboard.press("Tab")
+    assert page.evaluate("() => document.getElementById('menuPanel').contains(document.activeElement)")
+    page.keyboard.press("Escape")
+    page.wait_for_selector("#menuPanel", state="hidden")
+    assert page.evaluate("() => document.activeElement.id") == "menu"
+
+    page.click("#menu")
+    page.click("#lock")
+    ready(page, "locked")
+    assert LOCKED in page.inner_text("#locked") and page.evaluate(no_sideways)
+    shot(page, "16-compact-locked")
+    page.click("#menu")
+    page.click("#ru")
+    assert page.is_visible("#menuPanel")
+    shot(page, "17-compact-russian-menu")
+    page.keyboard.press("Escape")
+    assert "Эта копия хранится в браузере." in page.inner_text("#locked")
+    shot(page, "18-compact-russian-locked")
+    page.click("#unlock")
+    unlock(page, created["code"])
+    ready(page)
+
+    # Wider again: the controls return to their bars.
+    page.set_viewport_size({"width": 1320, "height": 900})
+    page.wait_for_selector("html:not(.compact)", state="attached")
+    assert page.evaluate("""() => ["download", "lock", "library", "protect"].every(id =>
+        document.getElementById(id).parentElement.tagName === "NAV") &&
+        document.getElementById("langs").parentElement.tagName === "HEADER" """)
+    assert page.is_hidden("#menu") and page.is_visible("#download")
     assert not errors, errors
     context.close()
 

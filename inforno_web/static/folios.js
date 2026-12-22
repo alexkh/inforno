@@ -319,20 +319,46 @@ export async function startFolios(app, t) {
         code: ["I stored the new access code. The old one keeps opening earlier copies.", "Я сохранил(а) новый код доступа. Старый по-прежнему открывает прежние копии."],
         recovery: ["I stored the new recovery key. The old one keeps opening earlier copies.", "Я сохранил(а) новый ключ восстановления. Старый по-прежнему открывает прежние копии."],
     };
+    // Keys and the Folio are kept apart. The app never knows whether a
+    // download was kept, so these notes only say what each copy can do.
+    const keepNotes = {
+        create: ["Keys alone can't bring back a lost Folio. Browsers can clear site data, so download the .rne file after changes you want to keep.",
+                 "Одни ключи не вернут потерянный фолио. Браузер может удалить данные сайта, поэтому скачивайте файл .rne после изменений, которые хотите сохранить."],
+        replace: ["Earlier downloads don't open with the new one. Download the .rne file again after this change.",
+                  "Ранее скачанные копии новым не открываются. Скачайте файл .rne заново после этого изменения."],
+    };
 
     // Show new credentials once. Resolves to the options, or null if cancelled.
     function secretsDialog(secrets, mode, name, work) {
         const dialog = el("secrets");
         const values = [["codeValue", secrets.code], ["rnekeyValue", secrets.rnekey], ["wordsValue", secrets.words]];
         let shown = false, busy = false;
-        for (const [id, value] of values) {
-            el(id).textContent = value ?? "";
-            el(id).classList.add("hidden");
+        // Hidden credentials are not in the page at all: nothing to read,
+        // select, announce or recover from a screenshot. Copy and save read
+        // `secrets` directly, so they work while hidden.
+        function render() {
+            for (const [id, value] of values) {
+                const field = el(id);
+                field.classList.toggle("hidden", !shown);
+                if (shown) {
+                    field.textContent = value ?? "";
+                } else {
+                    const mask = document.createElement("span");
+                    mask.setAttribute("aria-hidden", "true");
+                    mask.textContent = "••••••••••••";
+                    const label = document.createElement("span");
+                    label.className = "sr";
+                    label.textContent = t("Hidden", "Скрыто");
+                    field.replaceChildren(mask, label);
+                }
+            }
         }
+        render();
         el("secretsTitle").textContent = t(...titles[mode]);
         el("codeBlock").hidden = !secrets.code;
         el("recoveryBlock").hidden = !secrets.rnekey;
         el("protectNote").hidden = mode !== "create" && mode !== "convert";
+        el("keepNote").textContent = t(...keepNotes[mode === "create" || mode === "convert" ? "create" : "replace"]);
         el("dropRow").hidden = mode !== "convert";
         el("dropPlain").checked = false;
         el("stored").checked = false;
@@ -343,7 +369,7 @@ export async function startFolios(app, t) {
         el("stored").onchange = () => { el("secretsOk").disabled = !el("stored").checked; };
         el("reveal").onclick = () => {
             shown = !shown;
-            for (const [id] of values) el(id).classList.toggle("hidden", !shown);
+            render();
             el("reveal").textContent = shown ? t("Hide", "Скрыть") : t("Show", "Показать");
         };
         const copy = value => navigator.clipboard.writeText(value).catch(() => {
@@ -359,7 +385,9 @@ export async function startFolios(app, t) {
                 t("Recovery key (either line opens the Folio)", "Ключ восстановления (открывает любая из строк)") + ":",
                 secrets.rnekey, secrets.words, "",
                 t("This is an Inforno recovery key, not a cryptocurrency wallet phrase.",
-                  "Это ключ восстановления Inforno, а не фраза криптовалютного кошелька."));
+                  "Это ключ восстановления Inforno, а не фраза криптовалютного кошелька."), "");
+            lines.push(t("This file holds keys, not notes. Keep it apart from your .rne downloads.",
+                         "В этом файле ключи, а не заметки. Храните его отдельно от скачанных файлов .rne."));
             offer(lines.join("\n") + "\n", fileName(name, t(" - Inforno keys.txt", " - ключи Inforno.txt")), "text/plain");
         };
         return new Promise(resolve => {

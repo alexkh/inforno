@@ -25,6 +25,10 @@ are plaintext. No cloud provider, hardware unlock or extension is required.
    for Chromium and Firefox, desktop credential changes, custom SQLite
    objects, concurrent writers, interrupted saves and recovery. Keep
    visual desktop review and power-loss testing separate.
+   **Stage 4.2.5** prepares a tester preview. Notes in the credentials
+   dialog and on the locked screen say that keys alone cannot restore a
+   lost Folio and that a download is a separate copy. Small screens get a
+   menu button that opens all controls as one scrollable list.
 5. **Stages 4.3 and 4.4.** Add optional desktop device unlock, then browser
    hardware unlock. Test lost credentials, a second device and recovery
    without a daemon. Track [vaultorno_web](vaultorno/ROADMAP.md) separately
