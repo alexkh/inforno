@@ -5,14 +5,14 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; worker-src 'self'; connect-src 'self'; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Inforno</title>
-<link rel="icon" href="data:,">
+<title>Inforno Web</title>
+<link rel="icon" type="image/svg+xml" href="inforno_web.svg">
 <link rel="stylesheet" href="app.css">
 <script type="module" src="app.js"></script>
 </head>
 <body>
 <header inert>
-  <strong><i></i>Inforno</strong>
+  <strong>Inforno <span>Web</span></strong>
   <span id="notice" role="status"></span>
   <span id="langs"><button id="en" aria-pressed="true">EN</button><button id="ru" aria-pressed="false">RU</button></span>
   <details id="fonts">
@@ -26,7 +26,7 @@
     <summary data-ru="Приватность">Privacy</summary>
     <section data-ru="Фолио сохраняются в IndexedDB этого браузера. Браузер может удалить данные сайта. Скачивайте резервные копии. При открытии файла создаётся копия, исходный файл не меняется. Зашифрованные фолио хранятся в браузере тоже зашифрованными. Заметки не отправляются на сервер или в Google. Сервер видит IP-адрес при загрузке приложения и шрифтов. GitHub видит его при переходе по ссылке.">Folios autosave to IndexedDB in this browser. Browsers can clear site data. Download backups regularly. Opening a file creates a browser copy and leaves the original unchanged. Encrypted Folios stay encrypted in the browser too. Notes never go to our server or Google. The host sees your IP when serving the app and fonts. GitHub sees it if you follow the desktop link.</section>
   </details>
-  <a id="desktop" href="https://github.com/alexkh/inforno" rel="noopener noreferrer" target="_blank" data-ru="Для компьютера ↗">Desktop app ↗</a>
+  <a id="desktop" href="https://github.com/alexkh/inforno" rel="noopener noreferrer" target="_blank" data-ru="Inforno для компьютера ↗">Inforno Desktop ↗</a>
   <button id="menu" aria-expanded="false" aria-controls="menuPanel">☰</button>
   <div id="menuPanel" hidden></div>
 </header>
@@ -138,6 +138,6 @@
     </div>
   </form>
 </dialog>
-<div id="loading" role="status">Loading Inforno…</div>
+<div id="loading" role="status">Loading Inforno Web…</div>
 </body>
 </html>

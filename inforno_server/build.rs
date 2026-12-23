@@ -16,6 +16,7 @@ const BUNDLE: &str = "../inforno_web/target/inforno-site.zip";
 const NAMES: &[&str] = &[
     "app.js",
     "app.css",
+    "inforno_web.svg",
     "folios.js",
     "storage.js",
     "worker.js",
@@ -83,6 +84,7 @@ fn embed() -> Result<(), String> {
         let mime = match name.rsplit('.').next() {
             Some("html") => "text/html; charset=utf-8",
             Some("css") => "text/css",
+            Some("svg") => "image/svg+xml",
             Some("js") => "text/javascript",
             Some("wasm") => "application/wasm",
             Some("ttf") => "font/ttf",

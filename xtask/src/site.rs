@@ -18,6 +18,7 @@ use zip::{CompressionMethod, DateTime, ZipWriter};
 const REQUIRED: &[&str] = &[
     "app.js",
     "app.css",
+    "inforno_web.svg",
     "folios.js",
     "storage.js",
     "worker.js",
@@ -56,7 +57,7 @@ pub fn package(root: &Path) -> Result<(), String> {
         digest.update(Sha256::digest(data));
     }
     let version = format!("assets/{}", &hex(&digest.finalize())[..24]);
-    for entry in ["app.js", "app.css"] {
+    for entry in ["app.js", "app.css", "inforno_web.svg"] {
         let quoted = format!("\"{entry}\"");
         if html.matches(&quoted).count() != 1 {
             return Err(format!("index.html must refer to {entry} exactly once"));

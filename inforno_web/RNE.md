@@ -47,7 +47,7 @@ browser and on any domain.
   marked as encrypted refuses unencrypted bytes in the same transaction that
   checks the revision.
 - The nickname defaults to the file name or the name typed when creating.
-  The original file name is not stored. The tab title stays "Inforno".
+  The original file name is not stored. The tab title stays "Inforno Web".
 - Reloading always starts locked. "Remember on this device" stores the
   credential wrapped by a non-extractable WebCrypto key in IndexedDB, so
   unlocking takes one click.

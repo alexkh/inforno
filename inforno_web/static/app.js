@@ -173,9 +173,9 @@ function font(id, path) {
 
 try {
     const bytes = await download("./inforno_web_bg.wasm", mb => {
-        loader.textContent = t("Loading Inforno · ", "Загрузка Inforno · ") + mb + t(" MB", " МБ");
+        loader.textContent = t("Loading Inforno Web · ", "Загрузка Inforno Web · ") + mb + t(" MB", " МБ");
     });
-    loader.textContent = t("Starting Inforno…", "Запуск Inforno…");
+    loader.textContent = t("Starting Inforno Web…", "Запуск Inforno Web…");
     const module = await WebAssembly.compile(bytes);
     renderer(module);
     await init({ module_or_path: module });
@@ -187,6 +187,6 @@ try {
     font("asian", "./NotoSansCJKsc-Regular.otf");
     font("emoji", "./NotoColorEmoji.ttf");
 } catch (error) {
-    loader.textContent = t("Could not start Inforno. ", "Не удалось запустить Inforno. ") + error;
+    loader.textContent = t("Could not start Inforno Web. ", "Не удалось запустить Inforno Web. ") + error;
     console.error(error);
 }
