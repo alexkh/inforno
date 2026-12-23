@@ -82,8 +82,9 @@ fn syntax_for(is_rhai: bool) -> Syntax {
 /// cell and switches it back to View mode, or commits the appender.
 const SAVE_SHORTCUT: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::S);
 
-/// Into Edit mode: remembers the text Esc goes back to, and asks for the
-/// editor to be focused once it's shown.
+/// Into Edit mode: remembers the text Cancel and Esc go back to, and asks for
+/// the editor to be focused once it's shown ("focus": true puts the cursor at
+/// the start, false leaves it where it was).
 fn enter_edit_mode(ui: &egui::Ui, edit_mode_id: egui::Id, content: &str) {
     ui.data_mut(|d| {
         d.insert_temp(edit_mode_id, true);
@@ -98,7 +99,80 @@ fn leave_edit_mode(ui: &egui::Ui, edit_mode_id: egui::Id) {
         d.insert_temp(edit_mode_id, false);
         d.remove::<String>(edit_mode_id.with("original"));
         d.remove::<bool>(edit_mode_id.with("focus"));
+        d.remove::<String>(edit_mode_id.with("saving"));
+        d.remove::<bool>(edit_mode_id.with("changed"));
     });
+}
+
+/// The text Cancel and Esc go back to: from before Edit was pressed, or from
+/// the last click on Save.
+fn edit_original(ui: &egui::Ui, edit_mode_id: egui::Id) -> Option<String> {
+    ui.data(|d| d.get_temp::<String>(edit_mode_id.with("original")))
+}
+
+/// Cancel or Esc: back to View mode with the original text. It's written to
+/// the database too, since a focus loss earlier in this edit may have saved
+/// a draft. A note that was empty before (one just inserted) goes.
+fn cancel_edit(
+    ui: &egui::Ui,
+    actions: &mut ChatActions,
+    msg: &ChatMsg,
+    msg_ui: &mut ChatMsgUi,
+    note_content: &str,
+    edit_mode_id: egui::Id,
+) {
+    let original = edit_original(ui, edit_mode_id).unwrap_or_else(|| note_content.to_string());
+    leave_edit_mode(ui, edit_mode_id);
+    if original.trim().is_empty() {
+        actions.delete_requests.push(msg.id);
+        return;
+    }
+    msg_ui.is_rhai = Some(is_likely_rhai(&original));
+    if msg.is_unsaved || note_content != original {
+        actions.note_saves.push((msg.id, original));
+    }
+}
+
+/// Whether anything was typed since Edit was pressed, or since the last click
+/// on Save, so that Save and Cancel have something to do. `is_unsaved` isn't
+/// enough to go by: pressing the mouse on a button takes the focus from the
+/// editor, which saves the draft before the click is complete.
+fn edit_changed(ui: &egui::Ui, msg: &ChatMsg, edit_mode_id: egui::Id) -> bool {
+    let changed_id = edit_mode_id.with("changed");
+    // Save was clicked on the frame before. Once the text is stored, it's
+    // what Cancel goes back to. If that failed, nothing changes.
+    if let Some(saved) = ui.data_mut(|d| d.remove_temp::<String>(edit_mode_id.with("saving")))
+        && !msg.is_unsaved
+    {
+        ui.data_mut(|d| {
+            d.insert_temp(edit_mode_id.with("original"), saved);
+            d.remove::<bool>(changed_id);
+        });
+    }
+    ui.data(|d| d.get_temp::<bool>(changed_id)).unwrap_or(false)
+}
+
+/// Save and Cancel, beside the title of a note being edited. Save stays in
+/// Edit mode. Returns whether Cancel was clicked.
+fn save_cancel_buttons(
+    ui: &mut egui::Ui,
+    actions: &mut ChatActions,
+    msg: &ChatMsg,
+    note_content: &str,
+    edit_mode_id: egui::Id,
+) -> bool {
+    if ui.button(rust_i18n::t!("save_btn")).on_hover_text(rust_i18n::t!("save_note_hint")).clicked() {
+        if msg.is_unsaved {
+            actions.note_saves.push((msg.id, note_content.to_string()));
+        }
+        ui.data_mut(|d| {
+            d.insert_temp(edit_mode_id.with("saving"), note_content.to_string());
+            // Typing goes on where it was
+            d.insert_temp(edit_mode_id.with("focus"), false);
+        });
+        ui.request_repaint();
+    }
+    ui.button(rust_i18n::t!("cancel_btn")).on_hover_text(rust_i18n::t!("cancel_note_hint")).clicked()
 }
 
 // --- Cells ---
@@ -141,10 +215,10 @@ pub(super) fn render_welcome(
 
 /// A note cell (`MsgRole::Cell`): rendered like any message in View mode, editable
 /// as Markdown/Rhai in Edit mode. Saved on switching back to View, on focus
-/// loss, or on Ctrl+S; Esc returns to View, discarding the edit. A note
-/// still empty when Edit mode ends is removed, as the appender never saves
-/// empty text. A note just inserted (`ChatMsgUi::open_in_edit`) opens in
-/// Edit mode.
+/// loss, on Save, or on Ctrl+S; Cancel and Esc return to View, discarding the
+/// edit. A note still empty when Edit mode ends is removed, as the appender
+/// never saves empty text. A note just inserted (`ChatMsgUi::open_in_edit`)
+/// opens in Edit mode.
 pub(super) fn render_note_cell(
     ui: &mut egui::Ui,
     ctx: &mut RenderCtx,
@@ -175,13 +249,23 @@ pub(super) fn render_note_cell(
             ui.horizontal(|ui| {
                 render_msg_menu(ui, msg.id, actions, true);
 
-                ui.label(RichText::new(rust_i18n::t!("note_cell")).weak().small());
-                // In the browser the Folio status covers even the active draft.
-                #[cfg(not(target_arch = "wasm32"))]
-                if msg.is_unsaved {
-                    ui.label(RichText::new(rust_i18n::t!("unsaved")).color(ui.visuals().warn_fg_color).small());
-                } else {
-                    ui.label(RichText::new("✔ Saved").color(egui::Color32::DARK_GREEN).small());
+                let changed = is_edit_mode && edit_changed(ui, msg, edit_mode_id);
+                // In a narrow pane, Save and Cancel need the title's place.
+                if !changed || ui.available_width() > 400.0 {
+                    ui.label(RichText::new(rust_i18n::t!("note_cell")).weak().small());
+                }
+                if changed {
+                    if save_cancel_buttons(ui, actions, msg, &note_content, edit_mode_id) {
+                        cancel_edit(ui, actions, msg, msg_ui, &note_content, edit_mode_id);
+                        is_edit_mode = false;
+                    }
+                } else if cfg!(not(target_arch = "wasm32")) {
+                    // In the browser the Folio status covers even the active draft.
+                    if msg.is_unsaved {
+                        ui.label(RichText::new(rust_i18n::t!("unsaved")).color(ui.visuals().warn_fg_color).small());
+                    } else {
+                        ui.label(RichText::new("✔ Saved").color(egui::Color32::DARK_GREEN).small());
+                    }
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -247,40 +331,29 @@ fn render_note_editor(
     let out = show_padded_editor(ui, editor, note_content);
     let response = &out.output.response;
 
-    // Just switched to Edit mode: focus the editor, cursor at the start
-    if ui.data_mut(|d| d.remove_temp::<bool>(edit_mode_id.with("focus"))).unwrap_or(false) {
+    // Just switched to Edit mode: focus the editor, cursor at the start.
+    // After Save: only focus it again.
+    if let Some(to_start) = ui.data_mut(|d| d.remove_temp::<bool>(edit_mode_id.with("focus"))) {
         response.request_focus();
-        let mut state = out.output.state.clone();
-        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(0))));
-        state.store(ui.ctx(), response.id);
+        if to_start {
+            let mut state = out.output.state.clone();
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(0))));
+            state.store(ui.ctx(), response.id);
+        }
     }
 
-    // Esc: back to View mode with the text from before Edit was pressed.
-    // egui drops the focus on Esc itself, so it shows up as a focus loss
-    // here, and must be caught before the focus-loss save below. The old
-    // text is written to the database too, since a focus loss earlier in
-    // this edit may have saved a draft. A note that was empty before (one
-    // just inserted) goes.
+    // Esc: the same as Cancel. egui drops the focus on Esc itself, so it shows
+    // up as a focus loss here, and must be caught before the focus-loss save
+    // below.
     if response.lost_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-        let original = ui.data(|d| d.get_temp::<String>(edit_mode_id.with("original")))
-            .unwrap_or_else(|| note_content.clone());
-        if original.trim().is_empty() {
-            leave_edit_mode(ui, edit_mode_id);
-            actions.delete_requests.push(msg_id);
-            return;
-        }
-        msg_ui.is_rhai = Some(is_likely_rhai(&original));
-        if msg.is_unsaved || *note_content != original {
-            actions.note_saves.push((msg_id, original.clone()));
-        }
-        *note_content = original;
-        leave_edit_mode(ui, edit_mode_id);
+        cancel_edit(ui, actions, msg, msg_ui, note_content, edit_mode_id);
         return;
     }
 
     // Mark as unsaved while typing
     if response.changed() {
         msg_ui.is_rhai = Some(sticky_rhai(is_rhai, note_content));
+        ui.data_mut(|d| d.insert_temp(edit_mode_id.with("changed"), true));
         actions.note_edits.push((msg_id, note_content.clone()));
     }
 

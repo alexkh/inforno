@@ -170,3 +170,76 @@ fn escape_puts_the_written_text_back() {
     assert_eq!(app.msg().source(), WRITTEN);
     assert!(!app.msg().is_unsaved);
 }
+
+#[test]
+fn cancel_puts_the_written_text_back() {
+    let mut app = App::new();
+    app.click("📝 Edit");
+    assert!(app.find("Save").is_none() && app.find("Cancel").is_none(), "nothing to save or cancel yet");
+    app.type_text("New ");
+    assert!(app.find("✏ Unsaved").is_none(), "the buttons say it");
+    app.click("Cancel");
+    assert!(app.find("📝 Edit").is_some(), "Cancel leaves Edit mode");
+    assert!(app.find("Cancel").is_none());
+    assert_eq!(app.stored(), WRITTEN);
+    assert_eq!(app.msg().source(), WRITTEN);
+    assert!(!app.msg().is_unsaved);
+}
+
+#[test]
+fn save_keeps_editing_and_cancel_goes_back_to_it() {
+    let mut app = App::new();
+    app.click("📝 Edit");
+    app.type_text("One ");
+    app.click("Save");
+    let saved = format!("One {WRITTEN}");
+    assert_eq!((app.stored(), app.writes()), (saved.clone(), 1));
+    assert!(app.find("👁 View").is_some(), "Save stays in Edit mode");
+    assert!(app.find("Save").is_none() && app.find("Cancel").is_none(), "nothing changed since");
+
+    app.type_text("two "); // no click needed, and the cursor hasn't moved
+    assert_eq!(app.msg().source(), format!("One two {WRITTEN}"));
+    app.click("Cancel");
+    assert_eq!(app.stored(), saved);
+    assert_eq!(app.msg().source(), saved);
+}
+
+#[test]
+fn cancel_is_still_there_after_the_editor_loses_focus() {
+    let mut app = App::new();
+    app.click("📝 Edit");
+    app.type_text("New ");
+    app.click("📝 Note Cell"); // clicking elsewhere saves the draft, as before
+    assert_eq!(app.stored(), format!("New {WRITTEN}"));
+    app.click("Cancel");
+    assert_eq!(app.stored(), WRITTEN);
+}
+
+#[test]
+fn view_saves_and_leaves_edit_mode() {
+    let mut app = App::new();
+    app.click("📝 Edit");
+    app.type_text("New ");
+    app.click("👁 View");
+    assert!(app.find("📝 Edit").is_some());
+    assert!(app.find("Save").is_none() && app.find("Cancel").is_none());
+    assert_eq!((app.stored(), app.writes()), (format!("New {WRITTEN}"), 1));
+}
+
+#[test]
+fn a_failed_save_keeps_the_text_and_the_way_back() {
+    let mut app = App::new();
+    app.click("📝 Edit");
+    app.type_text("New ");
+    app.view.db_conn.execute_batch(
+        "create trigger refuse before update on rno_msg begin select raise(abort, 'disk full'); end;",
+    ).unwrap();
+    app.click("Save");
+    assert!(!app.host.errors.is_empty());
+    assert!(app.msg().is_unsaved);
+    assert_eq!(app.msg().source(), format!("New {WRITTEN}"));
+    app.view.db_conn.execute_batch("drop trigger refuse;").unwrap();
+    app.click("Cancel");
+    assert_eq!(app.stored(), WRITTEN);
+    assert!(!app.msg().is_unsaved);
+}
