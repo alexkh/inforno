@@ -33,22 +33,21 @@ pub struct Demo(eframe::WebRunner);
 #[wasm_bindgen]
 impl Demo {
     #[wasm_bindgen(js_name = start)]
-    pub async fn start(canvas: web_sys::HtmlCanvasElement, ru: bool) -> Result<Demo, JsValue> {
+    pub async fn start(canvas: web_sys::HtmlCanvasElement, ru: bool, dark: bool) -> Result<Demo, JsValue> {
         worker::DISPATCH.set(Some(send));
         let runner = eframe::WebRunner::new();
         runner.start(canvas, Default::default(), Box::new(move |cc| {
             let ctx = &cc.egui_ctx;
             egui_extras::install_image_loaders(ctx);
-            ctx.set_theme(egui::Theme::Light);
-            ctx.global_style_mut(|style| {
+            ctx.set_theme(theme(dark));
+            ctx.all_styles_mut(|style| {
+                // Keep small labels legible on both the panel and the note background.
+                let (text, muted) = if style.visuals.dark_mode { (200, 160) } else { (60, 105) };
+                style.visuals.widgets.noninteractive.fg_stroke.color = egui::Color32::from_gray(text);
+                style.visuals.weak_text_color = Some(egui::Color32::from_gray(muted));
                 style.spacing.button_padding = egui::vec2(7.0, 4.0);
                 style.spacing.item_spacing = egui::vec2(7.0, 5.0);
-                style.visuals.weak_text_color = Some(egui::Color32::from_rgb(75, 98, 106));
-                style.visuals.widgets.noninteractive.fg_stroke.color = egui::Color32::from_rgb(31, 52, 60);
                 style.text_styles.insert(egui::TextStyle::Small, egui::FontId::proportional(11.5));
-                style.visuals.panel_fill = egui::Color32::from_rgb(245, 247, 250);
-                style.visuals.selection.bg_fill = egui::Color32::from_rgb(161, 226, 215);
-                style.visuals.hyperlink_color = egui::Color32::from_rgb(0, 101, 98);
                 for font in style.text_styles.values_mut() {
                     font.size *= 1.13;
                 }
@@ -62,6 +61,13 @@ impl Demo {
             Ok(Box::new(app))
         })).await?;
         Ok(Demo(runner))
+    }
+
+    pub fn set_dark(&self, dark: bool) {
+        if let Some(app) = self.0.app_mut::<App>() {
+            app.ctx.set_theme(theme(dark));
+            app.ctx.request_repaint();
+        }
     }
 
     pub fn language(&self, ru: bool) {
@@ -93,6 +99,10 @@ impl Demo {
             app.ctx.request_repaint();
         }
     }
+}
+
+fn theme(dark: bool) -> egui::Theme {
+    if dark { egui::Theme::Dark } else { egui::Theme::Light }
 }
 
 struct Host {
@@ -216,8 +226,7 @@ impl App {
         ui.add_space(10.0);
         ui.heading(t("Chats", "Чаты"));
         ui.add_space(5.0);
-        let new = egui::Button::new(egui::RichText::new(t("+ New chat", "+ Новый чат")).color(egui::Color32::WHITE))
-            .fill(egui::Color32::from_rgb(0, 105, 99));
+        let new = egui::Button::new(t("+ New chat", "+ Новый чат"));
         if ui.add_sized([ui.available_width(), 34.0], new).clicked() {
             self.editing = Some(0);
             self.name.clear();

@@ -126,7 +126,12 @@ pub(super) fn render_welcome(
         note_frame(ui).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(rust_i18n::t!("note_cell")).weak().small());
-                ui.label(RichText::new(rust_i18n::t!("welcome_cell")).color(egui::Color32::DARK_GREEN).small());
+                let color = if cfg!(target_arch = "wasm32") && ui.visuals().dark_mode {
+                    egui::Color32::LIGHT_GREEN
+                } else {
+                    egui::Color32::DARK_GREEN
+                };
+                ui.label(RichText::new(rust_i18n::t!("welcome_cell")).color(color).small());
             });
             ui.add_space(5.0);
             render_msg_content(ui, ctx, actions, &fake_msg, fake_msg_ui, max_w as usize);
@@ -231,7 +236,7 @@ fn render_note_editor(
     edit_mode_id: egui::Id,
 ) {
     let msg_id = msg.id;
-    let editor = crate::chat::editor()
+    let editor = crate::chat::editor(ui)
         .id_source(format!("note_{}", msg_id))
         .with_syntax(syntax_for(is_rhai))
         .with_numlines(false)
@@ -325,7 +330,7 @@ pub(super) fn render_appender(
                 let mut draft_note = chat.draft_note.clone();
                 let num_lines = draft_note.lines().count().max(1);
 
-                let editor = crate::chat::editor()
+                let editor = crate::chat::editor(ui)
                     .id_source(format!("draft_{}", chat_id))
                     .with_syntax(syntax_for(chat.draft_is_rhai))
                     .with_numlines(false)
@@ -347,7 +352,11 @@ pub(super) fn render_appender(
                             "Click to add a note or executable script...".to_owned()
                         },
                         egui::FontId::monospace(14.0),
-                        ui.visuals().text_color().linear_multiply(0.5)
+                        if cfg!(target_arch = "wasm32") {
+                            ui.visuals().weak_text_color()
+                        } else {
+                            ui.visuals().text_color().linear_multiply(0.5)
+                        }
                     );
                 }
 

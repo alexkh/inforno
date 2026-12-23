@@ -8,12 +8,39 @@ let russian = navigator.language.startsWith("ru");
 const t = (en, ru) => russian ? ru : en;
 let app, refresh;
 
+const theme = byId("theme");
+const systemDark = matchMedia("(prefers-color-scheme: dark)");
+const themeKey = "inforno.theme";
+const isDark = () => theme.value === "dark" || (theme.value === "system" && systemDark.matches);
+function applyTheme() {
+    const dark = isDark();
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    app?.set_dark(dark);
+}
+function loadTheme(value) {
+    theme.value = value === "light" || value === "dark" ? value : "system";
+    applyTheme();
+}
+try { loadTheme(localStorage.getItem(themeKey)); }
+catch { loadTheme("system"); }
+theme.onchange = () => {
+    applyTheme();
+    try { localStorage.setItem(themeKey, theme.value); }
+    catch { notice.textContent = t("Settings are temporary", "Настройки временные"); }
+};
+systemDark.addEventListener("change", () => {
+    if (theme.value === "system") applyTheme();
+});
+window.addEventListener("storage", event => {
+    if (event.key === themeKey || event.key === null) loadTheme(event.newValue);
+});
+
 // Small screens get one menu button. It opens the same controls as a
 // scrollable list. They are moved, not copied, so ids and handlers stay.
 const compact = matchMedia("(max-width: 860px)");
 const menu = byId("menu");
 const panel = byId("menuPanel");
-const movable = ["library", "download", "lock", "protect", "langs", "fonts", "privacy", "desktop"].map(byId);
+const movable = ["library", "download", "lock", "protect", "langs", "appearance", "fonts", "privacy", "desktop"].map(byId);
 const homes = movable.map(item => {
     const mark = document.createComment("");
     item.before(mark);
@@ -179,7 +206,8 @@ try {
     const module = await WebAssembly.compile(bytes);
     renderer(module);
     await init({ module_or_path: module });
-    app = await Demo.start(byId("app"), russian);
+    app = await Demo.start(byId("app"), russian, isDark());
+    applyTheme(); // The OS or another tab may have changed during startup.
     refresh = await startFolios(app, t);
     for (const item of document.querySelectorAll("[inert]")) item.inert = false;
     refresh();

@@ -267,8 +267,12 @@ bindings for SQLite. Keep `rusqlite/wasm-bindgen` there. The root lockfile
 still serves the desktop. The web app uses the shared Folio schema in
 memory and the same chat view, panes and cell editor. The app saves complete
 SQLite images in IndexedDB on this origin, including drafts after a 450 ms
-pause. Reloading restores the last selected Folio. Only the two optional
-font switches use localStorage. There is no Drive connection or upload.
+pause. Reloading restores the last selected Folio. The two optional font
+switches and the theme preference use localStorage.
+Choose **Theme** in the header or the compact menu. **System** follows
+the OS by default. **Light** and **Dark** override it across tabs on this
+origin, including the editor and dialogs.
+There is no Drive connection or upload.
 
 Open **Folios** to create or switch Folios or import a separate browser
 copy of a local `.rno`. The original file stays untouched. Import checks

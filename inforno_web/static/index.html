@@ -15,6 +15,14 @@
   <strong>Inforno <span>Web</span></strong>
   <span id="notice" role="status"></span>
   <span id="langs"><button id="en" aria-pressed="true">EN</button><button id="ru" aria-pressed="false">RU</button></span>
+  <label id="appearance">
+    <span data-ru="Тема">Theme</span>
+    <select id="theme">
+      <option value="system" data-ru="Системная">System</option>
+      <option value="light" data-ru="Светлая">Light</option>
+      <option value="dark" data-ru="Тёмная">Dark</option>
+    </select>
+  </label>
   <details id="fonts">
     <summary data-ru="Шрифты">Fonts</summary>
     <section>
@@ -26,7 +34,7 @@
     <summary data-ru="Приватность">Privacy</summary>
     <section data-ru="Фолио сохраняются в IndexedDB этого браузера. Браузер может удалить данные сайта. Скачивайте резервные копии. При открытии файла создаётся копия, исходный файл не меняется. Зашифрованные фолио хранятся в браузере тоже зашифрованными. Заметки не отправляются на сервер или в Google. Сервер видит IP-адрес при загрузке приложения и шрифтов. GitHub видит его при переходе по ссылке.">Folios autosave to IndexedDB in this browser. Browsers can clear site data. Download backups regularly. Opening a file creates a browser copy and leaves the original unchanged. Encrypted Folios stay encrypted in the browser too. Notes never go to our server or Google. The host sees your IP when serving the app and fonts. GitHub sees it if you follow the desktop link.</section>
   </details>
-  <a id="desktop" href="https://github.com/alexkh/inforno" rel="noopener noreferrer" target="_blank" data-ru="Inforno для компьютера ↗">Inforno Desktop ↗</a>
+  <a id="desktop" href="https://github.com/alexkh/inforno" rel="noopener noreferrer" target="_blank" data-ru="Inforno для компьютера">Inforno Desktop</a>
   <button id="menu" aria-expanded="false" aria-controls="menuPanel">☰</button>
   <div id="menuPanel" hidden></div>
 </header>

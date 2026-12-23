@@ -384,7 +384,7 @@ fn render_rhai_block(
             let mut display_buffer = code.to_string();
             display_buffer.push('\n');
 
-            crate::chat::editor()
+            crate::chat::editor(ui)
                 .id_source(format!("rhai_code_{}_{}", msg.id, chunk_idx))
                 .with_syntax(Syntax::rhai())
                 .with_numlines(false)
@@ -496,7 +496,7 @@ pub fn plain_code(ui: &mut egui::Ui, block: &CodeBlock) {
     display_buffer.push('\n');
     let display_lines = display_buffer.lines().count().max(1);
 
-    crate::chat::editor()
+    crate::chat::editor(ui)
         .id_source(format!("code_block_{}_{}", msg_id, chunk_idx))
         .with_syntax(Syntax::from_mime(mime_type))
         .with_numlines(false)

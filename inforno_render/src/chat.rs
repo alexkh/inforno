@@ -21,11 +21,12 @@ pub(crate) mod latex;
 mod message;
 mod table;
 
-/// The web canvas uses a light theme. Keep desktop editor defaults intact.
-pub(crate) fn editor() -> bulat::editor::CodeEditor {
+/// Follow the web canvas palette while keeping desktop editor defaults intact.
+pub(crate) fn editor(ui: &egui::Ui) -> bulat::editor::CodeEditor {
     use bulat::editor::{CodeEditor, ColorTheme};
     if cfg!(target_arch = "wasm32") {
-        CodeEditor::default().with_theme(ColorTheme::GITHUB_LIGHT).with_fontsize(14.0)
+        let theme = if ui.visuals().dark_mode { ColorTheme::SV } else { ColorTheme::GITHUB_LIGHT };
+        CodeEditor::default().with_theme(theme).with_fontsize(14.0)
     } else {
         CodeEditor::default().with_theme(ColorTheme::SV)
     }

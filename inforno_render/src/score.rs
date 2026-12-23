@@ -79,7 +79,7 @@ fn paper_mode_id() -> egui::Id {
 
 /// Whether scores are drawn black on white paper, whatever the theme.
 pub fn paper_mode(ctx: &egui::Context) -> bool {
-    ctx.data(|d| d.get_temp::<bool>(paper_mode_id())).unwrap_or(false)
+    ctx.data(|d| d.get_temp::<bool>(paper_mode_id())).unwrap_or(true)
 }
 
 pub fn set_paper_mode(ctx: &egui::Context, on: bool) {
@@ -132,7 +132,7 @@ pub fn score_editor(ui: &mut egui::Ui, tile_id: egui_tiles::TileId, source: &mut
         // can be set before it's shown (`select_in_editor`), and its state
         // survives the pane moving between a tab and a window.
         let ui = &mut columns[0];
-        let mut editor = crate::chat::editor()
+        let mut editor = crate::chat::editor(ui)
             .id_source(format!("score_editor_{tile_id:?}"))
             .with_text_edit_id(editor_id)
             .with_ui_fontsize(ui)
