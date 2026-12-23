@@ -111,6 +111,18 @@ fn stamp(file: &[u8]) -> [u8; 24] {
     stamp
 }
 
+/// The Folio ID and both wrapped keys, bytes 0..184 of the format. They
+/// change only with a credential, not with every save.
+type Slots = [u8; 184];
+
+fn slots(file: &[u8]) -> Slots {
+    let mut slots = [0; 184];
+    if let Some(bytes) = file.get(..184) {
+        slots.copy_from_slice(bytes);
+    }
+    slots
+}
+
 // Keep the guard alive through the rename. On Unix the lock stays on
 // the old inode, so always read the stamp by *path* after acquiring it.
 // Never wait for another writer on the UI thread.
@@ -231,9 +243,34 @@ pub struct Protected {
     session: Session,
     /// Which save is on disk, as far as this process knows.
     stamp: Option<[u8; 24]>,
+    /// The key slots of that save.
+    slots: Slots,
+    /// Slots this process used before, so older than `slots`.
+    replaced: Vec<Slots>,
 }
 
 impl Protected {
+    fn new(path: &Path, session: Session, file: &[u8]) -> Self {
+        Self {
+            path: path.to_owned(),
+            session,
+            stamp: Some(stamp(file)),
+            slots: slots(file),
+            replaced: Vec::new(),
+        }
+    }
+
+    /// Remember the save just written. Returns whether its slots are new.
+    fn stored(&mut self, file: &[u8]) -> bool {
+        self.stamp = Some(stamp(file));
+        let previous = std::mem::replace(&mut self.slots, slots(file));
+        let changed = previous != self.slots;
+        if changed {
+            self.replaced.push(previous);
+        }
+        changed
+    }
+
     /// Decrypt `path` with an access code or either spelling of its recovery
     /// key. The image is validated before a connection is returned.
     pub fn open(path: &Path, text: &str) -> Result<(Connection, Self)> {
@@ -243,16 +280,14 @@ impl Protected {
         let conn = image::decode(&plain)?;
         drop(plain);
         sweep(path);
-        let stamp = Some(stamp(&file));
-        Ok((conn, Self { path: path.to_owned(), session, stamp }))
+        Ok((conn, Self::new(path, session, &file)))
     }
 
     /// Encrypt an in-memory Folio into a new file at `path`.
     pub fn create(path: &Path, pending: Pending, conn: &mut Connection) -> Result<Self> {
         let image = Zeroizing::new(image::encode(conn)?);
-        let file = pending.session.save(&image)?;
-        atomic_write(path, &file)?;
-        Ok(Self { path: path.to_owned(), session: pending.session, stamp: Some(stamp(&file)) })
+        let file = store(&pending.session, path, &image)?;
+        Ok(Self::new(path, pending.session, &file))
     }
 
     pub fn path(&self) -> &Path {
@@ -270,25 +305,40 @@ impl Protected {
     /// Save a complete image. Refuses if another program replaced the file.
     pub fn save(&mut self, image: &[u8]) -> Result<()> {
         let _guard = self.begin_save()?;
-        self.stamp = Some(store(&self.session, &self.path, image)?);
+        let file = store(&self.session, &self.path, image)?;
+        self.stored(&file);
         Ok(())
     }
 
+    /// Take over an access code or recovery key that another window or
+    /// device stored in the file, so a copy cannot bring back the old one.
+    /// A file this process already moved on from is older, for example one
+    /// restored by a sync service. A file that is gone, damaged or another
+    /// Folio changes nothing: Save As must still rescue the edits.
+    fn adopt_newer_slots(&mut self) {
+        let Ok(file) = read_container(&self.path) else { return };
+        if !self.replaced.contains(&slots(&file)) {
+            let _ = self.session.adopt_slots(&file);
+        }
+    }
+
     /// Save to `path` and continue there. The old file is removed only if
-    /// it still holds this process's last save, as a move would.
-    pub fn save_as(&mut self, path: &Path, image: &[u8]) -> Result<()> {
+    /// it still holds this process's last save, as a move would. Returns
+    /// true if a credential was changed elsewhere, so that the new file
+    /// opens with other credentials than this process used so far.
+    pub fn save_as(&mut self, path: &Path, image: &[u8]) -> Result<bool> {
         if self.path == path || matches!((self.path.canonicalize(), path.canonicalize()),
             (Ok(a), Ok(b)) if a == b)
         {
-            return self.save(image);
+            return self.save(image).map(|()| false);
         }
-        let stamp = store(&self.session, path, image)?;
+        self.adopt_newer_slots();
+        let file = store(&self.session, path, image)?;
         if let Ok(_guard) = self.begin_save() {
             let _ = fs::remove_file(&self.path);
         }
         self.path = path.to_owned();
-        self.stamp = Some(stamp);
-        Ok(())
+        Ok(self.stored(&file))
     }
 
     /// The same Folio with a new access code. Runs Argon2id.
@@ -307,16 +357,17 @@ impl Protected {
     /// Store a save made with new credentials, then use them from now on.
     pub fn apply(&mut self, pending: Pending, image: &[u8]) -> Result<()> {
         let _guard = self.begin_save()?;
-        self.stamp = Some(store(&pending.session, &self.path, image)?);
+        let file = store(&pending.session, &self.path, image)?;
         self.session = pending.session;
+        self.stored(&file);
         Ok(())
     }
 }
 
-fn store(session: &Session, path: &Path, image: &[u8]) -> Result<[u8; 24]> {
+fn store(session: &Session, path: &Path, image: &[u8]) -> Result<Vec<u8>> {
     let file = session.save(image)?;
     atomic_write(path, &file)?;
-    Ok(stamp(&file))
+    Ok(file)
 }
 
 #[cfg(test)]

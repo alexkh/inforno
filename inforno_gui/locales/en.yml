@@ -250,6 +250,7 @@ protect_stored_code: "I stored the new access code. The old one keeps opening ea
 protect_stored_recovery: "I stored the new recovery key. The old one keeps opening earlier copies."
 protect_copy_done: "The encrypted copy is open. The plain file %{path} is unchanged, as are earlier copies and backups of it."
 protect_credentials_saved: "Saved. From now on, the new credentials open this Folio."
+protect_save_as_changed: "Saved. The access code or recovery key was changed in another window or on another device. The new file opens with the changed ones, not the old ones. If you don't have them, create new ones now in the Folio menu."
 protect_plain_copy_title: "Save a plain copy"
 protect_plain_copy_warning: "The copy will not be encrypted. Anyone who can read the .rno file can read this Folio, including any logins in it. Backup and sync tools may copy it too."
 protect_plain_copy_confirm: "Choose where to save…"

@@ -135,6 +135,84 @@ fn new_credentials_take_effect_only_when_stored() {
 }
 
 #[test]
+fn save_as_never_restores_a_credential_replaced_elsewhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut conn, mut a, secrets) = created(dir.path());
+    let (old, old_words) = (secrets.code.unwrap(), secrets.words.unwrap());
+    let (mut other, mut b) = Protected::open(&path, &old).unwrap();
+    let image = image::encode(&mut conn).unwrap();
+    let pending = a.new_code().unwrap();
+    let code = pending.secrets.code.clone().unwrap();
+    a.apply(pending, &image).unwrap();
+    let pending = a.new_recovery().unwrap();
+    let words = pending.secrets.words.clone().unwrap();
+    a.apply(pending, &image).unwrap();
+
+    other.execute("UPDATE private_data SET v='mine'", []).unwrap();
+    let image = image::encode(&mut other).unwrap();
+    assert!(matches!(b.save(&image), Err(ProtectedError::Conflict)));
+    // A Save As that fails still reports the change when it is repeated.
+    assert!(b.save_as(&dir.path().join("gone/Copy.rne"), &image).is_err());
+    let copy = dir.path().join("Copy.rne");
+    assert!(b.save_as(&copy, &image).unwrap(), "the credentials changed");
+    b.save(&image).unwrap();
+    for text in [&old, &old_words] {
+        assert!(matches!(Protected::open(&copy, text),
+            Err(ProtectedError::Rne(RneError::Authentication))));
+    }
+    for text in [&code, &words] {
+        assert_eq!(value(&Protected::open(&copy, text).unwrap().0), "mine");
+    }
+    assert!(path.exists(), "the other version stays");
+    assert!(!b.save_as(&dir.path().join("Again.rne"), &image).unwrap());
+}
+
+#[test]
+fn save_as_keeps_a_new_credential_when_an_older_file_comes_back() {
+    // As when a sync service restores an earlier version.
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut conn, mut protected, secrets) = created(dir.path());
+    let old = secrets.code.unwrap();
+    let earlier = fs::read(&path).unwrap();
+    let image = image::encode(&mut conn).unwrap();
+    let pending = protected.new_code().unwrap();
+    let new = pending.secrets.code.clone().unwrap();
+    protected.apply(pending, &image).unwrap();
+    protected.save(&image).unwrap();
+    fs::write(&path, &earlier).unwrap();
+    assert!(matches!(protected.save(&image), Err(ProtectedError::Conflict)));
+    let copy = dir.path().join("Copy.rne");
+    assert!(!protected.save_as(&copy, &image).unwrap());
+    assert!(Protected::open(&copy, &new).is_ok());
+    assert!(Protected::open(&copy, &old).is_err());
+}
+
+#[test]
+fn save_as_works_when_the_file_is_gone_damaged_or_another_folio() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut conn, mut protected, secrets) = created(dir.path());
+    let code = secrets.code.unwrap();
+    let image = image::encode(&mut conn).unwrap();
+    let original = fs::read(&path).unwrap();
+    let mut forged = original.clone();
+    forged[24] ^= 1;
+    fs::create_dir(dir.path().join("other")).unwrap();
+    let (other, ..) = created(&dir.path().join("other"));
+    let copy = dir.path().join("Copy.rne");
+    for replacement in [Some(forged), Some(fs::read(other).unwrap()), Some(b"short".to_vec()), None] {
+        match replacement {
+            Some(bytes) => fs::write(&path, bytes).unwrap(),
+            None => fs::remove_file(&path).unwrap(),
+        }
+        assert!(!protected.save_as(&copy, &image).unwrap());
+        assert!(Protected::open(&copy, &code).is_ok());
+        // Continue from the first path for the next case.
+        fs::write(&path, &original).unwrap();
+        protected = Protected::open(&path, &code).unwrap().1;
+    }
+}
+
+#[test]
 fn interrupted_saves_leave_the_last_file_and_are_cleaned() {
     let dir = tempfile::tempdir().unwrap();
     let (path, mut conn, mut protected, secrets) = created(dir.path());

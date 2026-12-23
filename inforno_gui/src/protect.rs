@@ -277,7 +277,8 @@ fn rebuild(state: &mut State) {
 }
 
 /// Save As for an encrypted Folio: write the current state to the new path
-/// with the same credentials and continue there.
+/// and continue there. The credentials stay the same, unless they were
+/// changed elsewhere: then the new file has the changed ones.
 pub fn save_as(state: &mut State, path: &Path) {
     let Some(p) = state.protection.as_mut() else { return };
     let path = protected::with_extension(path, protected::EXTENSION);
@@ -287,10 +288,16 @@ pub fn save_as(state: &mut State, path: &Path) {
     let result = protected::image_of(&mut state.view.db_conn)
         .and_then(|image| p.folio.lock().unwrap().save_as(&path, &image));
     match result {
-        Ok(()) => {
+        Ok(changed) => {
             p.conflict = false;
             p.finish(generation, Ok(()));
             state.folio = path;
+            if changed {
+                // Anything prepared earlier would bring the old ones back.
+                state.protect_ui.preparing = None;
+                state.protect_ui.credentials = None;
+                state.protect_ui.notice = Some(t!("protect_save_as_changed").into());
+            }
         }
         Err(e) => state.error_msg = Some(describe(&e)),
     }
