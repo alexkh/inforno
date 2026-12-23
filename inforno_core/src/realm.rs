@@ -335,6 +335,21 @@ pub struct RealmConfig {
     pub env: Vec<String>,
 }
 
+impl RealmConfig {
+    /// Whether this Realm lists the Folio file at `path` for `duty`. A Folio
+    /// that isn't listed never gets anything from the Realm.
+    pub fn lists_folio(&self, path: &Path, duty: &str) -> bool {
+        // Only one file counts, however it is spelled. A file that can't be
+        // found matches nothing.
+        let Ok(path) = std::fs::canonicalize(path) else { return false };
+        self.folios.values().any(|folio| {
+            folio.0.duties.iter().any(|d| d == duty)
+                && folio.0.path.is_absolute()
+                && std::fs::canonicalize(&folio.0.path).is_ok_and(|listed| listed == path)
+        })
+    }
+}
+
 /// Resolves the on-disk path for `key` in `config.folios`.
 pub fn resolve_folio_path(
     key: &str,
@@ -1511,6 +1526,31 @@ mod tests {
         write(&outside.join("found/only_outside.rs"));
         std::fs::create_dir_all(root.join("only_outside.rs")).unwrap();
         assert_eq!(resolve_filepath(&None, "gui", &project, "only_outside.rs"), None);
+
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn only_a_listed_folio_with_the_duty_belongs_to_a_realm() {
+        let base = scratch("listed");
+        for name in ["listed.rno", "other_duty.rno", "no_duty.rno", "stranger.rno", "sub/listed.rno"] {
+            write(&base.join(name));
+        }
+        let at = |name: &str| base.join(name).display().to_string();
+        let config: RealmConfig = serde_saphyr::from_str(&format!(
+            "folios:\n  a: {{ path: {:?}, duties: [coder, gui] }}\n  b: {{ path: {:?}, duties: [coder] }}\n  \
+             c: {{ path: {:?} }}\n  d: {{ path: {:?}, duties: [gui] }}\n  e: {{ path: listed.rno, duties: [gui] }}\n",
+            at("listed.rno"), at("other_duty.rno"), at("no_duty.rno"), at("gone.rno"),
+        )).unwrap();
+        assert!(config.lists_folio(&base.join("listed.rno"), "gui"));
+        assert!(config.lists_folio(&base.join("sub/../listed.rno"), "gui"), "the same file");
+        for name in ["other_duty.rno", "no_duty.rno", "stranger.rno", "sub/listed.rno", "gone.rno"] {
+            assert!(!config.lists_folio(&base.join(name), "gui"), "{name}");
+        }
+        // Moved away, as Save As does: the entry no longer matches.
+        std::fs::rename(base.join("listed.rno"), base.join("moved.rno")).unwrap();
+        assert!(!config.lists_folio(&base.join("moved.rno"), "gui"));
+        assert!(!config.lists_folio(&base.join("listed.rno"), "gui"));
 
         std::fs::remove_dir_all(&base).unwrap();
     }

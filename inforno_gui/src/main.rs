@@ -37,7 +37,8 @@ struct Args {
     #[arg(long)]
     // Set the application theme (e.g., "light", "dark")
     theme: Option<String>,
-    #[arg(long)]
+    // Open this Folio on its own, without a Realm
+    #[arg(long, conflicts_with_all = ["realm", "project_dir"])]
     folio: Option<String>,
     #[arg(long)]
     la: Option<String>,

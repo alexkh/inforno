@@ -11,8 +11,7 @@ fn switch_to_realm_folio(state: &mut State, realm_name: &str, folio_key: &str) {
         if let Ok(yaml_str) = std::fs::read_to_string(&yaml_path) {
             if let Ok(config) = serde_saphyr::from_str::<inforno_core::realm::RealmConfig>(&yaml_str) {
                 if let Ok(path) = inforno_core::realm::resolve_folio_path(folio_key, &config) {
-                    *state.perma.active_realm_name.lock().unwrap() = Some(realm_name.to_string());
-                    state.reload(Some(path));
+                    state.open(Some(realm_name.to_string()), Some(path));
                     return;
                 }
             }
@@ -148,8 +147,7 @@ pub fn ui_top_panel(ui: &mut egui::Ui, state: &mut State) {
                         if folios.is_empty() {
                             if ui.button(format!("{} (No Folios)", realm_name)).clicked() {
                                 *state.perma.realm_awaiting_folio.lock().unwrap() = Some(realm_name.clone());
-                                *state.perma.active_realm_name.lock().unwrap() = Some(realm_name.clone());
-                                state.reload(None);
+                                state.open(None, None); // Not in the Realm until it has a Folio
                                 ui.close();
                             }
                         } else if folios.len() == 1 {
@@ -175,8 +173,7 @@ pub fn ui_top_panel(ui: &mut egui::Ui, state: &mut State) {
                 // 2. Base Folio Actions
                 let is_home = state.is_in_home_folio && state.active_realm.is_none();
                 if ui.add_enabled(!is_home, egui::Button::new(t!("menu_folio_home_btn"))).clicked() {
-                    *state.perma.active_realm_name.lock().unwrap() = None; // Break out of the realm
-                    state.reload(None);
+                    state.open(None, None);
                     ui.close();
                 }
 

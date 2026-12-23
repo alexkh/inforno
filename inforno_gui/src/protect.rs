@@ -401,6 +401,8 @@ fn poll_windows(ctx: &egui::Context, state: &mut State) {
         return;
     }
     let protection = Protection::new(folio, &conn);
+    // Opened on its own, like any Folio from the Open dialog.
+    *state.perma.active_realm_name.lock().unwrap() = None;
     *state = State::unlocked(state.perma.clone(), path, conn, protection, state.op_tx.clone());
 }
 

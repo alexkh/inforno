@@ -314,6 +314,18 @@ impl State {
                     Ok(config_str) => {
                         realm_legacy_keys = inforno_core::realm::legacy_realm_keys(&config_str);
                         match serde_saphyr::from_str::<inforno_core::realm::RealmConfig>(&config_str) {
+                            // A Folio from elsewhere never gets the Realm,
+                            // however it came to be open. Close the Realm.
+                            Ok(raw_config) if !raw_config.lists_folio(&folio, crate::chat_host::GUI_DUTY) => {
+                                realm_legacy_keys.clear();
+                                *permanent.active_realm_name.lock().unwrap() = None;
+                                // A Realm without a Folio gets its own prompt below.
+                                if permanent.realm_awaiting_folio.lock().unwrap().is_none() {
+                                    initial_error_msg = Some(rust_i18n::t!("realm_closed_unlisted",
+                                        realm = realm_name, duty = crate::chat_host::GUI_DUTY,
+                                        path = folio.display().to_string()).into());
+                                }
+                            }
                             Ok(raw_config) => {
                                 match inforno_core::realm::ActiveRealm::from_config(realm_name.clone(), raw_config) {
                                     Ok(realm) => {
@@ -573,13 +585,22 @@ impl State {
     /// Re-initializes the state in place.
     /// Useful if you want to refresh DB connections or reload API keys
     /// without restarting the application.
+    /// Stays in the open Realm if that Realm lists `folio`.
     pub fn reload(&mut self, folio: Option<PathBuf>) {
+        let realm = self.perma.active_realm_name.lock().unwrap().clone();
+        self.open(realm, folio);
+    }
+
+    /// Open a Folio of the Realm `realm`. Without a Realm, open a Folio on
+    /// its own, which closes the open Realm.
+    pub fn open(&mut self, realm: Option<String>, folio: Option<PathBuf>) {
         // An encrypted Folio exists only in memory. Save it first, or stay.
         if let Err(message) = crate::protect::flush(self) {
             self.error_msg = Some(rust_i18n::t!("protect_reload_failed", detail = message).into());
             self.is_modal_open = true;
             return;
         }
+        *self.perma.active_realm_name.lock().unwrap() = realm;
         *self = Self::new(self.perma.clone(), folio, self.op_tx.clone());
     }
 }
@@ -759,7 +780,7 @@ impl eframe::App for MyApp {
                                 && inforno_core::db::protected::is_encrypted(&path) => {
                                 crate::protect::open_candidate(state, path);
                             }
-                            path => state.reload(path),
+                            path => state.open(None, path),
                         }
                     }
                 },
@@ -1224,15 +1245,10 @@ impl eframe::App for MyApp {
                                 match inforno_core::db::init_folio(path, state.copy_presets_checked) {
                                     Ok(()) => {
                                         // The user just made this Folio to open the
-                                        // Realm they asked for — re-enter it on reload
-                                        // instead of landing back in a bare, realm-less
-                                        // Folio. `perma` is the same Arc `reload` hands
-                                        // to the fresh `State::new`, so this write is
-                                        // visible to it.
-                                        if let Some(realm_name) = state.realm_awaiting_folio.clone() {
-                                            *state.perma.active_realm_name.lock().unwrap() = Some(realm_name);
-                                        }
-                                        state.reload(Some(path.clone()));
+                                        // Realm they asked for. It opens there if the
+                                        // entry above is already in realm2.yml, and on
+                                        // its own otherwise.
+                                        state.open(state.realm_awaiting_folio.clone(), Some(path.clone()));
                                     }
                                     Err(e) => {
                                         state.error_msg = Some(format!("Failed to create Folio: {}", e));

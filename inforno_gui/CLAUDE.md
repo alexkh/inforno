@@ -24,8 +24,10 @@ Without make: `cargo run --release -p inforno`. `cargo run` sets `LD_LIBRARY_PAT
 ### Command-Line Options
 - `--la ru` or `--la en`: interface language (otherwise the saved one)
 - `--theme light` or `--theme dark`: overrides the saved theme
-- `--folio <path>`: open this Folio instead of the Home Folio
+- `--folio <path>`: open this Folio instead of the Home Folio. Can't be combined with a Realm
 - `--realm <name>`, or the name as the only positional argument: open a Realm and its default Folio. Without either, no Realm opens
+
+A Folio opened on its own (`--folio`, Open, Home) closes the Realm. In a Realm, the Folio menu switches between the Folios listed in its `realm2.yml`. `State::build` closes the Realm for any Folio that isn't listed there with the duty `gui` (`RealmConfig::lists_folio`)
 
 ### Testing
 ```bash
