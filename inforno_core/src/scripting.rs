@@ -1,8 +1,13 @@
 pub use inforno_folio::rhai_check::is_likely_rhai;
 
-pub fn run_rhai(script: &str) -> (String, Option<String>) {
+/// Run a script from the Folio at `folio`. It reaches only Realms that list
+/// that Folio, under the duties they give it.
+pub fn run_rhai(script: &str, folio: &std::path::Path) -> (String, Option<String>) {
     use rhai::Engine;
     use std::sync::{Arc, Mutex};
+
+    #[cfg(not(target_os = "linux"))]
+    let _ = folio; // Only the daemon needs it, and that is Linux only.
 
     let mut engine = Engine::new();
     engine.set_max_operations(1_000_000); // 1 million max ops to prevent infinite loops
@@ -42,9 +47,14 @@ pub fn run_rhai(script: &str) -> (String, Option<String>) {
         }
     });
 
-    engine.register_fn("autorno_start", |id: rhai::ImmutableString, realm: rhai::ImmutableString, duty: rhai::ImmutableString, cmd: rhai::ImmutableString| -> String {
+    #[cfg(target_os = "linux")]
+    let start_folio = folio.to_owned();
+    engine.register_fn("autorno_start", move |id: rhai::ImmutableString, realm: rhai::ImmutableString, duty: rhai::ImmutableString, cmd: rhai::ImmutableString| -> String {
         #[cfg(target_os = "linux")]
         {
+            if let Err(e) = may_use(&start_folio, &realm, &duty) {
+                return e;
+            }
             send_ipc_command(DaemonCommand::Start {
                 id: id.to_string(),
                 realm: realm.to_string(),
@@ -71,9 +81,14 @@ pub fn run_rhai(script: &str) -> (String, Option<String>) {
         }
     });
 
-    engine.register_fn("autorno_run", |realm: rhai::ImmutableString, duty: rhai::ImmutableString, cmd: rhai::ImmutableString| -> String {
+    #[cfg(target_os = "linux")]
+    let run_folio = folio.to_owned();
+    engine.register_fn("autorno_run", move |realm: rhai::ImmutableString, duty: rhai::ImmutableString, cmd: rhai::ImmutableString| -> String {
         #[cfg(target_os = "linux")]
         {
+            if let Err(e) = may_use(&run_folio, &realm, &duty) {
+                return e;
+            }
             send_ipc_command(DaemonCommand::Run {
                 realm: realm.to_string(),
                 duty: duty.to_string(),
@@ -108,6 +123,14 @@ pub fn run_rhai(script: &str) -> (String, Option<String>) {
 
     let requested = prompt_request.lock().unwrap().take();
     (final_str, requested)
+}
+
+#[cfg(target_os = "linux")]
+fn may_use(folio: &std::path::Path, realm: &str, duty: &str) -> Result<(), String> {
+    let dirs = directories::ProjectDirs::from("", "", "inforno")
+        .ok_or("Error: Could not resolve the configuration directory")?;
+    crate::realm::folio_may_use(&dirs.config_dir().join("realms"), folio, realm, duty)
+        .map_err(|e| format!("Error: Not allowed. {e}"))
 }
 
 #[cfg(target_os = "linux")]

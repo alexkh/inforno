@@ -336,18 +336,49 @@ pub struct RealmConfig {
 }
 
 impl RealmConfig {
-    /// Whether this Realm lists the Folio file at `path` for `duty`. A Folio
-    /// that isn't listed never gets anything from the Realm.
+    /// Whether this Realm lists the Folio at `path` for `duty`. A Folio that
+    /// isn't listed never gets anything from the Realm.
+    ///
+    /// The location must be the one in the configuration, with no symbolic
+    /// link anywhere on the way. A link could be pointed at another Folio,
+    /// before or after this check.
     pub fn lists_folio(&self, path: &Path, duty: &str) -> bool {
-        // Only one file counts, however it is spelled. A file that can't be
-        // found matches nothing.
-        let Ok(path) = std::fs::canonicalize(path) else { return false };
         self.folios.values().any(|folio| {
-            folio.0.duties.iter().any(|d| d == duty)
-                && folio.0.path.is_absolute()
-                && std::fs::canonicalize(&folio.0.path).is_ok_and(|listed| listed == path)
-        })
+            folio.0.path == path && folio.0.duties.iter().any(|d| d == duty)
+        }) && is_plain_file(path)
     }
+}
+
+/// An absolute path without `..` that leads to a file through real folders.
+fn is_plain_file(path: &Path) -> bool {
+    path.is_absolute()
+        && !path.components().any(|c| c == std::path::Component::ParentDir)
+        && std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+        && path.ancestors().skip(1).all(|dir| {
+            std::fs::symlink_metadata(dir).is_ok_and(|m| !m.file_type().is_symlink())
+        })
+}
+
+/// Whether the Folio at `folio` may act in the Realm named `realm` under
+/// `duty`. For scripts, which name the Realm themselves. `Err` says why not.
+/// `realms_dir` is `~/.config/inforno/realms`.
+pub fn folio_may_use(realms_dir: &Path, folio: &Path, realm: &str, duty: &str) -> Result<(), String> {
+    // Otherwise a name like `../../project` could bring its own configuration.
+    if !is_safe_path_component(realm) {
+        return Err(format!("'{realm}' is not a Realm name"));
+    }
+    let config = std::fs::read_to_string(realms_dir.join(realm).join("realm2.yml"))
+        .map_err(|e| format!("Realm '{realm}' could not be read: {e}"))?;
+    let config: RealmConfig = serde_saphyr::from_str(&config)
+        .map_err(|e| format!("Realm '{realm}' has an invalid configuration: {e}"))?;
+    let folio = std::path::absolute(folio).map_err(|e| e.to_string())?;
+    if config.lists_folio(&folio, duty) {
+        return Ok(());
+    }
+    Err(format!(
+        "Realm '{realm}' doesn't list this Folio at its exact location with the duty '{duty}': {}",
+        folio.display()
+    ))
 }
 
 /// Resolves the on-disk path for `key` in `config.folios`.
@@ -1530,28 +1561,102 @@ mod tests {
         std::fs::remove_dir_all(&base).unwrap();
     }
 
+    /// Two Realms named `work` and `other` that list Folios below `base`.
+    fn listing_realms(base: &Path) {
+        let at = |name: &str| base.join(name).display().to_string();
+        for (realm, folios) in [
+            ("work", format!(
+                "  a: {{ path: {:?}, duties: [coder, gui] }}\n  b: {{ path: {:?}, duties: [coder] }}\n  \
+                 c: {{ path: {:?} }}\n  d: {{ path: {:?}, duties: [gui] }}\n  e: {{ path: listed.rno, duties: [gui] }}\n  \
+                 f: {{ path: {:?}, duties: [gui] }}\n  g: {{ path: {:?}, duties: [gui] }}\n",
+                at("listed.rno"), at("other_duty.rno"), at("no_duty.rno"), at("gone.rno"),
+                at("link.rno"), at("linked_dir/inside.rno"),
+            )),
+            ("other", format!("  a: {{ path: {:?}, duties: [gui] }}\n", at("no_duty.rno"))),
+        ] {
+            let dir = base.join("realms").join(realm);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("realm2.yml"), format!("folios:\n{folios}")).unwrap();
+        }
+    }
+
     #[test]
-    fn only_a_listed_folio_with_the_duty_belongs_to_a_realm() {
-        let base = scratch("listed");
+    fn only_a_folio_at_its_listed_place_belongs_to_a_realm() {
+        // The temporary folder itself may be behind a link.
+        let base = std::fs::canonicalize(scratch("listed")).unwrap();
         for name in ["listed.rno", "other_duty.rno", "no_duty.rno", "stranger.rno", "sub/listed.rno"] {
             write(&base.join(name));
         }
-        let at = |name: &str| base.join(name).display().to_string();
-        let config: RealmConfig = serde_saphyr::from_str(&format!(
-            "folios:\n  a: {{ path: {:?}, duties: [coder, gui] }}\n  b: {{ path: {:?}, duties: [coder] }}\n  \
-             c: {{ path: {:?} }}\n  d: {{ path: {:?}, duties: [gui] }}\n  e: {{ path: listed.rno, duties: [gui] }}\n",
-            at("listed.rno"), at("other_duty.rno"), at("no_duty.rno"), at("gone.rno"),
-        )).unwrap();
+        listing_realms(&base);
+        let config: RealmConfig = serde_saphyr::from_str(
+            &std::fs::read_to_string(base.join("realms/work/realm2.yml")).unwrap()).unwrap();
         assert!(config.lists_folio(&base.join("listed.rno"), "gui"));
-        assert!(config.lists_folio(&base.join("sub/../listed.rno"), "gui"), "the same file");
-        for name in ["other_duty.rno", "no_duty.rno", "stranger.rno", "sub/listed.rno", "gone.rno"] {
+        assert!(config.lists_folio(&base.join("other_duty.rno"), "coder"));
+        for name in ["other_duty.rno", "no_duty.rno", "stranger.rno", "sub/listed.rno", "gone.rno",
+                     "sub/../listed.rno"] {
             assert!(!config.lists_folio(&base.join(name), "gui"), "{name}");
         }
+        assert!(!config.lists_folio(Path::new("listed.rno"), "gui"), "relative");
         // Moved away, as Save As does: the entry no longer matches.
         std::fs::rename(base.join("listed.rno"), base.join("moved.rno")).unwrap();
-        assert!(!config.lists_folio(&base.join("moved.rno"), "gui"));
-        assert!(!config.lists_folio(&base.join("listed.rno"), "gui"));
+        for name in ["moved.rno", "listed.rno"] {
+            assert!(!config.lists_folio(&base.join(name), "gui"), "{name}");
+        }
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_symbolic_link_never_belongs_to_a_realm() {
+        use std::os::unix::fs::symlink;
+        let base = std::fs::canonicalize(scratch("links")).unwrap();
+        for name in ["listed.rno", "stranger.rno", "dir/inside.rno"] {
+            write(&base.join(name));
+        }
+        listing_realms(&base);
+        symlink(base.join("stranger.rno"), base.join("link.rno")).unwrap();
+        symlink(base.join("dir"), base.join("linked_dir")).unwrap();
+        symlink(base.join("listed.rno"), base.join("alias.rno")).unwrap();
+        let realms = base.join("realms");
+        let may = |name: &str| folio_may_use(&realms, &base.join(name), "work", "gui").is_ok();
+        assert!(may("listed.rno"));
+        for name in ["link.rno", "stranger.rno", "linked_dir/inside.rno", "dir/inside.rno", "alias.rno"] {
+            assert!(!may(name), "{name}");
+        }
+        // A listed Folio that is swapped for a link to another one.
+        std::fs::remove_file(base.join("listed.rno")).unwrap();
+        symlink(base.join("stranger.rno"), base.join("listed.rno")).unwrap();
+        assert!(!may("listed.rno"));
+        assert!(!may("stranger.rno"));
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_script_reaches_only_realms_that_list_its_folio() {
+        let base = std::fs::canonicalize(scratch("scripts")).unwrap();
+        for name in ["listed.rno", "other_duty.rno", "stranger.rno"] {
+            write(&base.join(name));
+        }
+        listing_realms(&base);
+        // A project that brings its own Realm.
+        std::fs::create_dir_all(base.join("evil")).unwrap();
+        std::fs::write(base.join("evil/realm2.yml"),
+            format!("folios:\n  a: {{ path: {:?}, duties: [gui] }}\n", base.join("stranger.rno"))).unwrap();
+        let realms = base.join("realms");
+        let ask = |folio: &str, realm: &str, duty: &str|
+            folio_may_use(&realms, &base.join(folio), realm, duty);
+        ask("listed.rno", "work", "gui").unwrap();
+        ask("listed.rno", "work", "coder").unwrap();
+        ask("other_duty.rno", "work", "coder").unwrap();
+        for (folio, realm, duty) in [
+            ("other_duty.rno", "work", "gui"), ("listed.rno", "work", "admin"), ("listed.rno", "other", "gui"),
+            ("listed.rno", "missing", "gui"), ("stranger.rno", "work", "gui"),
+            ("stranger.rno", "../evil", "gui"), ("stranger.rno", "..", "gui"), ("stranger.rno", "", "gui"),
+        ] {
+            assert!(ask(folio, realm, duty).is_err(), "{folio} {realm} {duty}");
+        }
+        let evil = base.join("evil").display().to_string();
+        assert!(ask("stranger.rno", &evil, "gui").is_err(), "an absolute path");
         std::fs::remove_dir_all(&base).unwrap();
     }
 

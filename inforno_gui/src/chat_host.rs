@@ -43,6 +43,7 @@ pub type InlineDiffs = HashMap<(i64, usize), InlineDiff>;
 pub fn ui_chat(ui: &mut egui::Ui, state: &mut State) {
     let enabled = !state.is_modal_open;
     let mut host = DesktopHost {
+        folio: &state.folio,
         project_root: &state.project_root,
         active_realm: &state.active_realm,
         op_tx: &state.op_tx,
@@ -62,6 +63,7 @@ pub fn ui_chat(ui: &mut egui::Ui, state: &mut State) {
 
 /// The parts of `State` the chat view's host needs.
 struct DesktopHost<'a> {
+    folio: &'a Path,
     project_root: &'a Option<PathBuf>,
     active_realm: &'a Option<ActiveRealm>,
     op_tx: &'a Sender<FileOpMsg>,
@@ -99,7 +101,7 @@ impl ChatHost for DesktopHost<'_> {
 
     fn run_script(&mut self, code: &str) -> String {
         // TODO: nothing uses the prompt that Rhai's `send_prompt()` sets yet.
-        let (output, _prompt_request) = inforno_core::scripting::run_rhai(code);
+        let (output, _prompt_request) = inforno_core::scripting::run_rhai(code, self.folio);
         output
     }
 
