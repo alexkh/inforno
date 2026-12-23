@@ -43,8 +43,9 @@ function fresh(name, kind) {
     return kind ? { id, name, revision: 0, kind } : { id, name, revision: 0 };
 }
 
+// No spaces in file names: each run of whitespace becomes one underscore.
 const fileName = (name, extension) =>
-    name.replace(/[\\/:*?"<>|]/g, "_").replace(/\.rn[oe]$/i, "") + extension;
+    (name.trim() || "Folio").replace(/\s+|[\\/:*?"<>|]/g, "_").replace(/\.rn[oe]$/i, "") + extension;
 
 function offer(bytes, name, type = "application/octet-stream") {
     const link = document.createElement("a");
@@ -388,7 +389,7 @@ export async function startFolios(app, t) {
                   "Это ключ восстановления Inforno, а не фраза криптовалютного кошелька."), "");
             lines.push(t("This file holds keys, not notes. Keep it apart from your .rne downloads.",
                          "В этом файле ключи, а не заметки. Храните его отдельно от скачанных файлов .rne."));
-            offer(lines.join("\n") + "\n", fileName(name, t(" - Inforno keys.txt", " - ключи Inforno.txt")), "text/plain");
+            offer(lines.join("\n") + "\n", fileName(name, t("_Inforno_keys.txt", "_ключи_Inforno.txt")), "text/plain");
         };
         return new Promise(resolve => {
             function finish(result) {

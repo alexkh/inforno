@@ -39,8 +39,10 @@ def compact(browser, url, name):
     }""")
     if os.getenv("SCREENSHOTS"):
         page.screenshot(path=os.path.join(os.environ["SCREENSHOTS"], f"compact-plain-{name}.png"))
-    with page.expect_download(timeout=20000):
+    with page.expect_download(timeout=20000) as transfer:
         page.click("#download")
+    tour = page.inner_text("#current")
+    assert transfer.value.suggested_filename == "_".join(tour.split()) + ".rno", transfer.value.suggested_filename
     page.wait_for_selector("#menuPanel", state="hidden")
     page.click("#menu")
     page.mouse.click(30, 710)

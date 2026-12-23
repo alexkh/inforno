@@ -216,7 +216,7 @@ impl App {
         ui.add_space(10.0);
         ui.heading(t("Chats", "Чаты"));
         ui.add_space(5.0);
-        let new = egui::Button::new(egui::RichText::new(t("＋  New chat", "＋  Новый чат")).color(egui::Color32::WHITE))
+        let new = egui::Button::new(egui::RichText::new(t("+ New chat", "+ Новый чат")).color(egui::Color32::WHITE))
             .fill(egui::Color32::from_rgb(0, 105, 99));
         if ui.add_sized([ui.available_width(), 34.0], new).clicked() {
             self.editing = Some(0);

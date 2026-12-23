@@ -58,9 +58,11 @@ def edit(page, text):
     page.wait_for_timeout(900)
 
 
-def download(page, path, selector="#download"):
+def download(page, path, selector="#download", name=None):
     with page.expect_download(timeout=20000) as transfer:
         page.click(selector)
+    if name:
+        assert transfer.value.suggested_filename == name, transfer.value.suggested_filename
     transfer.value.save_as(path)
     return path.read_bytes()
 
@@ -92,7 +94,7 @@ def reveal(page):
     return {k: page.inner_text(f"#{k}Value") for k in ("code", "rnekey", "words")}
 
 
-def secrets(page, mode_shot=None, save_text=None, drop_plain=False):
+def secrets(page, mode_shot=None, save_text=None, drop_plain=False, text_name=None):
     page.wait_for_selector("#secrets[open]", timeout=30000)
     if mode_shot:
         shot(page, mode_shot + "-hidden")
@@ -108,7 +110,7 @@ def secrets(page, mode_shot=None, save_text=None, drop_plain=False):
     result["note"] = page.inner_text("#keepNote")
     assert page.is_disabled("#secretsOk")
     if save_text:
-        download(page, save_text, "#saveSecrets")
+        download(page, save_text, "#saveSecrets", text_name)
     if drop_plain:
         page.check("#dropPlain")
     page.check("#stored")
@@ -406,7 +408,8 @@ def run(browser, url):
     page.fill("#name", "Browser")
     page.check("#secure")
     page.click("#new button")
-    created = secrets(page, mode_shot="09-create", save_text=folder / "created.txt")
+    created = secrets(page, mode_shot="09-create", save_text=folder / "created.txt",
+                      text_name="Browser_Inforno_keys.txt")
     assert created["note"].startswith(KEEP), created["note"]
     assert "This file holds keys, not notes." in (folder / "created.txt").read_text()
     ready(page)
@@ -503,7 +506,7 @@ def compact(browser, url):
     assert page.is_visible("#menu") and not page.is_visible("#download")
     page.click("#menu")
     page.click("#library summary")
-    page.fill("#name", "Phone")
+    page.fill("#name", "Phone notes")
     page.check("#secure")
     page.click("#new button")
     page.wait_for_selector("#secrets[open]", timeout=30000)
@@ -513,13 +516,15 @@ def compact(browser, url):
     (folder / "compact-secrets.txt").write_text(
         "\n".join([created["code"], created["rnekey"], created["words"]]))
     ready(page)
-    assert page.inner_text("#current") == "Phone" and page.is_visible("#badge")
+    assert page.inner_text("#current") == "Phone notes" and page.is_visible("#badge")
     assert page.is_hidden("#menuPanel") and page.evaluate(no_sideways)
     page.click("#menu")
     assert page.is_visible("#menuPanel #lock") and page.is_visible("#menuPanel #download")
     shot(page, "15-compact-menu")
     with page.expect_download(timeout=20000) as transfer:
         page.click("#download")
+    # File names have no spaces.
+    assert transfer.value.suggested_filename == "Phone_notes.rne", transfer.value.suggested_filename
     transfer.value.save_as(folder / "compact.rne")
     page.wait_for_selector("#menuPanel", state="hidden")
     assert page.get_attribute("#status", "data-state") == "downloaded"
