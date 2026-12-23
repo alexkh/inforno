@@ -16,13 +16,23 @@ use zip::{CompressionMethod, DateTime, ZipWriter};
 
 /// Needed to start the app.
 const REQUIRED: &[&str] = &[
-    "app.js", "app.css", "folios.js", "storage.js", "worker.js", "rne.js",
-    "inforno_web.js", "inforno_web_bg.wasm",
+    "app.js",
+    "app.css",
+    "folios.js",
+    "storage.js",
+    "worker.js",
+    "rne.js",
+    "inforno_web.js",
+    "inforno_web_bg.wasm",
 ];
 /// Fonts the user can turn on.
 const OPTIONAL: &[&str] = &["NotoColorEmoji.ttf", "NotoSansCJKsc-Regular.otf"];
 /// Downloaded only when an encrypted Folio is created, opened or unlocked.
-const LAZY: &[&str] = &["rne_worker.js", "inforno_rne_web.js", "inforno_rne_web_bg.wasm"];
+const LAZY: &[&str] = &[
+    "rne_worker.js",
+    "inforno_rne_web.js",
+    "inforno_rne_web_bg.wasm",
+];
 
 pub fn package(root: &Path) -> Result<(), String> {
     let target = root.join("inforno_web/target");
@@ -65,9 +75,15 @@ pub fn package(root: &Path) -> Result<(), String> {
     };
     let fail = |e: io::Error| format!("can't compress: {e}");
     let initial = gzip_len(html.as_bytes()).map_err(fail)? + size(REQUIRED).map_err(fail)?;
-    println!("{version} · initial gzip estimate {:.2} MB", initial as f64 / 1e6);
+    println!(
+        "{version} · initial gzip estimate {:.2} MB",
+        initial as f64 / 1e6
+    );
     let extra = size(LAZY).map_err(fail)?;
-    println!("encryption module on demand · gzip estimate {:.2} MB", extra as f64 / 1e6);
+    println!(
+        "encryption module on demand · gzip estimate {:.2} MB",
+        extra as f64 / 1e6
+    );
 
     let archive = target.join("inforno-site.zip");
     let partial = target.join("inforno-site.tmp");
@@ -82,7 +98,12 @@ pub fn package(root: &Path) -> Result<(), String> {
 /// Entries in inventory order, then index.html. A fixed date and fixed
 /// permissions make the archive the same on every machine, and readable by
 /// a web server account after unpacking.
-fn write_zip(path: &Path, version: &str, assets: &[(&str, Vec<u8>)], html: &[u8]) -> zip::result::ZipResult<()> {
+fn write_zip(
+    path: &Path,
+    version: &str,
+    assets: &[(&str, Vec<u8>)],
+    html: &[u8],
+) -> zip::result::ZipResult<()> {
     let mut zip = ZipWriter::new(File::create(path)?);
     let options = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Deflated)

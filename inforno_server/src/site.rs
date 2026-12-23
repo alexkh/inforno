@@ -31,6 +31,35 @@ fn gzip_allowed(headers: &HeaderMap) -> bool {
         })
 }
 
+/// Whether the request's Host header is `name`, with or without a port or
+/// a final dot. Requests without a Host header never match.
+pub fn host_is<B>(req: &Request<B>, name: &str) -> bool {
+    let Some(host) = req.headers().get(HOST).and_then(|h| h.to_str().ok()) else {
+        return false;
+    };
+    let host = match host.rsplit_once(':') {
+        Some((h, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => h,
+        _ => host,
+    };
+    host.strip_suffix('.')
+        .unwrap_or(host)
+        .eq_ignore_ascii_case(name)
+}
+
+/// A permanent redirect to the same path and query on `to`. Browsers keep
+/// it for a day, so a mistaken setup does not stick for good.
+pub fn redirect<B>(to: &str, req: &Request<B>) -> hyper::http::Result<Response<Full<Bytes>>> {
+    let target = req.uri().path_and_query().map_or("/", |p| p.as_str());
+    let target = if target.starts_with('/') { target } else { "/" };
+    Response::builder()
+        .status(StatusCode::PERMANENT_REDIRECT)
+        .header(LOCATION, format!("https://{to}{target}"))
+        .header(CACHE_CONTROL, "max-age=86400")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Referrer-Policy", "no-referrer")
+        .body(Full::default())
+}
+
 pub fn serve<B>(req: Request<B>) -> hyper::http::Result<Response<Full<Bytes>>> {
     let mut reply = Response::builder()
         .header("X-Content-Type-Options", "nosniff")
@@ -114,6 +143,41 @@ mod tests {
                 );
             }
             assert_eq!(file.plain.get().unwrap().len(), file.size);
+        }
+    }
+
+    #[test]
+    fn redirect_keeps_path_and_query() {
+        let host = |value: &str| Request::get("/").header(HOST, value).body(()).unwrap();
+        for value in ["www.example.org", "WWW.Example.org:443", "www.example.org."] {
+            assert!(host_is(&host(value), "www.example.org"), "{value}");
+        }
+        for value in [
+            "example.org",
+            "www.example.org.evil",
+            "www.example.org:",
+            "evil.www.example.org",
+        ] {
+            assert!(!host_is(&host(value), "www.example.org"), "{value}");
+        }
+        assert!(!host_is(
+            &Request::get("/").body(()).unwrap(),
+            "www.example.org"
+        ));
+
+        for (method, uri, location) in [
+            (
+                Method::GET,
+                "/assets/x/app.js?v=1",
+                "https://example.org/assets/x/app.js?v=1",
+            ),
+            (Method::POST, "/", "https://example.org/"),
+            (Method::OPTIONS, "*", "https://example.org/"),
+        ] {
+            let req = Request::builder().method(method).uri(uri).body(()).unwrap();
+            let result = redirect("example.org", &req).unwrap();
+            assert_eq!(result.status(), 308);
+            assert_eq!(result.headers()[LOCATION], location);
         }
     }
 

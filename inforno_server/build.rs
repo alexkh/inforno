@@ -14,9 +14,19 @@ use sha2::{Digest, Sha256};
 const BUNDLE: &str = "../inforno_web/target/inforno-site.zip";
 /// The same inventory as `cargo xtask package-site`, in its order.
 const NAMES: &[&str] = &[
-    "app.js", "app.css", "folios.js", "storage.js", "worker.js", "rne.js",
-    "inforno_web.js", "inforno_web_bg.wasm", "NotoColorEmoji.ttf", "NotoSansCJKsc-Regular.otf",
-    "rne_worker.js", "inforno_rne_web.js", "inforno_rne_web_bg.wasm",
+    "app.js",
+    "app.css",
+    "folios.js",
+    "storage.js",
+    "worker.js",
+    "rne.js",
+    "inforno_web.js",
+    "inforno_web_bg.wasm",
+    "NotoColorEmoji.ttf",
+    "NotoSansCJKsc-Regular.otf",
+    "rne_worker.js",
+    "inforno_rne_web.js",
+    "inforno_rne_web_bg.wasm",
 ];
 
 fn main() {
@@ -32,11 +42,17 @@ fn embed() -> Result<(), String> {
     let mut bundle = zip::ZipArchive::new(file).map_err(|e| format!("{BUNDLE}: {e}"))?;
     let html = read(&mut bundle, "index.html")?;
     let prefix = asset_prefix(&html).ok_or("index.html names no asset folder")?;
-    let paths: Vec<String> = NAMES.iter().map(|name| format!("{prefix}{name}"))
-        .chain(["index.html".to_owned()]).collect();
+    let paths: Vec<String> = NAMES
+        .iter()
+        .map(|name| format!("{prefix}{name}"))
+        .chain(["index.html".to_owned()])
+        .collect();
     let mut expected: Vec<&str> = paths.iter().map(String::as_str).collect();
-    let listed: Vec<String> = bundle.file_names().map(|name| name.map(|n| n.into_owned()))
-        .collect::<Result<_, _>>().map_err(|e| format!("{BUNDLE}: {e}"))?;
+    let listed: Vec<String> = bundle
+        .file_names()
+        .map(|name| name.map(|n| n.into_owned()))
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("{BUNDLE}: {e}"))?;
     let mut listed: Vec<&str> = listed.iter().map(String::as_str).collect();
     expected.sort_unstable();
     listed.sort_unstable();
@@ -47,7 +63,11 @@ fn embed() -> Result<(), String> {
     let mut digest = Sha256::new();
     let mut rows = Vec::new();
     for path in &paths {
-        let data = if path == "index.html" { html.clone() } else { read(&mut bundle, path)? };
+        let data = if path == "index.html" {
+            html.clone()
+        } else {
+            read(&mut bundle, path)?
+        };
         let name = path.rsplit('/').next().unwrap_or(path);
         if path != "index.html" {
             digest.update(name.as_bytes());
@@ -56,7 +76,8 @@ fn embed() -> Result<(), String> {
         }
         let file = format!("{name}.gz");
         let mut gz = GzEncoder::new(Vec::new(), Compression::best());
-        gz.write_all(&data).and_then(|()| gz.finish())
+        gz.write_all(&data)
+            .and_then(|()| gz.finish())
             .and_then(|bytes| fs::write(out.join(&file), bytes))
             .map_err(|e| format!("can't write {file}: {e}"))?;
         let mime = match name.rsplit('.').next() {
@@ -81,7 +102,11 @@ fn embed() -> Result<(), String> {
     if prefix != format!("assets/{}/", &hex[..24]) {
         return Err("Release asset digest mismatch".into());
     }
-    let table = format!("static ASSETS: [Asset; {}] = [\n{}\n];\n", rows.len(), rows.join(",\n"));
+    let table = format!(
+        "static ASSETS: [Asset; {}] = [\n{}\n];\n",
+        rows.len(),
+        rows.join(",\n")
+    );
     fs::write(out.join("assets.rs"), table).map_err(|e| format!("can't write assets.rs: {e}"))
 }
 
@@ -89,7 +114,9 @@ fn embed() -> Result<(), String> {
 fn read(bundle: &mut zip::ZipArchive<File>, path: &str) -> Result<Vec<u8>, String> {
     let mut entry = bundle.by_name(path).map_err(|e| format!("{path}: {e}"))?;
     let mut data = Vec::new();
-    entry.read_to_end(&mut data).map_err(|e| format!("{path}: {e}"))?;
+    entry
+        .read_to_end(&mut data)
+        .map_err(|e| format!("{path}: {e}"))?;
     Ok(data)
 }
 
@@ -99,7 +126,9 @@ fn asset_prefix(html: &[u8]) -> Option<String> {
     html.match_indices("src=\"assets/").find_map(|(at, mark)| {
         let rest = &html[at + mark.len()..];
         let hash = rest.get(..24)?;
-        let valid = hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        let valid = hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
         (valid && rest[24..].starts_with("/app.js\"")).then(|| format!("assets/{hash}/"))
     })
 }

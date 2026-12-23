@@ -10,7 +10,9 @@ StateDirectory=inforno-server
 StateDirectoryMode=0700
 UMask=0077
 EnvironmentFile=/etc/inforno-server.env
-ExecStart=/usr/local/bin/inforno_server --domain ${DOMAIN} --port ${PORT} --cache /var/lib/inforno-server
+# $OPTIONS is optional and split into words, for example
+# OPTIONS=--redirect-from www.example.org
+ExecStart=/usr/local/bin/inforno_server --domain ${DOMAIN} --port ${PORT} --cache /var/lib/inforno-server $OPTIONS
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 NoNewPrivileges=yes

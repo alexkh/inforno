@@ -50,6 +50,10 @@ struct Args {
     /// Private persistent ACME directory (default ~/.local/state/inforno_server)
     #[arg(long, requires = "domain", conflicts_with_all = ["offline", "cert"])]
     cache: Option<PathBuf>,
+    /// Also certify this name and redirect it permanently to --domain, for
+    /// example www.example.org. Its DNS must reach this server too
+    #[arg(long, requires = "domain", conflicts_with_all = ["offline", "cert"])]
+    redirect_from: Option<String>,
 }
 
 impl Args {
@@ -104,6 +108,36 @@ fn cache_dir(path: Option<PathBuf>) -> Result<PathBuf> {
     Ok(path)
 }
 
+fn dns_name(name: &str) -> Result<String> {
+    let name = name.to_ascii_lowercase();
+    if !name.contains('.')
+        || name.ends_with('.')
+        || name.contains('_')
+        || name.parse::<IpAddr>().is_ok()
+        || tokio_rustls::rustls::pki_types::DnsName::try_from(name.as_str()).is_err()
+    {
+        return Err("Use a DNS name without a scheme, port or path".into());
+    }
+    Ok(name)
+}
+
+/// Requests for `from` get a permanent redirect to the same path on `to`.
+struct Redirect {
+    from: String,
+    to: String,
+}
+
+fn redirect(args: &Args) -> Result<Option<Arc<Redirect>>> {
+    let (Some(domain), Some(from)) = (&args.domain, &args.redirect_from) else {
+        return Ok(None);
+    };
+    let (to, from) = (dns_name(domain)?, dns_name(from)?);
+    if from == to {
+        return Err("--redirect-from must name a different host than --domain".into());
+    }
+    Ok(Some(Arc::new(Redirect { from, to })))
+}
+
 #[derive(Clone)]
 struct Tls {
     normal: Arc<ServerConfig>,
@@ -112,26 +146,26 @@ struct Tls {
 
 fn tls(args: Args) -> Result<Option<Tls>> {
     if let Some(name) = args.domain {
-        let domain = name.to_ascii_lowercase();
-        if !domain.contains('.')
-            || domain.ends_with('.')
-            || domain.contains('_')
-            || domain.parse::<IpAddr>().is_ok()
-            || tokio_rustls::rustls::pki_types::DnsName::try_from(domain.as_str()).is_err()
-        {
-            return Err("Use a DNS name without a scheme, port or path".into());
+        // One certificate covers the main name and the redirected one.
+        let mut names = vec![dns_name(&name)?];
+        if let Some(from) = &args.redirect_from {
+            names.push(dns_name(from)?);
         }
         let cache = cache_dir(args.cache)?;
         eprintln!(
-            "Let's Encrypt {} for {domain}. Route public TCP 443 to this listener. Cache: {}",
+            "Let's Encrypt {} for {}. Route public TCP 443 to this listener. Cache: {}",
             if args.staging {
                 "staging"
             } else {
                 "production"
             },
+            match &names[..] {
+                [main, from] => format!("{main}, redirecting {from}"),
+                _ => names[0].clone(),
+            },
             cache.display()
         );
-        let mut state = AcmeConfig::new([domain])
+        let mut state = AcmeConfig::new(names)
             .directory_lets_encrypt(!args.staging)
             .cache(DirCache::new(cache))
             .state();
@@ -167,22 +201,37 @@ fn tls(args: Args) -> Result<Option<Tls>> {
     }
 }
 
-async fn http(socket: impl AsyncRead + AsyncWrite + Unpin) -> Result<()> {
+async fn http(
+    socket: impl AsyncRead + AsyncWrite + Unpin,
+    redirect: Option<Arc<Redirect>>,
+) -> Result<()> {
     http1::Builder::new()
         .timer(TokioTimer::new())
         .header_read_timeout(Duration::from_secs(10))
         .max_buf_size(32768)
         .serve_connection(
             TokioIo::new(socket),
-            service_fn(|req| async move { site::serve(req) }),
+            service_fn(move |req| {
+                let redirect = redirect.clone();
+                async move {
+                    match redirect.as_deref() {
+                        Some(r) if site::host_is(&req, &r.from) => site::redirect(&r.to, &req),
+                        _ => site::serve(req),
+                    }
+                }
+            }),
         )
         .await?;
     Ok(())
 }
 
-async fn connection(socket: TcpStream, tls: Option<Tls>) -> Result<()> {
+async fn connection(
+    socket: TcpStream,
+    tls: Option<Tls>,
+    redirect: Option<Arc<Redirect>>,
+) -> Result<()> {
     let Some(config) = tls else {
-        return http(socket).await;
+        return http(socket, redirect).await;
     };
     let (mut stream, acme) = timeout(Duration::from_secs(10), async move {
         let hello = LazyConfigAcceptor::new(Default::default(), socket).await?;
@@ -201,7 +250,7 @@ async fn connection(socket: TcpStream, tls: Option<Tls>) -> Result<()> {
         stream.shutdown().await?;
         Ok(())
     } else {
-        http(stream).await
+        http(stream, redirect).await
     }
 }
 
@@ -209,6 +258,7 @@ async fn connection(socket: TcpStream, tls: Option<Tls>) -> Result<()> {
 async fn main() -> Result<()> {
     let args = Args::parse();
     let addr = args.address();
+    let redirect = redirect(&args)?;
     let listener = TcpListener::bind(addr).await?;
     let tls = tls(args)?;
     if tls.is_none() && !addr.0.is_loopback() {
@@ -231,10 +281,15 @@ async fn main() -> Result<()> {
             }
         };
         let config = tls.clone();
+        let redirect = redirect.clone();
         tokio::spawn(async move {
             let _permit = permit;
             // Bound slow transfers and idle connections. Browsers can reconnect.
-            let _ = timeout(Duration::from_secs(180), connection(socket, config)).await;
+            let _ = timeout(
+                Duration::from_secs(180),
+                connection(socket, config, redirect),
+            )
+            .await;
         });
     }
 }
@@ -267,11 +322,66 @@ mod tests {
             "server --cert chain",
             "server --offline --port 0",
             "server --offline --port 65536",
+            "server --offline --redirect-from www.example.org",
+            "server --cert chain --key key --redirect-from www.example.org",
         ] {
             assert!(
                 Args::try_parse_from(input.split_whitespace()).is_err(),
                 "{input}"
             );
+        }
+    }
+
+    #[test]
+    fn redirect_names() {
+        let parse = |s: &str| Args::try_parse_from(s.split_whitespace()).unwrap();
+        let r = redirect(&parse(
+            "server --domain Example.org --redirect-from WWW.example.org",
+        ))
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            (r.from.as_str(), r.to.as_str()),
+            ("www.example.org", "example.org")
+        );
+        assert!(
+            redirect(&parse("server --domain example.org"))
+                .unwrap()
+                .is_none()
+        );
+        for input in [
+            "server --domain example.org --redirect-from example.org",
+            "server --domain example.org --redirect-from https://www.example.org",
+            "server --domain example.org --redirect-from www",
+        ] {
+            assert!(redirect(&parse(input)).is_err(), "{input}");
+        }
+    }
+
+    /// The whole HTTP exchange, without TLS: only the extra name redirects.
+    #[tokio::test]
+    async fn redirects_only_the_extra_name() {
+        use tokio::io::AsyncReadExt;
+        let rule = Some(Arc::new(Redirect {
+            from: "www.example.org".into(),
+            to: "example.org".into(),
+        }));
+        for (host, status) in [("www.example.org", "308"), ("example.org:443", "200")] {
+            let (client, server) = tokio::io::duplex(1 << 16);
+            let task = tokio::spawn(http(server, rule.clone()));
+            let (mut read, mut write) = tokio::io::split(client);
+            let request =
+                format!("HEAD /?tab=1 HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+            write.write_all(request.as_bytes()).await.unwrap();
+            let mut reply = String::new();
+            read.read_to_string(&mut reply).await.unwrap();
+            let reply = reply.to_ascii_lowercase();
+            assert!(reply.starts_with(&format!("http/1.1 {status}")), "{reply}");
+            assert_eq!(
+                reply.contains("location: https://example.org/?tab=1\r\n"),
+                status == "308"
+            );
+            task.await.unwrap().unwrap();
         }
     }
 }

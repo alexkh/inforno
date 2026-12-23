@@ -45,6 +45,14 @@ requires public port 443 during issuance and renewal. Alternatively,
 listen directly on 443 using the service below. No port 80 listener or
 plain HTTP redirect is provided. Open an explicit HTTPS URL.
 
+To send a second name to the same site, such as `www` to the bare domain,
+add `--redirect-from www.example.org`. One certificate then covers both
+names, and every request for the second name gets a permanent redirect
+(308) to the same path on `--domain`. Browsers keep it for a day. Notes
+then live under one origin only. The second name's DNS must reach this
+listener too, because Let's Encrypt checks both names for the one
+certificate. If it cannot, no certificate is issued for either name.
+
 Staging certificates are untrusted. After testing, omit `--staging` for
 production. Keep the process running with outbound HTTPS and DNS access.
 The first TLS handshake may fail until issuance completes. Check stderr for
@@ -63,10 +71,13 @@ capability to bind port 443. Install the executable as
 `/usr/local/bin/inforno_server` and the unit as
 `/etc/systemd/system/inforno-server.service`. Create a root-owned
 `/etc/inforno-server.env` with these two fields, replacing the example.
+The optional `OPTIONS` line passes extra options, here a redirect from
+`www`. Leave it out if you don't need it.
 
 ~~~text
 DOMAIN=your-host.example
 PORT=443
+OPTIONS=--redirect-from www.your-host.example
 ~~~
 
 The example unit uses production ACME. Only after deployment approval,
