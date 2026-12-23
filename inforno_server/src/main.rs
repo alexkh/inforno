@@ -91,6 +91,9 @@ fn cache_dir(path: Option<PathBuf>) -> Result<PathBuf> {
         dir.mode(0o700);
     }
     dir.create(&path)?;
+    // systemd's DynamicUser= state directories are symlinks into
+    // /var/lib/private. Resolve once, then check and use the real directory.
+    let path = fs::canonicalize(&path)?;
     let info = fs::symlink_metadata(&path)?;
     if !info.is_dir() {
         return Err("Expected a private ACME directory".into());
@@ -330,6 +333,35 @@ mod tests {
                 "{input}"
             );
         }
+    }
+
+    /// The layout systemd makes for DynamicUser= with StateDirectory=:
+    /// a symlink to a private directory. A symlink to a shared one fails.
+    #[cfg(unix)]
+    #[test]
+    fn cache_behind_a_symlink() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let root = env::temp_dir().join(format!("inforno_cache_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (private, shared) = (root.join("private/state"), root.join("shared"));
+        fs::create_dir_all(&private).unwrap();
+        fs::create_dir_all(&shared).unwrap();
+        fs::set_permissions(&private, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).unwrap();
+        symlink(&private, root.join("state")).unwrap();
+        symlink(&shared, root.join("open")).unwrap();
+
+        assert_eq!(
+            cache_dir(Some(root.join("state"))).unwrap(),
+            fs::canonicalize(&private).unwrap()
+        );
+        assert!(cache_dir(Some(root.join("private/state"))).is_ok());
+        assert!(cache_dir(Some(root.join("open"))).is_err());
+        assert!(
+            cache_dir(Some(root.join("new"))).is_ok(),
+            "created with mode 0700"
+        );
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
