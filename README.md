@@ -57,6 +57,8 @@ The project is structured as a modular Cargo workspace:
 
 Chats and local state are stored in `.rno` SQLite database sandboxes.
 
+A Folio can also be [encrypted](inforno_web/RNE.md) as `.rne`. Inforno never sends its access code or recovery key to inforn.ing or anyone else. They are saved on your device only if you choose that. If you lose both, nobody can open the Folio, not even us.
+
 To use OpenRouter models, click the **API Key** button in the top menubar:
 
 * **Set temporarily** keeps the key in memory until Inforno closes.

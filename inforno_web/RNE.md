@@ -23,9 +23,10 @@ Nobody chooses a passphrase. Creating or encrypting a Folio generates:
 - an access code for daily unlocking, 14 characters such as `7KQ3XRMV9HW2PD`,
 - a recovery key, shown both as an `rnekey1…` code and as 24 words.
 
-Inforno keeps neither. Both are shown once, hidden until the user reveals
-them, with copy buttons and an explicit text file download. While hidden,
-the page holds only placeholders, so the values cannot be read from the
+Inforno never sends either one to inforn.ing or anyone else, and saves one on
+the device only if the user chooses that. Both are shown once, hidden until
+the user reveals them, with copy buttons and an explicit text file download.
+While hidden, the page holds only placeholders, so the values cannot be read from the
 screen, a screenshot or the document. Copying and saving work without
 revealing them. The user must
 confirm that they stored them before the Folio is created. Losing every
@@ -50,7 +51,10 @@ browser and on any domain.
   The original file name is not stored. The tab title stays "Inforno Web".
 - Reloading always starts locked. "Remember on this device" stores the
   credential wrapped by a non-extractable WebCrypto key in IndexedDB, so
-  unlocking takes one click.
+  unlocking takes one click. It is a convenience, not a backup.
+- The browser's own password manager may offer to save the access code or
+  recovery key and may sync it to an online account. Inforno cannot prevent
+  that. The fields are not marked as a login, and the dialog warns first.
 - Lock saves first and refuses if saving fails. It closes the database and
   ends the worker. Fragments of the decrypted Folio may remain in the tab's
   memory until the tab closes.

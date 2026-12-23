@@ -267,7 +267,7 @@ export async function startFolios(app, t) {
         el("credential").type = "password";
         el("showCredential").checked = false;
         el("remember").checked = false;
-        el("rememberRow").hidden = !canRemember;
+        for (const id of ["rememberRow", "rememberTip", "rememberNote"]) el(id).hidden = !canRemember;
         el("unlockError").textContent = "";
         el("showCredential").onchange = () => {
             el("credential").type = el("showCredential").checked ? "text" : "password";

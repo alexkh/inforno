@@ -192,35 +192,9 @@ fn main() -> eframe::Result {
             let mut folio: Option<PathBuf> = args.folio.map(PathBuf::from);
             let mut active_realm_name: Option<String> = None;
 
-            // Determine target realm (CLI arg or positional argument takes top priority over global config)
-            let mut target_realm = args.realm.clone();
-            let mut positional_path = args.project_dir.clone();
-
-            // If a positional argument is passed, treat it strictly as the realm name
-            if target_realm.is_none() {
-                if let Some(pos_arg) = &positional_path {
-                    target_realm = Some(pos_arg.clone());
-                    positional_path = None; // Consume it so it's not treated as a project dir
-                }
-            }
-
-            if target_realm.is_none() && positional_path.is_none() {
-                // If nothing was passed, check the global config.yml for a default realm
-                if let Some(proj_dirs) = directories::ProjectDirs::from("", "", "inforno") {
-                    let global_config_path = proj_dirs.config_dir().join("config.yml");
-                    if let Ok(contents) = std::fs::read_to_string(global_config_path) {
-                        #[derive(serde::Deserialize)]
-                        struct GlobalConfig {
-                            default_realm: Option<String>,
-                        }
-                        if let Ok(val) = serde_saphyr::from_str::<GlobalConfig>(&contents) {
-                            if let Some(r) = val.default_realm {
-                                target_realm = Some(r);
-                            }
-                        }
-                    }
-                }
-            }
+            // A Realm opens only when it is named, with --realm or as the only
+            // positional argument.
+            let target_realm = args.realm.clone().or_else(|| args.project_dir.clone());
 
             let mut realm_awaiting_folio: Option<String> = None;
 
@@ -269,8 +243,7 @@ fn main() -> eframe::Result {
             // NOTE: nothing is created inside projects any more. `inforno
             // <name>` opens the Realm `<name>`; a Folio is opened through a
             // Realm's `folios:` entry, `--folio`, or the in-app "Open"
-            // dialog. `positional_path` is intentionally unused now.
-            let _ = positional_path;
+            // dialog.
 
             configure_fonts(&cc.egui_ctx);
 

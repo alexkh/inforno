@@ -25,7 +25,7 @@ Without make: `cargo run --release -p inforno`. `cargo run` sets `LD_LIBRARY_PAT
 - `--la ru` or `--la en`: interface language (otherwise the saved one)
 - `--theme light` or `--theme dark`: overrides the saved theme
 - `--folio <path>`: open this Folio instead of the Home Folio
-- `--realm <name>`, or the name as the only positional argument: open a Realm and its default Folio. Without either, `default_realm` from `config.yml` in Inforno's config directory is used
+- `--realm <name>`, or the name as the only positional argument: open a Realm and its default Folio. Without either, no Realm opens
 
 ### Testing
 ```bash

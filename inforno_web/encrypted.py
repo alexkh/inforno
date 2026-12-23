@@ -69,6 +69,11 @@ def download(page, path, selector="#download", name=None):
 
 def unlock(page, text, remember=False, expect=None, nickname=None):
     page.wait_for_selector("#unlockDialog[open]")
+    # Don't invite the browser's password manager, and warn before it asks.
+    for field in ("#nickname", "#credential"):
+        assert page.get_attribute(field, "autocomplete") == "off"
+    for text_id in ("#rememberTip", "#rememberNote"):
+        assert page.is_visible(text_id)
     if nickname is not None:
         page.fill("#nickname", nickname)
     page.fill("#credential", text)
@@ -108,6 +113,7 @@ def secrets(page, mode_shot=None, save_text=None, drop_plain=False, text_name=No
     html = page.evaluate("() => document.getElementById('secrets').outerHTML")
     assert not any(v and v in html for v in result.values())
     result["note"] = page.inner_text("#keepNote")
+    assert "inforn.ing" in page.inner_text("#secrets"), "who never gets the credentials"
     assert page.is_disabled("#secretsOk")
     if save_text:
         download(page, save_text, "#saveSecrets", text_name)
@@ -489,6 +495,9 @@ def run(browser, url):
     shot(page, "13-russian-locked")
     page.click("#unlock")
     page.wait_for_selector("#unlockDialog[open]")
+    dialog = page.inner_text("#unlockDialog")
+    assert "Браузер может предложить сохранить этот код." in dialog, dialog
+    assert "Это удобство, а не резервная копия." in dialog, dialog
     shot(page, "11-russian-unlock")
     page.click("#unlockCancel")
     assert not errors, errors
@@ -552,6 +561,9 @@ def compact(browser, url):
     assert "Эта копия хранится в браузере." in page.inner_text("#locked")
     shot(page, "18-compact-russian-locked")
     page.click("#unlock")
+    page.wait_for_selector("#unlockDialog[open]")
+    assert page.evaluate(no_sideways)
+    shot(page, "19-compact-russian-unlock")
     unlock(page, created["code"])
     ready(page)
 

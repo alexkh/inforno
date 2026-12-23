@@ -100,12 +100,13 @@
   <form id="unlockForm">
     <h2 data-ru="Разблокировать зашифрованный фолио">Unlock an encrypted Folio</h2>
     <label class="field"><span data-ru="Название в этом браузере">Nickname in this browser</span>
-      <input id="nickname" maxlength="120" autocomplete="username" spellcheck="false"></label>
+      <input id="nickname" maxlength="120" autocomplete="off" spellcheck="false"></label>
     <label class="field"><span data-ru="Код доступа или ключ восстановления">Access code or recovery key</span>
-      <input id="credential" type="password" autocomplete="current-password" spellcheck="false" autocapitalize="off"></label>
+      <input id="credential" type="password" autocomplete="off" spellcheck="false" autocapitalize="off"></label>
     <label class="option"><input type="checkbox" id="showCredential"><span data-ru="Показать">Show</span></label>
+    <p class="note"><span data-ru="Браузер может предложить сохранить этот код. Если согласиться, код может попасть в ваш аккаунт Google, Mozilla или другой онлайн-сервис.">Your browser may offer to save this code. If you accept, it may be copied to your Google, Mozilla or other online account.</span> <span id="rememberTip" data-ru="Чтобы он остался только на этом устройстве, откажитесь и выберите «Запомнить на этом устройстве».">To keep it on this device only, decline and use “Remember on this device”.</span></p>
     <label class="option" id="rememberRow"><input type="checkbox" id="remember"><span data-ru="Запомнить на этом устройстве">Remember on this device</span></label>
-    <p class="note" data-ru="Тогда на этом устройстве фолио защищён не лучше, чем ваш профиль браузера.">On this device, the Folio is then only as protected as your browser profile.</p>
+    <p class="note" id="rememberNote" data-ru="Тогда на этом устройстве фолио защищён не лучше, чем ваш профиль браузера. Это удобство, а не резервная копия. Храните ключ восстановления в надёжном месте, отдельно от этого компьютера.">On this device, the Folio is then only as protected as your browser profile. This is a convenience, not a backup. Keep your recovery key somewhere safe, away from this computer.</p>
     <p id="unlockError" class="problem" role="alert"></p>
     <div class="actions">
       <button type="button" id="unlockCancel" data-ru="Отмена">Cancel</button>
@@ -117,7 +118,7 @@
   <form id="secretsForm">
     <h2 id="secretsTitle"></h2>
     <p id="protectNote" data-ru="Шифрование защищает фолио, когда файл находится в другом месте: в облаке, в резервной копии, на потерянном диске. Оно не защищает от программ и администраторов, которые управляют этим компьютером, пока фолио открыт.">Encryption protects a Folio when the file is somewhere else: in the cloud, in a backup, on a lost drive. It doesn't protect it from programs or administrators that control this computer while the Folio is open.</p>
-    <p data-ru="Inforno их не хранит. Без кода доступа и ключа восстановления фолио не откроет никто, даже вы.">Inforno doesn't keep these. Without the access code or the recovery key, nobody can open this Folio, not even you.</p>
+    <p data-ru="Inforno никогда не отправляет код доступа и ключ восстановления ни на inforn.ing, ни кому-либо ещё. На устройстве они сохраняются, только если вы сами это выберете. Если потерять и то и другое, фолио не откроет никто, даже мы.">Inforno never sends your access code or recovery key to inforn.ing or anyone else. They are saved on your device only if you choose that. If you lose both, nobody can open this Folio, not even us.</p>
     <p id="keepNote" class="note"></p>
     <div id="codeBlock">
       <h3 data-ru="Код доступа — для ежедневной разблокировки">Access code — for everyday unlocking</h3>
@@ -126,7 +127,7 @@
     </div>
     <div id="recoveryBlock">
       <h3 data-ru="Ключ восстановления — храните отдельно от этого браузера">Recovery key — keep it away from this browser</h3>
-      <p class="note" data-ru="Два написания одного и того же ключа. Любое из них открывает фолио. Сохраните хотя бы одно, например на бумаге или в менеджере паролей.">Two spellings of the same key. Either one opens this Folio. Keep at least one, for example on paper or in a password manager.</p>
+      <p class="note" data-ru="Два написания одного и того же ключа. Любое из них открывает фолио. Сохраните хотя бы одно, например на бумаге или в менеджере паролей. Многие менеджеры паролей хранят копию и в интернете.">Two spellings of the same key. Either one opens this Folio. Keep at least one, for example on paper or in a password manager. Many password managers also keep a copy online.</p>
       <code id="rnekeyValue" class="secret"></code>
       <button type="button" id="copyKey" data-ru="Копировать ключ">Copy key</button>
       <code id="wordsValue" class="secret"></code>
