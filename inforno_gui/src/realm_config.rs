@@ -1279,6 +1279,12 @@ fn render_form_column(ui: &mut egui::Ui, state: &mut State) {
                             });
                         });
                         ui.label(format!("Path: {}", folio.path.display()));
+                        let others = other_realms(ui.ctx(), &folio.path, substate.realm_name.as_deref());
+                        if !others.is_empty() {
+                            ui.colored_label(ui.visuals().warn_fg_color, format!("Also in: {}", others.join(", ")))
+                                .on_hover_text("One Realm per Folio is the safer habit. What a Folio reads in \
+                                                one Realm stays in its chats and comes along to the others.");
+                        }
                         if !folio.duties.is_empty() {
                             ui.label(format!("Duties: {}", folio.duties.join(", ")));
                         }
@@ -1680,6 +1686,25 @@ duties:
     if !is_open {
         state.realm_config_state.show_new_realm_wizard = false;
     }
+}
+
+/// The other Realms that list the Folio at `path`, looked up every 2 seconds.
+fn other_realms(ctx: &egui::Context, path: &std::path::Path, this: Option<&str>) -> Vec<String> {
+    let id = egui::Id::unique(("realms_listing", path));
+    let now = std::time::Instant::now();
+    let cached = ctx.data(|d| d.get_temp::<(Vec<String>, std::time::Instant)>(id));
+    let mut realms = match cached {
+        Some((realms, seen)) if now.duration_since(seen).as_secs_f32() < 2.0 => realms,
+        _ => {
+            let realms = directories::ProjectDirs::from("", "", "inforno")
+                .map(|d| inforno_core::realm::realms_listing(&d.config_dir().join("realms"), path))
+                .unwrap_or_default();
+            ctx.data_mut(|d| d.insert_temp(id, (realms.clone(), now)));
+            realms
+        }
+    };
+    realms.retain(|realm| Some(realm.as_str()) != this);
+    realms
 }
 
 /// Renders the Filesystem/Microphone/Speaker switch for a `Power`, then the

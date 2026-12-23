@@ -61,6 +61,16 @@ pub fn ui_chat(ui: &mut egui::Ui, state: &mut State) {
     state.view.ui(ui, &mut host, enabled);
 }
 
+/// The mark beside a Save button when the Realm means the file to be
+/// read-only for the app's duty. The user can still save.
+fn read_only_note(realm: &Option<ActiveRealm>, path: &Path) -> Option<bulat::SaveNote> {
+    let name = &realm.as_ref()?.name;
+    inforno_core::realm::is_read_only_for(realm, GUI_DUTY, path).then(|| bulat::SaveNote {
+        text: t!("save_read_only").into(),
+        tooltip: t!("save_read_only_tooltip", realm = name, duty = GUI_DUTY).into(),
+    })
+}
+
 /// The parts of `State` the chat view's host needs.
 struct DesktopHost<'a> {
     folio: &'a Path,
@@ -177,6 +187,7 @@ impl ChatHost for DesktopHost<'_> {
             Pane::Editor { path, content: _ } => {
                 if let Some(app) = self.editor_apps.get_mut(&tile_id) {
                     app.active = is_active;
+                    app.save_note = read_only_note(self.active_realm, path);
                     if let Some(action) = app.show(ui) {
                         match action {
                             bulat::EditorAction::SaveRequested => {
@@ -207,6 +218,7 @@ impl ChatHost for DesktopHost<'_> {
                     app.right_filepath = None;
                     app.search_state_id = Some(egui::Id::unique("tab_search").with(tile_id));
                     app.active = is_active;
+                    app.save_note = read_only_note(self.active_realm, path);
 
                     let (save_left, _) = app.show(ui);
 
@@ -592,6 +604,10 @@ fn render_inline_diff_controls(
     }
 
     ui.add_space(10.0);
+    if let Some(note) = read_only_note(active_realm, path) {
+        // Only the lock: this row has no room for words
+        ui.colored_label(ui.visuals().warn_fg_color, "🔒").on_hover_text(note.tooltip);
+    }
     if diff.saved {
         if status.can_undo {
             let undo = ui.small_button("↶ Undo")

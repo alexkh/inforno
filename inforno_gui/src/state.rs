@@ -387,13 +387,6 @@ impl State {
                     }
                 }
             }
-        } else if let Some(parent) = folio.parent() {
-            // Legacy: a Folio inside a project's `.inforno` directory
-            if parent.file_name().and_then(|n| n.to_str()) == Some(".inforno") {
-                if let Some(root) = parent.parent() {
-                    project_root = Some(root.to_path_buf());
-                }
-            }
         }
 
         // Did main.rs ask for a Realm whose default Folio doesn't resolve

@@ -218,6 +218,8 @@ open_in_merge_tool_tooltip: "Открыть Инструмент для Слия
 editing: "Редактирование"
 merging: "Слияние"
 realm_closed_unlisted: "Realm «%{realm}» закрыт. В его настройках должен быть этот Фолиант с ролью «%{duty}» и точным адресом без символических ссылок: %{path}"
+save_read_only: "🔒 Только чтение"
+save_read_only_tooltip: "В Realm «%{realm}» роль «%{duty}» не может изменять этот файл. Сохранить его всё равно можно."
 protect_banner_locked: "🔒 %{path} зашифрован и заблокирован."
 protect_status_locked: "Заблокирован"
 protect_status_saved: "Зашифрован · Сохранено"

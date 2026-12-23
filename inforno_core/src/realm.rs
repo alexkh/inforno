@@ -359,6 +359,23 @@ fn is_plain_file(path: &Path) -> bool {
         })
 }
 
+/// The names of the Realms whose configuration mentions the Folio at `path`,
+/// with or without duties. It may be several, but whatever a Folio reads in
+/// one Realm stays in its chats and comes along to the next.
+pub fn realms_listing(realms_dir: &Path, path: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(realms_dir) else { return Vec::new() };
+    let mut names: Vec<String> = entries.flatten()
+        .filter(|entry| {
+            std::fs::read_to_string(entry.path().join("realm2.yml")).ok()
+                .and_then(|config| serde_saphyr::from_str::<RealmConfig>(&config).ok())
+                .is_some_and(|config| config.folios.values().any(|folio| folio.0.path == path))
+        })
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
 /// Whether the Folio at `folio` may act in the Realm named `realm` under
 /// `duty`. For scripts, which name the Realm themselves. `Err` says why not.
 /// `realms_dir` is `~/.config/inforno/realms`.
@@ -969,9 +986,8 @@ impl ActiveRealm {
     /// is unconditional by default — nothing but an explicit
     /// `Power { caps: [visibility], overrides: "dotfiles" }` matching the
     /// path can unhide it, whether that power is declared directly on a
-    /// duty or cascaded in from a tier. It exists so Realm definitions
-    /// (e.g. under `.inforno/`) and other sensitive dotfiles stay invisible
-    /// by default, unless a config author deliberately carves out an
+    /// duty or cascaded in from a tier. It exists so sensitive dotfiles
+    /// (e.g. `.env`) stay invisible by default, unless a config author deliberately carves out an
     /// exception by name (tier-level exceptions are intentionally allowed —
     /// build tooling like Cargo relies heavily on dotfiles such as
     /// `target/.fingerprint/`, and gating that per-duty only would make
@@ -1124,6 +1140,23 @@ impl ActiveRealm {
         }
     }
 
+    /// Whether the configuration means the file at `virtual_path` to be
+    /// read-only for `duty_name`: its mount is read-only, or the duty has
+    /// file powers and none of them lets it write here. A duty without any
+    /// file powers says nothing about files.
+    fn is_read_only_for(&self, virtual_path: &str, duty_name: &str) -> bool {
+        let Some((mount, rel)) = self.mounts.iter()
+            .find_map(|m| under_mount(virtual_path, &m.virtual_path).map(|rel| (m, rel)))
+        else { return false };
+        if mount.read_only {
+            return true;
+        }
+        let Some(duty) = self.duties.get(duty_name) else { return false };
+        let powers = self.effective_powers(duty);
+        powers.iter().any(|p| matches!(p, CompiledPower::Fs { .. }))
+            && !powers.iter().any(|p| p.grants(Cap::Write) && p.matches_path(Path::new(rel)))
+    }
+
     /// Renders a duty's actual, resolved capabilities as plain-English,
     /// positively-framed statements — no mention of tier numbers or any
     /// other engine-internal mechanism, only concrete outcomes, plus the
@@ -1260,6 +1293,15 @@ pub fn get_relative_path(
 
     // 3. Fallback to the absolute path if it is completely external
     file_path.display().to_string()
+}
+
+/// Whether the open Realm means the file at `path` to be read-only for
+/// `duty_name`. Only a hint for the person at the screen, who may save anyway.
+/// What runs by itself is held to `ActiveRealm::can_access`.
+pub fn is_read_only_for(realm: &Option<ActiveRealm>, duty_name: &str, path: &Path) -> bool {
+    realm.as_ref().is_some_and(|open| {
+        open.is_read_only_for(&get_relative_path(realm, &None, path), duty_name)
+    })
 }
 
 /// Resolves a path a model wrote in a reply (a code block's file header) to
@@ -1421,7 +1463,7 @@ fn find_by_name(
                 }
             }
             if kind.is_dir() {
-                if name != "target" && name != ".git" && name != ".inforno" {
+                if name != "target" && name != ".git" {
                     dirs_to_visit.push(entry_rel);
                 }
             } else if kind.is_file() {
@@ -1657,6 +1699,63 @@ mod tests {
         }
         let evil = base.join("evil").display().to_string();
         assert!(ask("stranger.rno", &evil, "gui").is_err(), "an absolute path");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_folio_may_work_in_several_realms() {
+        let base = std::fs::canonicalize(scratch("several")).unwrap();
+        for name in ["film.rno", "notes.rno"] {
+            write(&base.join(name));
+        }
+        let realms = base.join("realms");
+        let entry = |name: &str| format!("  {name}: {{ path: {:?}, duties: [gui] }}\n", base.join(name));
+        for (realm, config) in [
+            ("music", format!("folios:\n{}", entry("film.rno"))),
+            ("models", format!("folios:\n{}{}", entry("film.rno"), entry("notes.rno"))),
+            ("broken", format!("folios: [\n{}", entry("film.rno"))),
+        ] {
+            std::fs::create_dir_all(realms.join(realm)).unwrap();
+            std::fs::write(realms.join(realm).join("realm2.yml"), config).unwrap();
+        }
+        assert_eq!(realms_listing(&realms, &base.join("film.rno")), ["models", "music"]);
+        assert_eq!(realms_listing(&realms, &base.join("notes.rno")), ["models"]);
+        assert!(realms_listing(&realms, &base.join("other.rno")).is_empty());
+        let may = |realm: &str, name: &str| folio_may_use(&realms, &base.join(name), realm, "gui").is_ok();
+        assert!(may("music", "film.rno") && may("models", "film.rno") && may("models", "notes.rno"));
+        assert!(!may("music", "notes.rno"));
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn read_only_for_a_duty_follows_the_configuration() {
+        let base = std::fs::canonicalize(scratch("read_only")).unwrap();
+        for name in ["work/src/a.rs", "work/docs/a.md", "workshop/a.rs", "refs/shot.txt", "outside.txt"] {
+            write(&base.join(name));
+        }
+        write(&base.join("folio.rno"));
+        let at = |name: &str| base.join(name).display().to_string();
+        let config = format!(
+            "mounts:\n  /work: {{ host: {:?} }}\n  /workshop: {{ host: {:?} }}\n  /refs: {{ host: {:?}, read_only: true }}\n\
+             duties:\n  bare: {{ tier: 1 }}\n  writer:\n    tier: 1\n    powers:\n      \
+             - {{ span: 'src/**', caps: [read, write] }}\n      - {{ span: '**', caps: [read] }}\n\
+             folios:\n  a: {{ path: {:?}, duties: [bare] }}\n",
+            at("work"), at("workshop"), at("refs"), at("folio.rno"),
+        );
+        let config: RealmConfig = serde_saphyr::from_str(&config).unwrap();
+        let realm = Some(ActiveRealm::from_config("test".into(), config).unwrap());
+        let marked = |duty: &str, name: &str| is_read_only_for(&realm, duty, &base.join(name));
+        // No file powers at all: only the read-only mount says something.
+        assert!(!marked("bare", "work/src/a.rs"));
+        assert!(marked("bare", "refs/shot.txt"));
+        // With powers, they decide.
+        assert!(!marked("writer", "work/src/a.rs"));
+        assert!(!marked("writer", "work/src/new.rs"), "a file yet to be made");
+        assert!(marked("writer", "work/docs/a.md"));
+        assert!(marked("writer", "workshop/a.rs"));
+        assert!(marked("writer", "refs/shot.txt"));
+        assert!(!marked("writer", "outside.txt"), "not in the Realm");
+        assert!(!is_read_only_for(&None, "writer", &base.join("refs/shot.txt")), "no Realm");
         std::fs::remove_dir_all(&base).unwrap();
     }
 

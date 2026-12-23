@@ -290,6 +290,21 @@ pub fn show_editor(
     save_requested
 }
 
+/// A remark a host puts beside the Save button. It never prevents saving.
+#[cfg(feature = "gui")]
+#[derive(Clone)]
+pub struct SaveNote {
+    pub text: String,
+    pub tooltip: String,
+}
+
+#[cfg(feature = "gui")]
+impl SaveNote {
+    pub fn show(&self, ui: &mut egui::Ui) {
+        ui.colored_label(ui.visuals().warn_fg_color, &self.text).on_hover_text(&self.tooltip);
+    }
+}
+
 #[cfg(feature = "gui")]
 #[derive(Clone)]
 pub struct DiffApp {
@@ -332,6 +347,8 @@ pub struct DiffApp {
     /// Whether this merge tool takes keyboard shortcuts (Ctrl+F). A host with
     /// several panes sets it for the active pane only. Never when embedded.
     pub active: bool,
+    /// Shown beside "Save Left".
+    pub save_note: Option<SaveNote>,
 }
 
 #[cfg(feature = "gui")]
@@ -386,6 +403,7 @@ impl DiffApp {
             line_offset: 0,
             scroll_to_first_change: true,
             active: true,
+            save_note: None,
         };
 
         // compute initial diffs
@@ -595,6 +613,7 @@ impl DiffApp {
                 }
                 if self.left_filepath.is_some() {
                     if ui.button("💾 Save Left").clicked() { save_left = true; }
+                    if let Some(note) = &self.save_note { note.show(ui); }
                 }
 
                 render_search_bar(ui, search_id, request_search_focus);
@@ -908,6 +927,8 @@ pub struct BulatEditorApp {
     /// Whether this editor takes keyboard shortcuts (Ctrl+S, Ctrl+F). A host
     /// with several panes sets it for the active pane only.
     pub active: bool,
+    /// Shown beside Save.
+    pub save_note: Option<SaveNote>,
 }
 
 impl BulatEditorApp {
@@ -930,6 +951,7 @@ impl BulatEditorApp {
             active_mime: None,
             is_dirty: false,
             active: true,
+            save_note: None,
         }
     }
 
@@ -986,6 +1008,7 @@ impl BulatEditorApp {
                     self.is_dirty = false;
                     action = Some(EditorAction::SaveRequested);
                 }
+                if let Some(note) = &self.save_note { note.show(ui); }
 
                 render_search_bar(ui, search_id, request_search_focus);
             });

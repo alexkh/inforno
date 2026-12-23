@@ -27,7 +27,9 @@ Without make: `cargo run --release -p inforno`. `cargo run` sets `LD_LIBRARY_PAT
 - `--folio <path>`: open this Folio instead of the Home Folio. Can't be combined with a Realm
 - `--realm <name>`, or the name as the only positional argument: open a Realm and its default Folio. Without either, no Realm opens
 
-A Folio opened on its own (`--folio`, Open, Home) closes the Realm. In a Realm, the Folio menu switches between the Folios listed in its `realm2.yml`. `State::build` closes the Realm for any Folio that isn't listed there with the duty `gui` (`RealmConfig::lists_folio`). The location must match exactly, with no symbolic link on the way
+A Folio opened on its own (`--folio`, Open, Home) closes the Realm. In a Realm, the Folio menu switches between the Folios listed in its `realm2.yml`. `State::build` closes the Realm for any Folio that isn't listed there with the duty `gui` (`RealmConfig::lists_folio`). The location must match exactly, with no symbolic link on the way. A Folio may be listed in several Realms, but one is the safer habit: what it reads in one Realm stays in its chats
+
+A Realm's powers bind what runs by itself (`autorno`, scripts). The person at the screen may save anywhere in the Realm. A file the duty `gui` may not write is only marked, next to Save (`realm::is_read_only_for`). Prefer such marks to confirmation popups
 
 ### Testing
 ```bash

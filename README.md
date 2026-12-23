@@ -42,7 +42,7 @@ The project is structured as a modular Cargo workspace:
 * **Realms & Secure VFS:**
   * Organize work across multiple projects (stable/unstable branches) within centralized "Realms."
   * Virtual File System (VFS) with alias-based path resolution (`/project_name/dev/src/main.rs`) preventing directory escaping and resolving canonical symlink paths securely.
-  * A Realm serves only the Folios listed in its configuration. Opening any other Folio closes the Realm. Scripts follow the same list.
+  * A Realm serves only the Folios listed in its configuration. Opening any other Folio closes the Realm. Scripts follow the same list. Keep to one Realm per Folio unless you know what you are doing: what a Folio reads in one Realm stays in its chats and comes along to the next.
 * **Interactive Notebooks & Rhai Scripting:**
   * Jupyter-style Note Cells integrated into chats.
   * Execute Rhai scripts embedded directly inside Note Cells to automate iterative queries and prompt loops. (very experimental atm).
