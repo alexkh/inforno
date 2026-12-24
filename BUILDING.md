@@ -417,7 +417,7 @@ their notes. Inspect the screenshots for wording, focus, layout and
 credential masking. The coordinates depend on the window manager and UI
 scale. Changes in layout can require updating the driver.
 
-Two more tests run the same way. Use their names after `--test`, one at a
+Three more tests run the same way. Use their names after `--test`, one at a
 time, because each needs the display to itself:
 
 - `new_keys_ui` saves a copy with new keys, tries the old credentials on it
@@ -427,6 +427,9 @@ time, because each needs the display to itself:
   the Vaultorno daemon, or systemd 256 or newer without it. The isolated
   home doesn't isolate that storage. The test adds one Folio to your
   account's own record and removes it at the end.
+- `saved_list_ui` forgets a Folio in the API Keys window after its file was
+  moved away. It needs the same storage as `one_click_ui`, and an account
+  without a saved API key, which would move the button.
 
 ### Storage for one-click unlock
 

@@ -203,6 +203,7 @@ Neither crate may depend on Realms, FUSE, vaultorno, tokio, ollama-rs or openrou
 - Offer it only after `check`, which seals and unseals for real without the daemon. An open vault doesn't prove that saving works
 - The button that opens a Folio must not take the keyboard focus (`Sense::CLICK`), so a held Enter can't open it after Lock
 - `State::build` and `protect::open_candidate` create the same `UnlockPrompt`, so there is one dialog to change
+- `SavedList` lists all saved Folios in the key manager (`key_manager.rs`), the only place to forget one whose file is gone
 - `News` shows a line at the edge of the window. Prefer it, or a remark beside the button, to a confirmation popup
 
 ### Localization

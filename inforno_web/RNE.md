@@ -150,7 +150,8 @@ This is optional, off by default, and never opens anything by itself.
   second. A crash in between leaves a code that no longer matches, so
   Inforno asks for the new one.
 - "Forget on this device" is in the dialog and in the Folio menu. It works
-  while the Folio is locked and while saving it fails.
+  while the Folio is locked and while saving it fails. The API Keys window
+  lists every saved Folio by file name, also after the file was deleted.
 - It doesn't protect against someone at the unlocked computer or an
   administrator. Without the daemon, any program running as the user can
   read the code.

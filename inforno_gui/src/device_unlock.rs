@@ -9,9 +9,9 @@ use std::{
     time::{Duration, Instant},
 };
 use eframe::egui::{self, RichText};
-use inforno_core::api_keys::{KeyStore, format_date};
+use inforno_core::api_keys::{KeyStore, KeysError, format_date};
 use inforno_core::db::protected::{Identity, Protected};
-use inforno_core::device_unlock::{self as store, AccessCode, Saved, Storage, SystemClock};
+use inforno_core::device_unlock::{self as store, AccessCode, Saved, SavedFolio, Storage, SystemClock};
 use rusqlite::Connection;
 use rust_i18n::t;
 use crate::protect::describe;
@@ -123,15 +123,20 @@ impl Device {
         }
     }
 
-    pub fn poll(&mut self) -> Option<News> {
-        let outcome = match self.job.as_ref()?.try_recv() {
+    /// Takes a finished job's result. True if there was one.
+    pub fn poll(&mut self, news: &mut Option<News>) -> bool {
+        let Some(job) = &self.job else { return false };
+        let outcome = match job.try_recv() {
             Ok(outcome) => outcome,
-            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Empty) => return false,
             Err(TryRecvError::Disconnected) => Outcome { offer: None, news: None },
         };
         self.job = None;
         self.offer = Some(outcome.offer);
-        outcome.news
+        if outcome.news.is_some() {
+            *news = outcome.news;
+        }
+        true
     }
 
     fn known(&self) -> Option<&Result<Known, String>> {
@@ -219,6 +224,103 @@ impl Device {
     }
 }
 
+/// Every Folio with a saved access code, whether or not its file still
+/// exists. The only place to forget one after the file was deleted.
+#[derive(Default)]
+pub struct SavedList {
+    /// None: not looked yet. Or why the record can't be read.
+    folios: Option<Result<Vec<SavedFolio>, String>>,
+    job: Option<Receiver<(Result<Vec<SavedFolio>, String>, Option<News>)>>,
+}
+
+impl SavedList {
+    /// Runs `forget`, if any, then reads the list. Off the UI thread.
+    fn start(&mut self, ctx: &egui::Context, perma: &Arc<MyAppPermanent>, forget: Option<Which>) {
+        let (tx, rx) = channel();
+        let (ctx, perma) = (ctx.clone(), perma.clone());
+        std::thread::spawn(move || {
+            let news = forget.map(|which| forgotten(perma.keys.with_vault(|vault| match which {
+                Which::One(id) => store::forget(vault, &id, &SystemClock),
+                Which::All => store::forget_all(vault),
+            })));
+            let folios = match perma.keys.with_vault(|vault| store::list(vault, &SystemClock)) {
+                Err(KeysError::DeviceUnlock(detail)) => Err(detail),
+                // The window says already when the vault can't be opened.
+                result => Ok(result.unwrap_or_default()),
+            };
+            let _ = tx.send((folios, news));
+            ctx.request_repaint();
+        });
+        self.job = Some(rx);
+    }
+
+    /// Draws the list if there is anything in it. Returns news once
+    /// something was forgotten.
+    pub fn show(&mut self, ui: &mut egui::Ui, perma: &Arc<MyAppPermanent>) -> Option<News> {
+        let mut news = None;
+        match self.job.as_ref().map(Receiver::try_recv) {
+            Some(Ok((folios, said))) => {
+                (self.folios, self.job) = (Some(folios), None);
+                news = said;
+            }
+            Some(Err(TryRecvError::Disconnected)) => (self.folios, self.job) = (Some(Ok(Vec::new())), None),
+            Some(Err(TryRecvError::Empty)) => {}
+            None if self.folios.is_none() => self.start(ui.ctx(), perma, None),
+            None => {}
+        }
+        let mut forget = None;
+        match &self.folios {
+            None => return news,
+            Some(Ok(folios)) if folios.is_empty() => return news,
+            Some(folios) => {
+                ui.add_space(20.0);
+                ui.separator();
+                ui.label(RichText::new(t!("device_list_title")).strong());
+                ui.add_enabled_ui(self.job.is_none(), |ui| match folios {
+                    Ok(folios) => {
+                        ui.label(t!("device_list_note"));
+                        egui::Grid::new("device_unlock_list").num_columns(3).show(ui, |ui| {
+                            for folio in folios {
+                                ui.label(&folio.name);
+                                ui.weak(folio.expires.map_or_else(
+                                    || t!("device_no_limit"),
+                                    |at| t!("device_until", date = format_date(at)),
+                                ));
+                                if ui.button(t!("device_list_forget")).on_hover_text(t!("device_forget_tooltip")).clicked() {
+                                    forget = Some(Which::One(folio.id));
+                                }
+                                ui.end_row();
+                            }
+                        });
+                    }
+                    Err(detail) => {
+                        ui.label(t!("device_unreadable", detail = detail));
+                        if ui.button(t!("device_forget_all")).on_hover_text(t!("device_forget_all_tooltip")).clicked() {
+                            forget = Some(Which::All);
+                        }
+                    }
+                });
+            }
+        }
+        if forget.is_some() {
+            self.start(ui.ctx(), perma, forget);
+        }
+        news
+    }
+}
+
+enum Which {
+    One([u8; 16]),
+    All,
+}
+
+fn forgotten(result: Result<(), KeysError>) -> News {
+    match result {
+        Ok(()) => News::new(t!("device_forgotten"), false),
+        Err(e) => News::new(t!("device_forget_failed", detail = e.to_string()), true),
+    }
+}
+
 /// The box in the unlock dialog. Off by default.
 #[derive(Default)]
 pub struct Remember {
@@ -273,16 +375,10 @@ fn work(keys: &KeyStore, target: Target, action: Action) -> Outcome {
             .with_vault(|vault| store::save(vault, &folio, &path, &code, expires, &SystemClock))
             .err()
             .map(|e| News::new(t!("device_save_failed", detail = e.to_string()), true)),
-        Action::Forget | Action::ForgetAll => {
-            let result = keys.with_vault(|vault| match action {
-                Action::ForgetAll => store::forget_all(vault),
-                _ => store::forget(vault, &folio.id, &SystemClock),
-            });
-            Some(match result {
-                Ok(()) => News::new(t!("device_forgotten"), false),
-                Err(e) => News::new(t!("device_forget_failed", detail = e.to_string()), true),
-            })
-        }
+        Action::Forget | Action::ForgetAll => Some(forgotten(keys.with_vault(|vault| match action {
+            Action::ForgetAll => store::forget_all(vault),
+            _ => store::forget(vault, &folio.id, &SystemClock),
+        }))),
     };
     let offer = match keys.with_vault(store::check) {
         Ok(storage) => {

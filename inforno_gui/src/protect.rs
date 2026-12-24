@@ -13,7 +13,7 @@ use inforno_core::device_unlock::{AccessCode, is_recovery_key};
 use rusqlite::Connection;
 use rust_i18n::t;
 use zeroize::{Zeroize, Zeroizing};
-use crate::device_unlock::{self, Action, After, Device, News, Remember, Target};
+use crate::device_unlock::{self, Action, After, Device, News, Remember, SavedList, Target};
 use crate::state::State;
 
 /// Save this long after the last change. Model replies and typing in quick
@@ -208,6 +208,7 @@ pub struct ProtectUi {
     notice: Option<String>,
     /// The access code saved on this device for the open Folio, if any.
     device: Device,
+    saved_list: SavedList,
     news: Option<News>,
 }
 
@@ -410,18 +411,36 @@ pub fn open_candidate(state: &mut State, path: PathBuf) {
 
 fn poll_device(ctx: &egui::Context, state: &mut State) {
     let windows = &mut state.protect_ui;
-    let mut news = None;
+    let mut done = false;
     if let Some(p) = &state.protection {
         windows.device.look_once(ctx, &state.perma, || Target::Open(p.identity()));
-        news = windows.device.poll();
+        done |= windows.device.poll(&mut windows.news);
     }
     if let Some(prompt) = &mut windows.unlock {
         prompt.device.look_once(ctx, &state.perma, || Target::File(prompt.path.clone()));
-        news = prompt.device.poll().or(news);
+        done |= prompt.device.poll(&mut windows.news);
     }
-    if news.is_some() {
-        windows.news = news;
+    if done {
+        windows.saved_list = SavedList::default(); // it may have changed
     }
+}
+
+/// The access codes saved on this device, in the key manager.
+pub fn saved_list(ui: &mut egui::Ui, state: &mut State) {
+    let windows = &mut state.protect_ui;
+    if let Some(news) = windows.saved_list.show(ui, &state.perma) {
+        windows.news = Some(news);
+        // The open Folio, or the one in the dialog, may be the forgotten one.
+        windows.device = Device::default();
+        if let Some(prompt) = &mut windows.unlock {
+            prompt.device = Device::default();
+        }
+    }
+}
+
+/// So that the key manager looks again the next time it opens.
+pub fn reset_saved_list(state: &mut State) {
+    state.protect_ui.saved_list = SavedList::default();
 }
 
 fn poll_windows(ctx: &egui::Context, state: &mut State) {

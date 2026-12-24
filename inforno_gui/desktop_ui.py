@@ -137,6 +137,40 @@ def new_keys():
     assert app.wait(timeout=15) == 0
 
 
+def saved_list():
+    """Forget a Folio in the API Keys window, after its file was moved away."""
+    banner = (5, 48, 440, 18)
+    locked = region(*banner)
+    x("type", "--delay", 25, code)
+    click(198, 367)  # the box
+    x("key", "Return")
+    time.sleep(1.5)
+    assert region(*banner) != locked
+    lock()
+    away = folio.with_name("away")
+    folio.rename(away)
+    click(216, 31)  # API Keys
+    time.sleep(1.5)
+    shot("41-list")
+    click(253, 546)  # Forget
+    click(253, 585)  # or here, under the daemon's notice about the statement
+    time.sleep(1.5)
+    shot("42-forgotten")
+    click(499, 217)  # close the window
+    away.rename(folio)
+    # Lock looks at the record again: it must be gone, not only the line.
+    click(200, 330)
+    enter(key)
+    assert region(*banner) != locked
+    lock()
+    shot("43-no-button")
+    click(200, 282)
+    time.sleep(1.5)
+    assert region(*banner) == locked, "the button still works"
+    x("key", "alt+F4")
+    assert app.wait(timeout=15) == 0
+
+
 def one_click():
     """Needs a store that works: vaultorno, or systemd-creds --user."""
     banner = (5, 48, 440, 18)  # "… is encrypted and locked"
@@ -204,7 +238,7 @@ def one_click():
 
 
 assert x("getdisplaygeometry") == "800 600", "use a dedicated 800x600 Xvfb display"
-steps = {"one-click": one_click, "new-keys": new_keys}.get(sys.argv[2])
+steps = {"one-click": one_click, "new-keys": new_keys, "saved-list": saved_list}.get(sys.argv[2])
 if steps:
     with launch(home) as app:
         try:

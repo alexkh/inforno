@@ -7,10 +7,15 @@ use inforno_core::common::ApiKey;
 use crate::state::State;
 
 pub fn ui_key_manager(ctx: &egui::Context, state: &mut State) {
+    let mut open = state.show_key_manager;
+    if !open {
+        crate::protect::reset_saved_list(state);
+        return;
+    }
     egui::Window::new(t!("api_key_manager"))
         .collapsible(false)
         .scroll(Vec2b { x: true, y: true })
-        .open(&mut state.show_key_manager)
+        .open(&mut open)
         .default_width(500.)
         .show(ctx, |ui| {
         if state.is_modal_open {
@@ -128,7 +133,9 @@ pub fn ui_key_manager(ctx: &egui::Context, state: &mut State) {
             }
         });
 
+        crate::protect::saved_list(ui, state);
     });
+    state.show_key_manager = open;
 }
 
 // --- Saved keys (vaultorno, through inforno_core::api_keys) ---
