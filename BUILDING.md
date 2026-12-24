@@ -165,7 +165,7 @@ For each binary, `xtask`:
 1. hashes the executable (SHA-256),
 2. writes the statement: the app, the binary, its hash, when it was issued
    and when it expires, and the lockers it may use (Inforno may write
-   `api_keys`, autorno may only read it),
+   `api_keys` and `folio_unlock`, autorno may only read `api_keys`),
 3. signs it with `ssh-keygen -Y sign`, in the namespace
    `vaultorno/statement`, with your signing key
    (`~/.ssh/vaultorno_sign_sk` by default: a development key on a FIDO2
@@ -417,6 +417,32 @@ their notes. Inspect the screenshots for wording, focus, layout and
 credential masking. The coordinates depend on the window manager and UI
 scale. Changes in layout can require updating the driver.
 
+Two more tests run the same way. Use their names after `--test`, one at a
+time, because each needs the display to itself:
+
+- `new_keys_ui` saves a copy with new keys, tries the old credentials on it
+  and opens it with the new access code.
+- `one_click_ui` unlocks with one click, holds Enter after Lock, changes the
+  access code and forgets it while saving fails. It needs storage that works:
+  the Vaultorno daemon, or systemd 256 or newer without it. The isolated
+  home doesn't isolate that storage. The test adds one Folio to your
+  account's own record and removes it at the end.
+
+### Storage for one-click unlock
+
+The usual tests use a fake sealer. These two seal with the computer they run
+on, in a temporary folder. Run them as the user who will use Inforno, with
+systemd 256 or newer. On Windows, use `real_dpapi` in the first command.
+
+~~~sh
+cargo test --release --locked -p vaultorno_client --features testing --test local -- --ignored --exact real_systemd_creds
+cargo test --release --locked -p inforno_core --lib -- --ignored --exact device_unlock::tests::this_computers_sealer_works
+~~~
+
+Each must report `1 passed`. A misspelled name reports `0 passed` and still
+ends with "ok". The workflow **Build Inforno Web** runs both on Ubuntu 26.04
+and Windows. The daemon, a TPM and signed statements stay manual checks.
+
 ## VPS deployment
 
 The release build creates `inforno_web/target/inforno-site.zip` as well
@@ -434,6 +460,7 @@ directory. The root ignore pattern matches it, so use
 `git add -f .github/workflows/inforno-web.yml` the first time. Run the
 workflow from Actions after it is on the default branch. It checks
 features, builds, tests and uploads an artifact with seven-day retention.
+Two separate jobs test the storage for one-click unlock on Linux and Windows.
 Download the artifact and take the inner `inforno-site.zip`. There is no
 SSH key, deployment job, release signing or Pages configuration.
 

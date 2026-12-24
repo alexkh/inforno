@@ -43,3 +43,46 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+
+  # Access codes saved on a device ("Unlock with one click"), sealed by the
+  # real thing: systemd-creds --user needs systemd 256, Windows has DPAPI.
+  storage:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-26.04
+            native: real_systemd_creds
+          - os: windows-2025
+            native: real_dpapi
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          systemd-creds --version
+          sudo apt-get update
+          sudo apt-get install -y clang libfuse-dev pkg-config
+      - name: Install the toolchain
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup override set 1.100.1
+      - name: Test storage with a fake sealer
+        run: |
+          cargo test --release --locked -p vaultorno_client --features testing --test local
+          cargo test --release --locked -p inforno_core --lib device_unlock
+      - name: Test storage sealed by this computer
+        env:
+          NATIVE: ${{ matrix.native }}
+        run: |
+          cargo test --release --locked -p vaultorno_client --features testing --test local -- --ignored --exact "$NATIVE" | tee native.log
+          cargo test --release --locked -p inforno_core --lib -- --ignored --exact device_unlock::tests::this_computers_sealer_works | tee -a native.log
+          # A name that matches no test also ends with "ok".
+          test "$(grep -c '^test result: ok. 1 passed' native.log)" -eq 2

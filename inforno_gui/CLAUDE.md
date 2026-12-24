@@ -83,7 +83,7 @@ Neither crate may depend on Realms, FUSE, vaultorno, tokio, ollama-rs or openrou
 
 **`db/mod.rs`**: where Folios live on disk, and opening them (`connect_folio_db`, which refuses encrypted `.rne` files)
 
-**`db/protected.rs`**: encrypted `.rne` Folios. `Protected::open` decrypts into an in-memory connection; `save` writes complete containers atomically and refuses with `Conflict` if another program replaced the file; `new_code`, `new_recovery` and `apply` replace credentials only once stored. `inforno_web/RNE.md` has the rules
+**`db/protected.rs`**: encrypted `.rne` Folios. `Protected::open` decrypts into an in-memory connection; `save` writes complete containers atomically and refuses with `Conflict` if another program replaced the file; `new_code`, `new_recovery` and `apply` replace credentials only once stored. They keep the data key; only `copy_with_new_keys` makes a container with its own. `Identity` is the container ID and access code salt, readable without a credential. `inforno_web/RNE.md` has the rules
 
 **`db/migrate.rs`**
 - Converts older Folios (version 2, and development builds of version 3) to the current format
@@ -111,6 +111,8 @@ Neither crate may depend on Realms, FUSE, vaultorno, tokio, ollama-rs or openrou
 
 **`api_keys.rs`**: API keys in vaultorno (see API Keys)
 
+**`device_unlock.rs`**: access codes of encrypted Folios saved on this device (see One-Click Unlock)
+
 **`security_report.rs`**: what on this machine puts saved keys at risk
 
 `inforno_gui/src`:
@@ -133,6 +135,8 @@ Neither crate may depend on Realms, FUSE, vaultorno, tokio, ollama-rs or openrou
 **Windows**: `key_manager.rs`, `model_preset_editor.rs`, `talker_config.rs`, `realm_config.rs`, `workflow_editor.rs` (ComfyUI workflows), `folio_convert.rs`, `security_report.rs`
 
 **`protect.rs`**: encrypted Folios. `State::protection` is `Some` while an `.rne` is unlocked; its connection is in memory, so nothing reaches the file until `tick` (at the end of each frame) or `flush` saves it. `State::reload` flushes first. Opening an encrypted candidate from the Folio menu keeps the current State until validation and a second flush succeed. Explicit Lock still reloads into a blank locked State; `State::unlocked` builds a State around an unlocked connection
+
+**`device_unlock.rs`**: one-click unlock as the unlock dialog and the Folio menu show it (see One-Click Unlock)
 
 **Helpers**: `image_guard.rs` (which local image files may load), `autocomplete.rs`
 
@@ -191,6 +195,16 @@ Neither crate may depend on Realms, FUSE, vaultorno, tokio, ollama-rs or openrou
 - Each saved key carries the hosts it may be sent to. Call `api_keys::check_host` before sending a key anywhere, and never send a saved key to a URL taken from configuration or the environment.
 - When vaultorno refuses for reasons about the machine (`vaultorno_client::Error::Unavailable`: `ptrace_scope` too low, or no Yama), Inforno stays strict. It never falls back to `Local` or any weaker store. `vault_notices` in `main.rs` tells the user what to raise and that everything without keys keeps working (`KeysError::platform_reason`).
 
+### One-Click Unlock
+- `inforno_core::device_unlock` keeps one record for all Folios in the `folio_unlock` locker (`vaultorno/DESIGN.md` §15). The locker is declared in three places, which tests compare: `dev_statement` in `api_keys.rs`, `MEMBERS` in `xtask/src/main.rs`, and `packaging/inforno/inforno.json`. Never give it to `autorno`
+- Only an access code may be saved. `AccessCode` can't be made from a recovery key
+- Save a code only after it has opened the Folio. For a new code, write the `.rne` first and the record second. Call `find` with the file's `Identity`; it never returns a code for a file with another ID or salt
+- Every call may take long. `inforno_gui/src/device_unlock.rs` runs them on their own threads (`Device::start`), and a saved code never reaches the UI state
+- Offer it only after `check`, which seals and unseals for real without the daemon. An open vault doesn't prove that saving works
+- The button that opens a Folio must not take the keyboard focus (`Sense::CLICK`), so a held Enter can't open it after Lock
+- `State::build` and `protect::open_candidate` create the same `UnlockPrompt`, so there is one dialog to change
+- `News` shows a line at the edge of the window. Prefer it, or a remark beside the button, to a confirmation popup
+
 ### Localization
 - Uses `rust-i18n` crate with files in `locales/` directories: `inforno_render`'s for the chat view, `inforno_gui`'s for the rest. `set_locale` is for both
 - Supported languages: English (default), Russian
@@ -209,7 +223,7 @@ Neither crate may depend on Realms, FUSE, vaultorno, tokio, ollama-rs or openrou
 - **Save As** (`FileOp::SaveAs`): Move current Folio to new location
 - **Save Copy** (`FileOp::SaveCopy`): Duplicate Folio file
 - Also `Clear` (Clear Folio), `Attach` (files for the prompt), `ExportChat` (Markdown), `ExportNotebook` (`.ron`), and `OpenEditor` / `OpenMerge` with their `...Right` variants for the right pane
-- `SavePlainCopy` and `SaveEncryptedCopy` (`protect.rs`). For an unlocked `.rne`, `SaveAs`, `SaveCopy` and `Clear` work on the in-memory Folio instead of the file
+- `SavePlainCopy` and `SaveEncryptedCopy` (`protect.rs`). With an `.rne` open, `SaveEncryptedCopy` is "Save a copy with new keys". For an unlocked `.rne`, `SaveAs`, `SaveCopy` and `Clear` work on the in-memory Folio instead of the file
 - Uses `egui-file-dialog` crate for file dialogs (`state.file_dialog`)
 - File ops sent as `FileOpMsg` via channel (`op_tx`) to avoid blocking UI thread
 

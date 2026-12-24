@@ -29,15 +29,23 @@ are plaintext. No cloud provider, hardware unlock or extension is required.
    dialog and on the locked screen say that keys alone cannot restore a
    lost Folio and that a download is a separate copy. Small screens get a
    menu button that opens all controls as one scrollable list.
-5. **Stages 4.3 and 4.4.** Add optional desktop device unlock, then browser
-   hardware unlock. Test lost credentials, a second device and recovery
-   without a daemon. Track [vaultorno_web](vaultorno/ROADMAP.md) separately
-   so users can always work without an extension.
+5. **Stage 4.3.** [Optional desktop device unlock](inforno_web/RNE.md#unlock-with-one-click-on-this-device)
+   opens a chosen encrypted Folio with one click. It works with the Vaultorno
+   daemon, and with a plain warning without it on Linux and Windows. "Save a
+   copy with new keys" replaces every key after a device was lost. The access
+   code and the recovery key always work without either.
+6. **Stage 4.4.** Add optional browser hardware unlock. Test lost
+   credentials, a second device and recovery without a daemon. Track
+   [vaultorno_web](vaultorno/ROADMAP.md) separately so users can always work
+   without an extension.
 
 ## Smaller follow-ups
 
 - Move math and score rendering into its own lazily loaded WASM module,
   like the encryption worker, so the first download shrinks.
+- Later for encrypted Folios: a "Who can access this file?" view, an unlock
+  that asks for a fingerprint or a PIN, and separate keys per person. The
+  last one needs a format change.
 - Hide sensitive details, such as file paths, behind a click to reveal,
   desktop first and web later. Chat titles stay visible.
 
