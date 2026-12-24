@@ -423,3 +423,76 @@ fn only_a_known_container_has_an_identity() {
     fs::write(&path, [&b"RNE\0\x02\x01\x01\x01"[..], &[0; 48]].concat()).unwrap();
     assert!(matches!(Identity::read(&path), Err(ProtectedError::Rne(RneError::Unsupported))));
 }
+
+#[test]
+fn a_copy_with_new_keys_shares_nothing_with_the_old_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut conn, mut old, secrets) = created(dir.path());
+    // A lost device has this copy and its credentials.
+    let lost = fs::read(&path).unwrap();
+    let old_texts = [secrets.code.unwrap(), secrets.rnekey.unwrap(), secrets.words.unwrap()];
+
+    // Why a new access code isn't enough: a session opened before the change
+    // has the data key of what is saved after it.
+    let (mut session, _) = Session::open(&lost, credential::parse(&old_texts[0]).unwrap().unlock()).unwrap();
+    let code = old.new_code().unwrap();
+    old.apply(code, &image_of(&mut conn).unwrap()).unwrap();
+    let before = fs::read(&path).unwrap();
+    session.adopt_slots(&before).unwrap();
+
+    let new_path = dir.path().join("New.rne");
+    let pending = new_credentials().unwrap();
+    let new_code = pending.secrets.code.clone().unwrap();
+    let new_key = pending.secrets.rnekey.clone().unwrap();
+    conn.execute("UPDATE private_data SET v = 'secret note 2'", []).unwrap();
+    let image = image_of(&mut conn).unwrap();
+    let (new_conn, mut new) = old.copy_with_new_keys(&new_path, pending, &image).unwrap();
+    assert_eq!(value(&new_conn), "secret note 2");
+    assert_eq!(new_conn.path(), Some(""), "in memory");
+    assert_eq!((new.path(), fs::read(&path).unwrap()), (&*new_path, before), "the old file is untouched");
+
+    // Another ID, salt and wrapped keys, all of them.
+    let (a, b) = (Identity::read(&path).unwrap(), Identity::read(&new_path).unwrap());
+    assert!(a.id != b.id && a.salt != b.salt);
+    let file = fs::read(&new_path).unwrap();
+    for text in &old_texts {
+        assert!(matches!(Protected::open(&new_path, text), Err(ProtectedError::Rne(RneError::Authentication))));
+    }
+    assert!(session.adopt_slots(&file).is_err(), "and neither does the old session");
+    for text in [&new_code, &new_key] {
+        assert_eq!(value(&Protected::open(&new_path, text).unwrap().0), "secret note 2");
+        assert!(Protected::open(&path, text).is_err());
+    }
+
+    // The new one goes on by itself.
+    new.save(&image).unwrap();
+    assert!(Protected::open(&new_path, &new_code).is_ok());
+
+    // Nothing readable was left anywhere in the folder.
+    for entry in fs::read_dir(dir.path()).unwrap().flatten() {
+        let bytes = fs::read(entry.path()).unwrap();
+        assert!(bytes.starts_with(MAGIC), "{:?}", entry.path());
+        assert!(!bytes.windows(11).any(|w| w == b"secret note"), "{:?}", entry.path());
+    }
+}
+
+#[test]
+fn a_copy_with_new_keys_never_replaces_its_own_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut conn, old, secrets) = created(dir.path());
+    let before = fs::read(&path).unwrap();
+    let image = image_of(&mut conn).unwrap();
+    let mut places = vec![path.clone(), dir.path().join(".").join("Notes.rne")];
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("Link.rne");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        places.push(link);
+    }
+    for place in places {
+        let result = old.copy_with_new_keys(&place, new_credentials().unwrap(), &image);
+        assert!(matches!(result, Err(ProtectedError::SameFile)), "{place:?}");
+    }
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert!(Protected::open(&path, &secrets.code.unwrap()).is_ok());
+}

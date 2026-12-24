@@ -89,6 +89,54 @@ def lock():
     time.sleep(1)
 
 
+def new_keys():
+    """Save a copy with new keys, and open it with the code it was given."""
+    banner = (5, 48, 440, 18)  # "… is encrypted and locked"
+    locked = region(*banner)
+    enter(code)
+    note("Before", 513)
+    old = folio.read_bytes()
+    click(60, 35)
+    shot("31-menu")
+    click(80, 271)
+    time.sleep(1)
+    shot("32-name")
+    x("key", "Return")  # the suggested name
+    time.sleep(2)
+    shot("33-keys")
+    click(201, 281)  # Copy access code. It stays inside the app.
+    click(149, 497)  # stored
+    click(239, 528)
+    time.sleep(1)
+    shot("34-done")
+    click(188, 365)  # OK
+    copy = folio.with_name("Notebook-new.rne")
+    before = copy.read_bytes()
+    click(340, 171)
+    x("type", "--delay", 35, "After")
+    time.sleep(0.4)
+    click(68, 282)
+    time.sleep(4)
+    assert copy.read_bytes() != before, "the copy isn't the open Folio"
+    assert folio.read_bytes() == old, "the old file changed"
+    lock()
+    assert region(*banner) != locked, "the banner names the copy"
+    locked = region(*banner)
+    enter(code)  # the old code
+    shot("35-old-code")
+    assert region(*banner) == locked, "the old code opens the copy"
+    enter(key)
+    assert region(*banner) == locked, "the old recovery key opens the copy"
+    x("key", "ctrl+v")
+    time.sleep(0.4)
+    x("key", "Return")
+    time.sleep(1.5)
+    assert region(*banner) != locked, "the new code doesn't open the copy"
+    shot("36-new-code")
+    x("key", "alt+F4")
+    assert app.wait(timeout=15) == 0
+
+
 def one_click():
     """Needs a store that works: vaultorno, or systemd-creds --user."""
     banner = (5, 48, 440, 18)  # "… is encrypted and locked"
@@ -133,7 +181,7 @@ def one_click():
     assert folio.read_bytes() == before
     click(60, 35)
     shot("25-forget")
-    click(80, 293)
+    click(80, 316)
     time.sleep(1)
     shot("26-forgotten")
     folio.parent.chmod(0o700)
@@ -156,12 +204,13 @@ def one_click():
 
 
 assert x("getdisplaygeometry") == "800 600", "use a dedicated 800x600 Xvfb display"
-if "one-click" in sys.argv:
+steps = {"one-click": one_click, "new-keys": new_keys}.get(sys.argv[2])
+if steps:
     with launch(home) as app:
         try:
             activate(app)
             time.sleep(1)
-            one_click()
+            steps()
         finally:
             folio.parent.chmod(0o700)
             if app.poll() is None:

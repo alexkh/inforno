@@ -33,6 +33,9 @@ pub enum ProtectedError {
     /// Someone else replaced the file since it was opened or last saved.
     #[error("another program changed the file since it was opened")]
     Conflict,
+    /// A copy was asked for at the place of the open Folio's own file.
+    #[error("this is the open Folio's own file")]
+    SameFile,
 }
 
 type Result<T> = std::result::Result<T, ProtectedError>;
@@ -327,6 +330,12 @@ impl Protected {
         &self.path
     }
 
+    /// Whether `path` leads to this Folio's own file.
+    pub fn is_at(&self, path: &Path) -> bool {
+        self.path == path || matches!((self.path.canonicalize(), path.canonicalize()),
+            (Ok(a), Ok(b)) if a == b)
+    }
+
     /// The identity of the file as this process last opened or stored it.
     pub fn identity(&self) -> Identity {
         Identity::of(&self.slots)
@@ -365,9 +374,7 @@ impl Protected {
     /// true if a credential was changed elsewhere, so that the new file
     /// opens with other credentials than this process used so far.
     pub fn save_as(&mut self, path: &Path, image: &[u8]) -> Result<bool> {
-        if self.path == path || matches!((self.path.canonicalize(), path.canonicalize()),
-            (Ok(a), Ok(b)) if a == b)
-        {
+        if self.is_at(path) {
             return self.save(image).map(|()| false);
         }
         self.adopt_newer_slots();
@@ -377,6 +384,20 @@ impl Protected {
         }
         self.path = path.to_owned();
         Ok(self.stored(&file))
+    }
+
+    /// A new Folio at `path` with the contents in `image`. `pending` is from
+    /// [`new_credentials`], so it has a container ID and a data key of its
+    /// own: nothing that opens this file, or any earlier copy of it, opens
+    /// the new one. A new access code or recovery key can't do that, since
+    /// they only wrap the same data key again. This file stays as it is.
+    pub fn copy_with_new_keys(&self, path: &Path, pending: Pending, image: &[u8]) -> Result<(Connection, Self)> {
+        if self.is_at(path) {
+            return Err(ProtectedError::SameFile);
+        }
+        let conn = image::decode(image)?;
+        let file = store(&pending.session, path, image)?;
+        Ok((conn, Self::new(path, pending.session, &file)))
     }
 
     /// The same Folio with a new access code. Runs Argon2id.

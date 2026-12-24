@@ -28,6 +28,7 @@ pub fn describe(error: &ProtectedError) -> String {
     use protected::RneError as E;
     match error {
         ProtectedError::Conflict => t!("protect_err_conflict").into(),
+        ProtectedError::SameFile => t!("protect_err_same_file").into(),
         ProtectedError::Rne(E::Authentication) => t!("protect_err_auth").into(),
         ProtectedError::Rne(E::Credential | E::Passphrase) => t!("protect_err_credential").into(),
         ProtectedError::Rne(E::Size) => t!("protect_err_size").into(),
@@ -181,6 +182,9 @@ impl Drop for UnlockPrompt {
 enum Purpose {
     /// Encrypt the open plain Folio into a new file and switch to it.
     Copy(PathBuf),
+    /// Encrypt the open encrypted Folio into a new file with a data key of
+    /// its own, and switch to it.
+    NewKeys(PathBuf),
     Code,
     Recovery,
 }
@@ -361,7 +365,16 @@ pub fn picked(state: &mut State, op: FileOp, path: &Path) {
         }
         FileOp::SaveEncryptedCopy => {
             let path = protected::with_extension(path, protected::EXTENSION);
-            prepare(state, Purpose::Copy(path), protected::new_credentials);
+            let purpose = match &state.protection {
+                None => Purpose::Copy(path),
+                // Say so now, before anyone writes down new keys.
+                Some(p) if p.folio.lock().unwrap().is_at(&path) => {
+                    state.error_msg = Some(describe(&ProtectedError::SameFile));
+                    return;
+                }
+                Some(_) => Purpose::NewKeys(path),
+            };
+            prepare(state, purpose, protected::new_credentials);
         }
         _ => {}
     }
@@ -516,6 +529,10 @@ pub fn menu(ui: &mut egui::Ui, state: &mut State) {
             prepare_from_folio(state, Purpose::Recovery);
             ui.close();
         }
+        if ui.button(t!("protect_new_keys_btn")).on_hover_text(t!("protect_new_keys_tooltip")).clicked() {
+            save_dialog(state, FileOp::SaveEncryptedCopy, protected::EXTENSION);
+            ui.close();
+        }
         if ui.button(t!("protect_plain_copy_btn")).clicked() {
             state.protect_ui.confirm_plain = true;
             ui.close();
@@ -543,13 +560,24 @@ pub fn menu(ui: &mut egui::Ui, state: &mut State) {
 }
 
 fn save_dialog(state: &mut State, op: FileOp, extension: &'static str) {
+    let encrypted = matches!(op, FileOp::SaveEncryptedCopy);
     state.pending_file_dialog_op = Some(op);
-    state.file_dialog = egui_file_dialog::FileDialog::new()
+    let mut dialog = egui_file_dialog::FileDialog::new()
         .default_file_name("")
         .add_file_filter(
             "Inforno Folio",
             egui_file_dialog::Filter::new(move |p: &Path| p.extension().is_some_and(|e| e == extension)),
         );
+    // Next to the old file. Never for a plain copy: that may be a cloud folder.
+    if encrypted && let Some(old) = state.protection.as_ref().map(Protection::path) {
+        if let Some(dir) = old.parent().filter(|dir| dir.is_dir()) {
+            dialog = dialog.initial_directory(dir.to_owned());
+        }
+        if let Some(stem) = old.file_stem() {
+            dialog = dialog.default_file_name(&format!("{}-new.{extension}", stem.to_string_lossy()));
+        }
+    }
+    state.file_dialog = dialog;
     state.file_dialog.save_file();
 }
 
@@ -717,6 +745,7 @@ fn credentials_window(ctx: &egui::Context, state: &mut State) {
     let Some(window) = state.protect_ui.credentials.as_mut() else { return };
     let title = match window.purpose {
         Purpose::Copy(_) => t!("protect_new_folio_title"),
+        Purpose::NewKeys(_) => t!("protect_new_keys_title"),
         Purpose::Code => t!("protect_new_code_title"),
         Purpose::Recovery => t!("protect_new_recovery_title"),
     };
@@ -725,6 +754,10 @@ fn credentials_window(ctx: &egui::Context, state: &mut State) {
         ui.set_max_width(520.0);
         if matches!(window.purpose, Purpose::Copy(_)) {
             ui.label(t!("protect_what_it_protects"));
+            ui.add_space(4.0);
+        }
+        if matches!(window.purpose, Purpose::NewKeys(_)) {
+            ui.label(t!("protect_new_keys_what"));
             ui.add_space(4.0);
         }
         ui.label(t!("protect_not_kept"));
@@ -747,7 +780,7 @@ fn credentials_window(ctx: &egui::Context, state: &mut State) {
             window.shown = !window.shown;
         }
         let stored = match window.purpose {
-            Purpose::Copy(_) => t!("protect_stored_both"),
+            Purpose::Copy(_) | Purpose::NewKeys(_) => t!("protect_stored_both"),
             Purpose::Code => t!("protect_stored_code"),
             Purpose::Recovery => t!("protect_stored_recovery"),
         };
@@ -788,6 +821,23 @@ fn apply(ctx: &egui::Context, state: &mut State, purpose: Purpose, pending: Pend
                     let protection = Protection::new(folio, &conn);
                     *state = State::unlocked(state.perma.clone(), path, conn, protection, state.op_tx.clone());
                     state.protect_ui.notice = Some(t!("protect_copy_done", path = plain.display().to_string()).into());
+                }
+                Err(e) => state.error_msg = Some(describe(&e)),
+            }
+        }
+        Purpose::NewKeys(path) => {
+            // The old file gets the last changes too, if it can be saved.
+            // If not, the new one has them all the same.
+            let _ = flush(state);
+            let Some(p) = &state.protection else { return };
+            let old = p.path();
+            let result = protected::image_of(&mut state.view.db_conn)
+                .and_then(|image| p.folio.lock().unwrap().copy_with_new_keys(&path, pending, &image));
+            match result {
+                Ok((conn, folio)) => {
+                    let protection = Protection::new(folio, &conn);
+                    *state = State::unlocked(state.perma.clone(), path, conn, protection, state.op_tx.clone());
+                    state.protect_ui.notice = Some(t!("protect_new_keys_done", path = old.display().to_string()).into());
                 }
                 Err(e) => state.error_msg = Some(describe(&e)),
             }
