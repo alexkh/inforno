@@ -383,3 +383,43 @@ fn open_does_not_sweep_an_active_writer() {
     assert_eq!(value(&opened.unwrap().0), "secret note");
     assert_eq!(value(&Protected::open(&path, &key).unwrap().0), "child");
 }
+
+#[test]
+fn a_new_access_code_changes_the_identity_and_nothing_else_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut conn, mut protected, _) = created(dir.path());
+    let first = Identity::read(&path).unwrap();
+    let file = fs::read(&path).unwrap();
+    assert_eq!((&first.id[..], &first.salt[..]), (&file[8..24], &file[24..40]));
+    assert_eq!(protected.identity(), first);
+
+    let image = image_of(&mut conn).unwrap();
+    protected.save(&image).unwrap();
+    let recovery = protected.new_recovery().unwrap();
+    protected.apply(recovery, &image).unwrap();
+    assert_eq!((Identity::read(&path).unwrap(), protected.identity()), (first, first));
+
+    let code = protected.new_code().unwrap();
+    assert_eq!(protected.identity(), first, "until it's stored");
+    protected.apply(code, &image).unwrap();
+    let second = Identity::read(&path).unwrap();
+    assert_eq!(protected.identity(), second);
+    assert_eq!(second.id, first.id);
+    assert_ne!(second.salt, first.salt);
+
+    protected.save_as(&dir.path().join("Moved.rne"), &image).unwrap();
+    assert_eq!((protected.identity(), Identity::read(protected.path()).unwrap()), (second, second));
+}
+
+#[test]
+fn only_a_known_container_has_an_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.rne");
+    assert!(matches!(Identity::read(&path), Err(ProtectedError::Io(_))));
+    fs::write(&path, b"RNE\0\x01\x01\x01\x01").unwrap();
+    assert!(matches!(Identity::read(&path), Err(ProtectedError::Rne(RneError::Format))));
+    fs::write(&path, [&b"SQLite format 3\0"[..], &[0; 48]].concat()).unwrap();
+    assert!(matches!(Identity::read(&path), Err(ProtectedError::Rne(RneError::Format))));
+    fs::write(&path, [&b"RNE\0\x02\x01\x01\x01"[..], &[0; 48]].concat()).unwrap();
+    assert!(matches!(Identity::read(&path), Err(ProtectedError::Rne(RneError::Unsupported))));
+}

@@ -4,7 +4,10 @@
   "binaries": {
     "inforno": {
       "path": "/usr/bin/inforno",
-      "lockers": { "api_keys": { "access": "write", "lifetime_days": 90 } }
+      "lockers": {
+        "api_keys": { "access": "write", "lifetime_days": 90 },
+        "folio_unlock": { "access": "write", "lifetime_days": 0 }
+      }
     },
     "autorno": {
       "path": "/usr/bin/autorno",

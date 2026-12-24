@@ -27,16 +27,22 @@
 //! for the session only.
 
 use std::collections::BTreeMap;
+#[cfg(unix)]
+use std::path::Path;
 use std::sync::Mutex;
 
 use secrecy::zeroize::Zeroizing;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
+use vaultorno_client::protocol::DEFAULT_SOCKET;
 use vaultorno_client::startup::Startup;
 use vaultorno_client::time::{Clock, DAY, SystemClock, format_rfc3339};
 use vaultorno_client::{StatementFiles, Vault};
 
 pub use vaultorno_client::time::format_date;
+
+use crate::device_unlock;
 
 /// The app's name in vaultorno.
 pub const APP: &str = "inforno";
@@ -57,7 +63,7 @@ pub const STATEMENT_WARN_DAYS: u64 = 14;
 /// Version of the JSON inside the locker.
 const FORMAT: u32 = 2;
 /// How often a write retries after another process wrote meanwhile.
-const ATTEMPTS: usize = 8;
+pub(crate) const ATTEMPTS: usize = 8;
 
 /// Variables Inforno removes at startup, besides vaultorno_client's
 /// network ones: wgpu's switches that make it ask the Vulkan loader for
@@ -91,6 +97,9 @@ pub enum KeysError {
     Vault(#[from] vaultorno_client::Error),
     #[error("the saved keys are damaged: {0}")]
     Format(String),
+    /// The record of [`device_unlock`](crate::device_unlock) can't be used.
+    #[error("one-click unlock on this device: {0}")]
+    DeviceUnlock(String),
     /// Opening the vault was refused earlier in this run; Inforno doesn't
     /// try again until it restarts, since every refusal is counted.
     #[error("{0}")]
@@ -344,7 +353,16 @@ struct KeyIn {
 /// With a statement on disk, `Vault::open` finds it again, together with the
 /// succession beside it after a key rotation (design doc §8); without one,
 /// Inforno sends its unsigned development statement.
+///
+/// With a daemon installed, whether or not it serves this copy of Inforno,
+/// the access codes `Local` had saved for one-click unlock go first.
 pub fn open_vault() -> Result<Vault, KeysError> {
+    #[cfg(unix)]
+    if let Ok(base) = vaultorno_client::user_data_dir()
+        && let Err(e) = device_unlock::drop_local_copy(Path::new(DEFAULT_SOCKET), &base)
+    {
+        eprintln!("Couldn't delete the access codes saved before vaultorno was installed: {e}");
+    }
     match vaultorno_client::find_statement(APP, &SystemClock) {
         Ok(_) => Ok(Vault::open(APP)?),
         Err(vaultorno_client::Error::NoStatement(_)) => Ok(Vault::open_with(
@@ -378,7 +396,7 @@ pub fn set_key(
                 current.revision,
             ),
             Err(vaultorno_client::Error::KeyMismatch | vaultorno_client::Error::Corrupt) => {
-                (BTreeMap::new(), locker_revision(vault)?)
+                (BTreeMap::new(), locker_revision(vault, LOCKER)?)
             }
             Err(e) => return Err(e.into()),
         };
@@ -400,12 +418,12 @@ pub fn set_key(
     Err(vaultorno_client::Error::Conflict.into())
 }
 
-/// The locker's revision, from its header alone; 0 if it's empty.
-fn locker_revision(vault: &Vault) -> Result<u64, KeysError> {
+/// A locker's revision, from its header alone; 0 if it's empty.
+pub(crate) fn locker_revision(vault: &Vault, locker: &str) -> Result<u64, KeysError> {
     Ok(vault
         .list()?
         .into_iter()
-        .find(|l| l.name == LOCKER)
+        .find(|l| l.name == locker)
         .map_or(0, |l| l.revision))
 }
 
@@ -515,12 +533,16 @@ fn decode(bytes: &[u8]) -> Result<BTreeMap<String, SavedKey>, KeysError> {
 }
 
 /// Milestone 1 only: an unsigned statement for this executable, valid for 7
-/// days, naming `api_keys` for writing.
-fn dev_statement(now: u64) -> StatementFiles {
+/// days, naming `api_keys` and `folio_unlock` for writing.
+pub(crate) fn dev_statement(now: u64) -> StatementFiles {
     let mut lockers = serde_json::Map::new();
     lockers.insert(
         LOCKER.to_owned(),
         serde_json::json!({ "access": "write", "lifetime_days": LIFETIME_DAYS }),
+    );
+    lockers.insert(
+        device_unlock::LOCKER.to_owned(),
+        serde_json::json!({ "access": "write", "lifetime_days": device_unlock::LIFETIME_DAYS }),
     );
     let statement = serde_json::json!({
         "format": 1,

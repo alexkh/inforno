@@ -154,6 +154,39 @@ fn writer(path: &Path) -> Result<File> {
     }
 }
 
+/// Which Folio a container holds, and which access code opens it. Both are
+/// readable without any credential. The ID stays for the life of the Folio.
+/// The salt changes with every new access code, not with a new recovery key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Identity {
+    pub id: [u8; 16],
+    pub salt: [u8; 16],
+}
+
+impl Identity {
+    /// The identity of the container at `path`, which isn't checked further.
+    pub fn read(path: &Path) -> Result<Self> {
+        let mut head = [0; 40];
+        File::open(path)?.read_exact(&mut head).map_err(|e| match e.kind() {
+            io::ErrorKind::UnexpectedEof => inforno_rne::Error::Format.into(),
+            _ => ProtectedError::Io(e),
+        })?;
+        if !head.starts_with(MAGIC) {
+            return Err(inforno_rne::Error::Format.into());
+        }
+        // The version and algorithms this layout belongs to.
+        if head[4..8] != [1; 4] {
+            return Err(inforno_rne::Error::Unsupported.into());
+        }
+        Ok(Self::of(&head))
+    }
+
+    fn of(head: &[u8]) -> Self {
+        let field = |start: usize| head[start..start + 16].try_into().expect("16 bytes");
+        Self { id: field(8), salt: field(24) }
+    }
+}
+
 fn stamp_on_disk(path: &Path) -> Result<Option<[u8; 24]>> {
     let mut head = Vec::with_capacity(256);
     match File::open(path) {
@@ -292,6 +325,11 @@ impl Protected {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The identity of the file as this process last opened or stored it.
+    pub fn identity(&self) -> Identity {
+        Identity::of(&self.slots)
     }
 
     fn begin_save(&self) -> Result<File> {

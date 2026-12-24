@@ -1,5 +1,6 @@
 pub mod common;
 pub mod db;
+pub mod device_unlock;
 pub mod ollama;
 pub mod openr;
 pub mod realm;
