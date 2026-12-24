@@ -19,6 +19,7 @@ mod talker_config;
 mod autocomplete;
 mod bottom_panel;
 mod chat_host;
+mod device_unlock;
 mod folio_convert;
 mod image_guard;
 mod key_manager;

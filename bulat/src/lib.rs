@@ -611,7 +611,8 @@ impl DiffApp {
                 if self.right_filepath.is_some() {
                     if ui.button("💾 Save Right").clicked() { save_right = true; }
                 }
-                if self.left_filepath.is_some() {
+                // Embedded, the host has its own Save.
+                if self.left_filepath.is_some() && !self.embedded {
                     if ui.button("💾 Save Left").clicked() { save_left = true; }
                     if let Some(note) = &self.save_note { note.show(ui); }
                 }

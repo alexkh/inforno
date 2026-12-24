@@ -110,9 +110,13 @@ fn a_new_code_replaces_the_old_one() {
 #[test]
 fn a_recovery_key_is_never_an_access_code() {
     let secrets = new_credentials().unwrap().secrets;
-    assert!(AccessCode::parse(&secrets.code.unwrap()).is_some());
-    for text in [&*secrets.rnekey.unwrap(), &*secrets.words.unwrap(), "", "ABCD"] {
-        assert!(AccessCode::parse(text).is_none());
+    let code = secrets.code.unwrap();
+    assert!(AccessCode::parse(&code).is_some() && !is_recovery_key(&code));
+    for key in [secrets.rnekey.unwrap(), secrets.words.unwrap()] {
+        assert!(AccessCode::parse(&key).is_none() && is_recovery_key(&key));
+    }
+    for text in ["", "ABCD"] {
+        assert!(AccessCode::parse(text).is_none() && !is_recovery_key(text));
     }
 }
 

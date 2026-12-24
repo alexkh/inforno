@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use vaultorno_client::protocol::MAX_DATA;
 use vaultorno_client::time::{Clock, DAY};
 use vaultorno_client::{Error, OsSealer, Vault, default_sealer};
+pub use vaultorno_client::time::SystemClock;
 use zeroize::Zeroizing;
 
 use crate::api_keys::{ATTEMPTS, KeysError, locker_revision};
@@ -67,6 +68,11 @@ impl fmt::Debug for AccessCode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("AccessCode(…)")
     }
+}
+
+/// Whether `typed` is a complete recovery key, in either spelling.
+pub fn is_recovery_key(typed: &str) -> bool {
+    matches!(credential::parse(typed), Ok(credential::Credential::Recovery(_)))
 }
 
 /// What this device has for one Folio.

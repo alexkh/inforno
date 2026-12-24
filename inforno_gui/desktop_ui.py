@@ -63,7 +63,110 @@ def activate(process):
     raise TimeoutError("desktop window not found")
 
 
+def region(a, b, width, height):
+    focused()
+    return subprocess.check_output(["import", "-window", "root", "-crop", f"{width}x{height}+{a}+{b}", "rgb:-"])
+
+
+def note(text, y):
+    """Adds a note through the field at this height, and waits for the autosave."""
+    before = folio.read_bytes()
+    click(340, y)
+    x("type", "--delay", 35, text)
+    time.sleep(0.4)
+    click(68, 282)
+    for _ in range(60):
+        if folio.read_bytes() != before:
+            time.sleep(0.8)
+            return
+        time.sleep(0.2)
+    raise AssertionError("not saved, so the Folio isn't open: " + text)
+
+
+def lock():
+    click(60, 35)
+    click(77, 202)
+    time.sleep(1)
+
+
+def one_click():
+    """Needs a store that works: vaultorno, or systemd-creds --user."""
+    banner = (5, 48, 440, 18)  # "… is encrypted and locked"
+    locked = region(*banner)
+    shot("21-locked")
+    x("type", "--delay", 25, code)
+    click(198, 367)  # the box
+    shot("22-box")
+    x("key", "Return")
+    time.sleep(1.5)
+    note("Typed", 513)
+    lock()
+    shot("23-button")
+    assert region(*banner) == locked
+    x("keydown", "Return")
+    time.sleep(1.5)
+    x("keyup", "Return")
+    time.sleep(1)
+    assert region(*banner) == locked, "a held Enter must not open the Folio"
+    click(200, 282)
+    time.sleep(1)
+    note("One click", 171)
+    click(60, 35)
+    click(80, 225)  # New access code
+    time.sleep(2)
+    shot("24-new-code")
+    click(156, 388)  # stored. "Keep one-click unlock" is ticked already.
+    click(245, 442)
+    click(254, 346)
+    lock()
+    click(200, 282)
+    time.sleep(1)
+    note("One click, new code", 249)
+    # Forget works while saving fails.
+    folio.parent.chmod(0o500)
+    before = folio.read_bytes()
+    click(340, 327)
+    x("type", "--delay", 35, "Forgotten")
+    time.sleep(0.4)
+    click(68, 282)
+    time.sleep(4)
+    assert folio.read_bytes() == before
+    click(60, 35)
+    shot("25-forget")
+    click(80, 293)
+    time.sleep(1)
+    shot("26-forgotten")
+    folio.parent.chmod(0o700)
+    for _ in range(80):
+        if folio.read_bytes() != before:
+            break
+        time.sleep(0.2)
+    time.sleep(6)  # until the news is gone
+    lock()
+    shot("27-asks-again")
+    click(200, 282)
+    time.sleep(1.5)
+    assert region(*banner) == locked, "the button still works"
+    click(200, 320)  # the field
+    enter(key)
+    assert region(*banner) != locked
+    shot("28-recovered")
+    x("key", "alt+F4")
+    assert app.wait(timeout=15) == 0
+
+
 assert x("getdisplaygeometry") == "800 600", "use a dedicated 800x600 Xvfb display"
+if "one-click" in sys.argv:
+    with launch(home) as app:
+        try:
+            activate(app)
+            time.sleep(1)
+            one_click()
+        finally:
+            folio.parent.chmod(0o700)
+            if app.poll() is None:
+                app.terminate()
+    sys.exit()
 other = None
 with launch(home) as first:
     app = first

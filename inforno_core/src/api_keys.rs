@@ -98,7 +98,7 @@ pub enum KeysError {
     #[error("the saved keys are damaged: {0}")]
     Format(String),
     /// The record of [`device_unlock`](crate::device_unlock) can't be used.
-    #[error("one-click unlock on this device: {0}")]
+    #[error("{0}")]
     DeviceUnlock(String),
     /// Opening the vault was refused earlier in this run; Inforno doesn't
     /// try again until it restarts, since every refusal is counted.

@@ -1,0 +1,36 @@
+//! What the desktop UI tests share. Each has a file of its own, since both
+//! need the display to themselves.
+use inforno_core::db::{self, protected::{self, Protected}};
+use inforno_folio::types::Chat;
+use std::{fs, io::Write, path::{Path, PathBuf}, process::{Command, Stdio}};
+
+/// Runs the script on a new encrypted Folio in `dir`, and gives back its
+/// path, access code and recovery key.
+pub fn run(dir: &Path, mode: &str) -> (PathBuf, String, String) {
+    let path = dir.join("Notebook.rne");
+    let mut conn = db::open_scratch_folio().unwrap();
+    let mut chat = Chat { title: "Field notes".into(), ..Default::default() };
+    db::mk_chat(&conn, &mut chat).unwrap();
+    let pending = protected::new_credentials().unwrap();
+    let code = pending.secrets.code.clone().unwrap();
+    let words = pending.secrets.words.clone().unwrap();
+    let key = pending.secrets.rnekey.clone().unwrap();
+    Protected::create(&path, pending, &mut conn).unwrap();
+    let mut bad = fs::read(&path).unwrap();
+    bad[4] = 2;
+    fs::write(dir.join("Newer.rne"), &bad).unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../inforno_gui/desktop_ui.py");
+    let mut child = Command::new("python3").arg(script).arg(&path).arg(mode)
+        .stdin(Stdio::piped()).spawn().unwrap();
+    writeln!(child.stdin.take().unwrap(), "{}\n{}\n{}", *code, *key, *words).unwrap();
+    assert!(child.wait().unwrap().success());
+    (path, code.to_string(), key.to_string())
+}
+
+pub fn notes(file: &Path, credential: &str) -> Vec<String> {
+    let (conn, _) = Protected::open(file, credential).unwrap();
+    assert_eq!(conn.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
+    let mut query = conn.prepare("SELECT content FROM rno_msg WHERE role='cell' ORDER BY id").unwrap();
+    query.query_map([], |r| r.get::<_, String>(0)).unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>().unwrap()
+}
