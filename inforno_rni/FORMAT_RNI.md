@@ -1,0 +1,714 @@
+# The .rni container — design draft (stage A)
+
+Draft for Alex. No code exists yet. Nothing here is final until it has been
+approved and someone outside the project has reviewed it. `FORMAT.md` still
+describes what the program does today.
+
+**Contents:** 1 Overview · 2 What it protects · 3 Encrypted layout ·
+4 Opening · 5 Changing members · 6 What a device remembers · 7 Collections
+and bookmarks · 8 New tables in a Folio · 9 Libraries · 10 How the app looks ·
+11 Rejected alternatives · 12 Tests · 13 Stages · 14 Open points
+
+## 1 Overview
+
+Two file types remain. `.rne` disappears.
+
+| File | What it is |
+|---|---|
+| `.rno` | One Folio, not encrypted. An ordinary SQLite file, as today. |
+| `.rni`, plain | A collection: bookmarks, a word index and files, each optional. An SQLite file. |
+| `.rni`, encrypted | Either one Folio or one collection, inside the container of section 3. |
+
+The first bytes decide, never the name: `SQLite format 3\0` or `RNI\0`.
+
+**People.** An encrypted `.rni` has one **root**, and any number of
+**editors** and **readers** up to the limit. The list is flat. Only root adds,
+removes and changes members. Root has an access code and a recovery key. Every
+other member has an access code, which root creates and passes on.
+
+**The main idea.** Each member has a random *member secret*. Their access code
+unseals it, and it unseals the *data key*. Root keeps a sealed list of all
+member secrets. To remove someone, root makes a new data key and seals it for
+everyone who stays. Nobody else has to do anything or be asked for a code.
+
+This is simpler than the key pair per member proposed earlier. A key pair is
+only needed if someone who does *not* know a member's secret has to seal
+something for them. Here only root does that, and root knows them all, because
+root creates the codes. So the data key is protected by symmetric encryption
+alone, as in version 1. That also holds up well against future quantum
+computers, and it needs no new standard.
+
+**Signatures** are needed for one thing: a reader has the data key, so without
+signatures a reader could also write. Every save is signed by the member who
+made it, and the member list is signed by root.
+
+## 2 What it protects, and what it can't
+
+| Who | Can't | Can |
+|---|---|---|
+| **Someone with only the file** (a finder, a thief) | Read it, change it unnoticed, learn names or roles | See that it is encrypted, its size, the number of members, and which files are versions of the same container |
+| **The cloud provider** | The same as above | Also see the file name, when it changes, and who uploads it. Delete it, or put back an old version |
+| **A reader** | Save anything others accept, open the secrets of editors | Read and copy everything else. Pass on their code |
+| **A removed member** | Open anything saved after the removal, or change the newer version unnoticed | Keep and read every version they had. See the limit below |
+| **An editor who lies** | Add or remove members, sign as someone else | Change or delete any text, and write wrong text under their own name |
+| **Root who lies** | – | Everything. Root knows all member secrets and could even sign as another member. A signature is proof between members, not proof against root |
+| **Someone with a stolen laptop** | Open Folios that ask for a code | Open those with one-click unlock, once logged in. Read whatever is unlocked at that moment |
+| **Someone who saw root's code** | – | With any old copy, open every later version too. Only new keys help (section 5.4) |
+
+### Say this plainly in the app
+
+1. Whoever was a member can keep and read every version they had. Removing
+   them protects only what is saved afterwards.
+2. Removing someone here doesn't remove them from the shared Drive or Dropbox
+   folder. There they can still delete or replace the file.
+3. Someone with access to the folder can put back an older version. A device
+   notices this only if it has already seen a newer one.
+4. **A removed editor can also write new text into an old copy** and sign it
+   validly, because in that copy they are still a member. A device that has
+   seen the removal refuses it. A new device can't tell. Nothing inside a file
+   can change that, because the old copy really was valid. A removed *reader*
+   can't do this.
+5. Two people who edit at the same time still get a conflict. Merging is a
+   separate project. The list of saves (3.4) records where two versions parted,
+   which merging will need.
+6. If you remove an editor, also replace the API keys they could open, at the
+   provider.
+
+## 3 Encrypted layout
+
+Integers are unsigned little-endian unless stated otherwise. All randomness
+comes from the operating system or the browser. If it is unavailable, stop.
+
+| Part | Length | Changes |
+|---|---|---|
+| Start | 64 | Lengths with every save, the first 40 bytes never |
+| Access block | A | Only when root changes the members |
+| Saves block | S | With every save |
+| Contents | C | With every save |
+
+The file is exactly `64 + A + S + C` bytes long.
+
+### Building blocks
+
+| Name | Construction |
+|---|---|
+| `seal(k, n, aad, m)` | XChaCha20-Poly1305 with a 24-byte nonce, 16-byte tag appended |
+| `H(m)` | SHA-512/256 (FIPS 180-4), 32 bytes |
+| `K(secret, label)` | HKDF-SHA-512 (RFC 5869), salt = container ID, info = label, 32 bytes unless stated |
+| `stretch(code)` | Argon2id v19, 65,536 KiB, 3 passes, 4 lanes, 32 bytes, with the salt of the file, as in version 1 |
+| `sign` | Ed25519 (RFC 8032). The seed is `K(member secret, "RNI1/sign")`. Verify strictly: refuse small-order keys and non-canonical values |
+
+Labels are ASCII without a terminator. `F` below means the first 40 bytes of
+the file, and `‖` joins bytes.
+
+### 3.1 Start (64 bytes)
+
+| Bytes | Contents |
+|---|---|
+| 0..4 | `RNI\0` |
+| 4 | Format version, 1 |
+| 5 | Kind: 1 one Folio, 2 a collection |
+| 6 | Key stretching, 1 = Argon2id as above. A file never sets its own costs |
+| 7 | Algorithms, 1 = everything in the table above |
+| 8..24 | Random container ID |
+| 24..40 | Random salt, for the whole life of the container |
+| 40..44 | A, length of the access block |
+| 44..48 | S, length of the saves block |
+| 48..56 | C, length of the contents (64 bits) |
+| 56..64 | Zero |
+
+### 3.2 Access block
+
+| Contents | Length |
+|---|---|
+| List number, 1 for the first and one higher after each change | 4 |
+| Number of slots, 1..=1024 | 2 |
+| Number of entries (members), 1..=256 | 2 |
+| **Slots**, one per credential | 128 each |
+| **Entries**, one per member | 168 each |
+| Length of the sealed root store | 4 |
+| **Root store:** nonce, sealed bytes | 24 + n + 16 |
+| Length of the sealed member list | 4 |
+| **Member list:** nonce, sealed bytes | 24 + n + 16 |
+
+`P` means everything in the access block before the length of the member list.
+`P8` means its first 8 bytes.
+
+**Slot.** Leads from a credential to a member secret. Root has two, everyone
+else one.
+
+| Bytes | Contents |
+|---|---|
+| 0 | Kind: 1 access code, 2 recovery key. Others are reserved |
+| 1..4 | Zero |
+| 4..8 | Length of this slot, 128 for kinds 1 and 2 |
+| 8..24 | Member tag, `K(member secret, "RNI1/owner")`, 16 bytes |
+| 24..56 | Locator, `K(x, "RNI1/locator")` |
+| 56..80 | Nonce |
+| 80..128 | Member secret, sealed with `K(x, "RNI1/slot")`, associated data `"RNI1/slot" ‖ F ‖ slot[0..56]` |
+
+`x` is `stretch(code)` for kind 1 and the 32 bytes of the recovery key for
+kind 2. The text forms stay as in version 1, except that the recovery key now
+starts with `rnikey1` instead of `rnekey1`.
+
+- The **locator** finds the right slot without trying each one. It also ties
+  the ciphertext to one key, which XChaCha20-Poly1305 alone doesn't do.
+- **A slot doesn't change when others come or go.** It must therefore not say
+  where the member stands in the list. An earlier version of this draft did,
+  and every removal would have locked out the people who stayed.
+- **Unknown kinds are skipped,** using the length (at most 4096 and a multiple
+  of 8). So a hardware key, or a recovery key of which only the public half is
+  known, can be added later without a new format version. Older programs keep
+  opening the file with a code.
+
+**Entry.** Leads from a member secret to the keys of this version.
+
+| Bytes | Contents |
+|---|---|
+| 0..16 | Member tag, as in the slot |
+| 16..40 | Nonce |
+| 40..168 | Sealed with `K(member secret, "RNI1/entry")`, associated data `"RNI1/entry" ‖ F ‖ P8 ‖ tag`: data key (32), editors' key (32), root's public signing key (32), member ID (16) |
+
+For a reader, the editors' key is 32 zero bytes. From outside all entries look
+the same. A member trusts exactly the public key in their own entry. Nobody
+else can swap it, because only root and the member can make that entry.
+
+**Root store.** Sealed with `K(root's member secret, "RNI1/store")`, associated
+data `"RNI1/store" ‖ F ‖ P8`. For each member except root: member ID (16) and
+member secret (32). It never holds a code or the recovery key.
+
+**Member list.** Sealed with `K(data key, "RNI1/list")`, associated data
+`"RNI1/list" ‖ F ‖ P8`. Inside: the number of entries (2), the entries, then
+root's signature (64) over `"RNI1/access" ‖ F ‖ H(P) ‖ list`, where `list` is
+everything before the signature. Each entry:
+
+| Contents | Length |
+|---|---|
+| Random member ID | 16 |
+| Role: 1 root, 2 editor, 3 reader | 1 |
+| Status: 1 active, 2 former | 1 |
+| Zero | 2 |
+| End date in Unix seconds, signed, 0 = none | 8 |
+| List number at which they joined | 4 |
+| List number at which they left, 0 = active | 4 |
+| Public signing key | 32 |
+| Length of the name, and the name in UTF-8 (at most 200 bytes) | 2 + n |
+
+- Exactly one active entry is root, and root has no end date.
+- Former members stay in the list as long as a save of theirs is in the saves
+  block, so that it can still be checked. At most 1,024.
+- **Changing a role** ends the entry and starts a new one with a new member ID
+  and the same member secret. The member keeps their code.
+
+### 3.3 Limits
+
+| | Format | App for now |
+|---|---|---|
+| Active members | 256 | 64 |
+| Access block | 1 MiB | – |
+| Records in the saves block | 512 | 512 |
+| Contents | 64-bit length | No fixed limit |
+
+Measured with a model: the access block is 660 bytes for one person, 4.4 KiB
+for 10 members and 27 KiB for 64. That is about 0.4 KiB per member, not 3 KiB
+as estimated earlier.
+
+### 3.4 Saves block
+
+A nonce (24), then sealed with `K(data key, "RNI1/saves")`, associated data
+`"RNI1/saves" ‖ F ‖ H(access block)`: the number of records (2), and the
+records from the oldest to the newest. One record has 256 bytes:
+
+| Bytes | Contents |
+|---|---|
+| 0..8 | Save number, higher than in every earlier record |
+| 8..24 | Random session ID, new each time a Folio is opened |
+| 24..40 | Member ID of whoever saved |
+| 40..48 | Time in Unix seconds, signed, never earlier than the record before |
+| 48..52 | List number at that moment |
+| 52 | Compression: 0 none, 1 Zstandard |
+| 53..56 | Zero |
+| 56..88 | `H(access block)` |
+| 88..120 | `H(record before)`, 32 zero bytes for the first save |
+| 120..152 | `H(contents)`, over the encrypted bytes |
+| 152..184 | Random contents nonce |
+| 184..192 | N, uncompressed length of the contents |
+| 192..256 | Signature over `"RNI1/save" ‖ F ‖ record[0..192]` |
+
+**One record per session.** Autosave runs seconds after a change. If the newest
+record comes from the same session, a save replaces it, with a higher save
+number and the same "record before". So the list grows by one per sitting and
+not by one per autosave. After 512 records the oldest is dropped. The full
+block takes 128 KiB, which is the most it can add to a save.
+
+This gives "who saved, and when", for the last 512 sittings.
+
+### 3.5 Contents
+
+The SQLite image, compressed as the record says, then cut into blocks of 65,536
+bytes. Each block is sealed separately (the last one may be shorter), as in the
+STREAM construction that `age` uses:
+
+- key: `K(data key, "RNI1/content" ‖ contents nonce)`
+- nonce: 15 zero bytes, the block number as 8 bytes **big-endian**, then 1 for
+  the last block and 0 for the others
+- no associated data
+
+Blocks remove the limit of 256 GiB that a single nonce would have, and nothing
+has to be handed on before it has been checked. The whole file is still written
+on each save.
+
+## 4 Opening
+
+The order matters. Everything slow or large comes after the cheap checks.
+
+1. Read the start. Refuse a wrong marker, an unknown version or kind, non-zero
+   reserved bytes, lengths outside the limits, and any file that isn't exactly
+   `64 + A + S + C` bytes long. A claim is compared with the real file before
+   any memory is reserved.
+2. Walk through the access block and check every count and length.
+3. **Only now** run Argon2id, once. With a recovery key it isn't needed.
+4. Find the slot by its locator. None: "wrong code, or no longer a member".
+5. Unseal the member secret, then the entry, then the member list. Check root's
+   signature with the public key from the entry. The member must be active.
+6. Compare with what the device remembers (section 6).
+7. Unseal the saves block. For each record check the signature, the order, the
+   link to the record before, that the author was root or an editor at that
+   list number, that the time isn't after their end date, and that it isn't
+   more than a day in the future.
+8. The newest record must name this access block and this list number, and its
+   fingerprint must match the contents.
+9. Unseal the blocks. Decompress with memory growing as real data arrives,
+   never beyond N. Require one ordinary Zstandard frame without a dictionary.
+10. Check the SQLite marker and call `inforno_folio::image::decode`.
+
+Measured here on two cores: Argon2id 0.15 s, checking 512 signatures 21 ms,
+fingerprint of 64 MiB 0.10 s, encrypting 64 MiB in blocks 0.06 s. The browser
+will be slower and is measured in stage B. If the signatures take too long
+there, a device may skip records it has already checked.
+
+## 5 Changing members
+
+Common to every change: Inforno prepares everything in memory, makes a **new
+data key and a new editors' key**, raises the list number, signs the list and
+writes one complete file. On Desktop that is `atomic_write` as today: a
+temporary file beside the original, sync, rename. On the Web it is one
+IndexedDB transaction. There is no moment with half a change.
+
+If an editor is removed or becomes a reader, root's program also seals all
+secrets (section 8) again with the new editors' key.
+
+**In memory,** an unlocked Folio holds the member secret, data key, editors' key,
+access block and records, but no code. Root's session unseals the root store only
+while changing members. Everything is wiped when the Folio is locked. On the Web
+all of it stays in the encryption worker. **On disk** there is only ever the
+complete encrypted file.
+
+### 5.1 Add a member
+
+1. Root enters a name, a role and perhaps an end date.
+2. Inforno creates the member ID, member secret and access code, and runs
+   Argon2id once. The code is shown, not yet valid.
+3. "Done" writes the file. Only then does the code work.
+4. Root passes on the code. The app says once that a chat keeps messages.
+
+### 5.2 Remove a member
+
+1. Root presses "Remove" next to the name.
+2. Slot and entry disappear. The list keeps the name as a former member.
+3. The new data key is sealed for everyone who stays, using the root store.
+4. The file is written.
+
+Nobody else notices anything. Their codes and their saved codes keep working.
+
+### 5.3 Give a member a new code
+
+This is a real replacement: new member ID, new member secret, new code, and the
+old entry ends. So the old code opens nothing saved afterwards, even with an old
+copy. A member can't do this alone, because only root can sign the list.
+
+### 5.4 Root's own code
+
+There are two cases, and the app must keep them apart:
+
+- **Forgotten:** root opens the Folio with the recovery key and gets a new
+  code. Only the slot is replaced. The old code stops working for new versions.
+- **Someone else may have seen it:** the first case is **not enough**. With the
+  old code and an old copy, that person has root's member secret and through the
+  root store everyone else's. Only **new keys** help: a new container ID, new
+  secrets for everyone, a new code *and* a new recovery key, and new codes for
+  all members.
+
+If root is the only member, new keys cost nothing extra and are written in
+place. In a shared file they mean that everyone gets a new code. Changing root
+works the same way.
+
+### 5.5 What if…
+
+| Situation | Result |
+|---|---|
+| **Power fails while preparing** | Old file. The code that was shown is worthless, nothing else happened |
+| **…while writing the temporary file** | Old file. The leftover is removed at the next opening, as today |
+| **…after the rename** | New file, complete |
+| **Someone saved in the meantime** | Conflict, nothing is written. Inforno reads the newer file and applies the change to *its* list |
+| **Root changes members on two devices at once,** through a sync service | Two files with the same list number but different lists. Whichever device has seen one refuses the other. Root is shown both. Suggested result: whoever was removed in either stays removed, whoever was added in either is added. Number = higher one plus 1 |
+| **A removed member still has the Folio open** | Their save finds a changed file and stops, as today. The new file doesn't open for them. They read: "Your access to this Folio has ended. Your unsaved text is still here." They can save a plain copy |
+| **Another member has it open** | Their session takes the new access block from the newer file, after checking root's signature, and gets the new data key. It never writes an older list. This replaces `adopt_slots` and `replaced` |
+| **An end date passes** | Later saves by this member are refused by all others. They can still read until root's Inforno next saves: it then removes them and says so in a notice |
+
+An end date is strict for saving and only a request for reading, until root's
+program has made a new data key. A late save can't be backdated once anyone
+else has saved after the end date, because times never go backwards.
+
+## 6 What a device remembers
+
+For each container ID: the highest list number and its fingerprint, the newest
+record it has seen, and the title. No key and no code. On Desktop this is a
+small file in Inforno's data folder, on the Web an IndexedDB record.
+
+| The file has… | Inforno… |
+|---|---|
+| the same or a newer list, and the known record | opens normally |
+| an older list, or a different one with the same number | refuses to save into it: "This file has an older member list than you have already seen." Reading is allowed, in case it is needed |
+| the same list, but the newest known save is missing | opens it read-only and says since when versions differ. "Continue from this version" is offered, because restoring a backup is normal |
+| a known record that is older than its 512 records | compares only the numbers |
+
+**It can** notice an old or forged version on a device that has seen the newer
+one. **It can't** help on a new device, after the browser data was cleared, or
+if every device was offline during the removal.
+
+### The record of saved codes needs a new version
+
+One change covers both open wishes: files in the new format, and saving
+whichever credential was typed.
+
+- `inforno_core::device_unlock` gets record format 2: container ID → locator,
+  kind (`code` or `recovery`), credential, title, limit.
+- The **locator** replaces the salt. If a slot in the file has it, the saved
+  credential fits. Otherwise ask, and never try it. This works for a recovery
+  key too, and after a member was removed.
+- Only what was typed is saved, never both. `AccessCode` and the refusal in
+  `is_recovery_key` go away.
+- The Web record gets the same locator, so it also knows without trying.
+- **Already saved codes** belong to `.rne` files, which nobody uses. The new
+  version deletes the old record instead of converting it.
+
+## 7 Collections and bookmarks
+
+A collection is an SQLite database with these tables. All parts are optional.
+The table names are a proposal.
+
+| Table | Contents |
+|---|---|
+| `rni_info` | Format number |
+| `rni_bookmark` | ID, kind (Folio, collection, group), Folio ID, title, parent group, position, pinned, time changed, time deleted |
+| `rni_place` | For a bookmark, one or more places to look, in order |
+| `rni_unit` | Folio ID, chat ID and message ID for each entry of the word index |
+| `rni_word` | FTS5 word index without the text itself |
+| `rni_indexed` | Which state of which Folio is in the index |
+| `rni_file` | ID, name, Folio ID, whole file as a blob, its `H` |
+
+### 7.1 `index.rni`
+
+- Inforno looks for `index.rni` first when it opens a folder. If there is none,
+  it lists the files and creates one with the first new Folio.
+- **The files count, not the index.** Where Inforno can read the folder, it adds
+  new files and greys out missing ones. If the index is lost or locked, the file
+  names are still there.
+- Automatically it adds only Folios from its own folder and below. Everything
+  else is added by hand. In a shared folder a remark says that everyone with the
+  folder will see it.
+- A bookmark never opens by itself and gives no permission. In a Realm, only
+  `realm2.yml` counts, and `index.rni` isn't visible there.
+- If two devices change it, entries are combined one by one, and the later
+  change wins. That includes "conflicted copy" files and two files of the same
+  name in Google Drive.
+- It never holds access codes.
+
+### 7.2 How a place is stored
+
+**A path is only a hint. The Folio ID is what counts.** A project that was
+zipped, sent and unpacked on Windows still has to find its Folios.
+
+| Kind | Value | Works after moving the whole folder |
+|---|---|---|
+| `rel` | Path relative to the folder of the index | Yes |
+| `drive` | File ID in Google Drive | Only in the same Drive |
+
+Places that exist on only one computer, such as `/home/alex/notes.rno`, are
+never written into `index.rni`. They stay in the device's own list, because they
+mean nothing elsewhere and often contain a user name.
+
+**Rules for `rel`:**
+
+- Names are separated by `/`, on Windows too. No drive letter, no leading `/`,
+  no `\`, no `.` or `..`, no empty names.
+- Stored as UTF-8 in Unicode form NFC. macOS often delivers another form.
+- A path that breaks these rules is ignored and never followed.
+
+**How a Folio is found:**
+
+1. The exact path.
+2. The same path, ignoring upper and lower case and Unicode form, if exactly one
+   file matches.
+3. The Folio ID among the files in the folder of the index and below. For an
+   encrypted `.rni` that takes only its first 24 bytes. A plain `.rno` has to be
+   opened for it, so this happens only when a bookmark is missing, and in the
+   background.
+4. Found: correct the path. Not found: show it grey, and offer "Find…".
+
+If several files have the same ID, they are copies. Inforno lists them all and
+never picks one silently.
+
+| What can go wrong | What helps |
+|---|---|
+| Unpacked in another place or on another drive | `rel` starts at the index |
+| An unpacking tool garbles Cyrillic names | The convention has none. For other files: step 3, the Folio ID |
+| Windows doesn't allow `: ? * " < > \|`, names like `CON`, or a dot or space at the end | The naming convention (7.5) never produces them |
+| `Notes.rno` and `notes.rno` collide on Windows and macOS | The convention knows only lower case |
+| Very long paths on Windows | Names have at most 60 characters plus the ending |
+| Google Drive's file ID is lost | `rel` is tried first |
+| The index was left out of the ZIP | The files count: it is rebuilt from the folder |
+
+### 7.3 Word index
+
+- Whole words, found by their beginning, using SQLite's own FTS5. It is already
+  part of the SQLite in both Desktop and Web. It ignores upper and lower case in
+  Russian too.
+- Measured with 48 MiB of artificial text: 4.7 MiB, under 1 ms per search. An
+  index for any part of a word took 80 MiB, so it is rejected.
+- It is updated after a sitting, not at every autosave.
+- **A plain collection never holds words or titles of encrypted Folios.** A word
+  index gives away much of the text. Secrets are never indexed anywhere.
+- Text that is deleted for good also disappears from the index.
+- If two devices changed it, the newer file stays, and each device adds the
+  Folios again that it had changed itself.
+
+### 7.4 Files in a collection
+
+For sending, backup and automation. A `.rno` is stored uncompressed and opens
+about as fast as a separate file (0.4 ms instead of 0.3 ms for 1 MiB).
+
+- An encrypted `.rni` can itself be a file in a plain collection. It then keeps
+  its own members, but its name is visible.
+- SQLite limits one blob to about 1 GB by default. Larger Folios can't be put
+  into a collection.
+- Whoever receives a collection doesn't trust it: sizes are checked before
+  unpacking, names follow the rules above, and nothing runs by itself.
+- Not for daily work: every change would upload everything.
+
+### 7.5 File names
+
+One convention for all `.rno` and `.rni` files, and for folders that Inforno
+creates: **`a`–`z`, `0`–`9` and `_`, nothing else.** Words are separated by one
+underscore. No capitals, spaces or dashes. The free-form title is inside the
+Folio, so the name doesn't have to be pretty.
+
+Inforno makes the name from the first title, in this order:
+
+1. Lower case. Cyrillic is written in Latin letters: `ж` zh, `х` kh, `ц` ts, `ч`
+   ch, `ш` sh, `щ` shch, `ы` y, `й` y, `э` e, `ё` yo, `ю` yu, `я` ya, `ъ` and `ь`
+   nothing. Accents are dropped.
+2. Every other run of characters becomes one `_`. None at the start or end.
+3. At most 60 characters. If nothing is left, the name is `folio`.
+4. Names that Windows reserves get `_folio` added.
+5. If the name is taken, `_2`, `_3` and so on.
+
+| Title | File |
+|---|---|
+| Поездка в Ригу | `poezdka_v_rigu.rno` |
+| Щи да каша: рецепты №2 | `shchi_da_kasha_retsepty_2.rno` |
+| Kārlis & Žanna | `karlis_zanna.rno` |
+| Notes 2026-12-25 | `notes_2026_12_25.rno` |
+| 日記 | `folio.rno` |
+
+- Changing the title later doesn't rename the file.
+- **Files with other names still work.** They are listed and opened, and never
+  renamed on their own. In a save dialog Inforno suggests a name, but keeps what
+  the user types.
+- Until a device knows the title, `poezdka_v_rigu.rno` is shown as "Poezdka v
+  rigu". The title from `index.rni` or the first opening replaces it. A group for
+  a folder can have a title of its own in the index.
+- Desktop and Web share one function for this, with the table above as its test.
+  Today the Web's `fileName` keeps Cyrillic, capitals and dashes, and Desktop
+  adds `-new` to copies. Both change.
+
+## 8 New tables in a Folio
+
+**Not approved yet. I ask again before any change to the schema.** Existing
+tables stay as they are, and none of them points to a new one. Without these
+tables a Folio works as before, and it only gets one when it is needed. Current
+versions of Inforno already accept extra tables.
+
+| Table | Contents | Stage |
+|---|---|---|
+| `rno_setting` | Name and value: title, random Folio ID (`.rno` only, an `.rni` has its container ID), defaults for history | Folios |
+| `rno_secret` | ID, name, who can open it, sealed bytes | Secrets |
+| `rno_history` | ID, chat, message, old text, time, member ID | History |
+
+**Secrets.** An entry is sealed either with `K(editors' key, "RNI1/secret")`, for
+root and editors in an encrypted `.rni`, or for the public key of a named outside
+service such as a helper next to ComfyUI. The second kind works in a plain `.rno`
+too. The ID of the entry and of the Folio are part of the associated data, so an
+entry can't be moved unnoticed. The layout is fixed in that stage.
+
+**History.** Inforno writes it itself, without triggers, because the Web refuses
+Folios with unknown triggers on `rno_` tables. Off by default, switched on per
+Folio or chat, for 90 days or forever.
+
+## 9 Libraries
+
+| Crate | For | Version | Licence | Reviews | New? |
+|---|---|---|---|---|---|
+| `chacha20poly1305` | Encryption | 0.11.0 | Apache-2.0 or MIT | NCC Group 2020, an older version, no significant findings | In use |
+| `argon2` | Access codes | 0.6.0 | MIT or Apache-2.0 | None found | In use |
+| `zeroize`, `getrandom`, `bech32`, `bip39`, `zstd` | As today | – | – | – | In use |
+| **`ed25519-dalek`** | Signatures | 3.0.0 | BSD-3-Clause | Quarkslab 2019, an older version, only a brief look at this crate | Approved |
+| **`sha2`** | `H` | 0.11.3 | MIT or Apache-2.0 | None found | Approved |
+| **`hkdf`** | `K` | 0.13.0 | MIT or Apache-2.0 | None found | Approved |
+
+- All three are maintained, and `cargo` offers these as current versions. The
+  root lockfile already contains `sha2` 0.11, `hkdf` 0.13 and `ed25519-dalek`
+  2.2 through other crates. For the Web lockfile they are new.
+- `ed25519-dalek` before 2.0 had a flaw (RUSTSEC-2022-0093) that could reveal a
+  private key if someone passed the wrong public key. Since 2.0 that isn't
+  possible in the normal interface. We always derive the public key ourselves.
+- 3.0.0 is a new major version. If you prefer the one that is already in the
+  lockfile, 2.2 does the same job but uses the older `sha2` 0.10.
+- **Size on the Web:** about 14 KB more download for the encryption module
+  (compressed, measured with a small test module). With the option `fast` it
+  would be 49 KB, so I'd leave that off.
+
+**Not needed now: encryption for public keys.** It is needed later for sealed
+messages to services, bundles for other machines, and a recovery key per Realm.
+It should then be the hybrid of X25519 and ML-KEM-768. Its standard for HPKE is
+still a draft (`draft-ietf-hpke-pq-05`, July 2026), and the Rust crate `x-wing`
+is at 0.1.1. Waiting costs nothing, because slot kinds can be added without a
+new format version.
+
+## 10 How the app looks
+
+**No locks.** Lists, tabs and window titles look the same for encrypted and
+plain Folios. The 🔒 in lists and status, the badge on the Web and the separate
+"Lock" button in its bar go away. Whether a Folio is encrypted appears only in
+"About this file…", and as a remark when saving a copy or sending. This helps
+with screenshots and screen sharing, not against someone who has the file.
+
+```text
+Who can access this file?
+
+  Alex        root                             you
+  Boris       editor                           [New code…] [Remove]
+  Vera        reader                           [New code…] [Remove]
+  Eva         editor   until 31 March 2027     [New code…] [Remove]
+
+  Remove works from the next save on. They keep the versions they have.
+  They also keep access to the shared folder. Remove them there too.
+
+  [Add someone…]          Last saves ▸          [New keys for everyone…]
+```
+
+No confirmation popups. The remarks stand next to the buttons.
+
+| Place | English | Russian (Desktop) |
+|---|---|---|
+| Menu | Who can access this file? | Кто имеет доступ к файлу? |
+| Menu | About this file… | Об этом файле… |
+| Roles | root · editor · reader | главный · редактор · читатель |
+| Button | Add someone… | Добавить участника… |
+| After adding | This code is shown once. Pass it on safely: chats keep messages. | Код показывается один раз. Передайте его надёжным способом: переписка сохраняется в чатах. |
+| Next to Remove | Works from the next save on. They keep the versions they have. | Действует со следующего сохранения. Прежние версии у участника останутся. |
+| Next to Remove | They also keep access to the shared folder. Remove them there too. | Доступ к общей папке у участника тоже останется. Закройте его отдельно. |
+| After removing an editor | They may have copied API keys. Replace those at the provider. | Редактор мог скопировать API-ключи. Замените их у провайдера. |
+| Button | New code… | Новый код… |
+| Root's code | I forgot my code | Я забыл(а) код |
+| Root's code | Someone may have seen my code | Мой код мог увидеть кто-то ещё |
+| Next to New keys | Everyone needs a new code. The old file still opens with the old ones, so delete it. | Всем понадобятся новые коды. Старый файл по-прежнему открывается старыми, поэтому удалите его. |
+| End date | Until… Saving stops on that day. Reading stops when root next saves. | До… Сохранение прекратится в этот день, чтение — после следующего сохранения главным участником. |
+| Error | Wrong code, or you are no longer a member of this Folio. | Неверный код, или у вас больше нет доступа к этому Фолианту. |
+| Error | Your access to this Folio has ended. Your unsaved text is still here. | Ваш доступ к этому Фолианту закончился. Несохранённый текст остался здесь. |
+| Error | This file has an older member list than you have already seen. Someone may have put back an old copy. | В этом файле более старый список участников, чем вы уже видели. Возможно, кто-то вернул старую копию. |
+| Error | This version was saved by someone who may only read. | Эту версию сохранил участник, которому разрешено только чтение. |
+| Error | A version you saw on {date} is missing here. | Здесь нет версии от {date}, которую вы уже видели. |
+| Reader | You can read this Folio, but not save it. Save a copy to edit it. | Вы можете читать этот Фолиант, но не сохранять. Чтобы редактировать, сохраните копию. |
+| Sending | Not encrypted. Anyone who gets this file can read it. | Файл не зашифрован. Его сможет прочитать любой, кто его получит. |
+
+The Web uses the same texts with «фолио» instead of «Фолиант»: «к этому фолио»,
+«этот фолио».
+
+## 11 Rejected alternatives
+
+| Idea | Why not |
+|---|---|
+| **A key pair per member** (HPKE, `age`) | Not needed while only root manages members, and weaker against future quantum computers unless ML-KEM is added. See section 1 |
+| **Several owners, a tree of members** | Simplified with you: one root and a flat list |
+| **Several data keys for hidden chats** | Too complex. Use a second Folio |
+| **One salt per member** | Up to 64 Argon2id runs per unlock. With one salt, a thief can test each guess against all members at once. A code has 70 random bits. 64 members lower that to 64 bits, each guess with a full Argon2id run, which is acceptable |
+| **A MAC instead of signatures** | Whoever can check a MAC can also make one, so readers could write |
+| **Without locators, trying every slot** | Works too, but one ciphertext could then be made to fit several keys |
+| **A chain without the list of records** | If several saves happened in between, a device couldn't tell a newer version from a branch |
+| **A real blockchain** | Agreement between computers needs a network. Here people decide |
+| **SQLCipher or page encryption** | It protects single pages, not the state of the whole file, and adds a large dependency to the Web |
+| **Saving only changed blocks** | Dropped with you. The layout doesn't prevent it later: blocks are already separate |
+| **A plain format with its own small file system** | SQLite already does this |
+| **Passing on the root role** | The old root could always sign another list from an old copy. New keys are more honest |
+
+## 12 Tests
+
+A throwaway model in Python (libsodium, libargon2) of the layout above passes 29
+checks. It isn't part of the repository. In stage B it becomes the independent
+reader.
+
+| Required test | In the model |
+|---|---|
+| Removed member with code, member secret, old data key and old copies opens nothing newer | Passed |
+| Removed member builds a valid-looking file | Refused by every device that has seen the removal. **Accepted by a new device,** see section 2, point 4 |
+| Removed member makes himself root | Refused |
+| Reader saves, or swaps contents under a genuine record | Refused |
+| Editor changes the member list; old list with new contents | Refused |
+| Saving after the end date, backdated too; a clock far ahead | Refused |
+| Two people save at once; root changes the list on two devices | Noticed |
+| 372 changed bits; 700 truncated files; a claimed size of 1 EiB | Refused. The truncated and oversized files before Argon2id ran |
+| One Argon2id run per unlock, none with the recovery key | Passed |
+| A removed member still has the Folio open | **Not tested,** stage C |
+| Removal interrupted at every step | **Not tested,** stages C and D |
+
+Your second test can't hold for *every* member, only for devices that have seen
+the removal. I'd word it that way. The test that version 1 files still open and
+save is dropped together with `.rne`.
+
+## 13 Stages
+
+- **B. Codec:** the crate, renamed from `inforno_rne`, test vectors, independent
+  reader in Python, measurements in the browser.
+- **C. Desktop and Web open and save** `.rni` with one member. `.rne` goes away.
+- **D. Members,** then one-click unlock and "Remember on this device".
+- **Outside review,** before RC1.
+- Later: collections, secrets, history, `autorno`.
+
+`.rne` is dropped without conversion, since nobody uses it.
+
+## 14 Open points
+
+**Decided by Alex**
+
+1. `ed25519-dalek`, `sha2` and `hkdf` may be added.
+2. Only root gives members a new code (5.3). In the simplest case root is the only
+   user. An organization needs someone in charge anyway.
+3. Nothing from `.rne` is kept: no files, no saved codes.
+4. The recovery key starts with `rnikey1`.
+5. File names follow 7.5.
+
+**For an outside reviewer**
+
+1. Is the path from code to member secret to entry to data key sound, with one
+   salt for the file and the locator as commitment?
+2. Does anything visible (member tags, locators, lengths) reveal more than
+   section 2 says?
+3. Is it enough that a member trusts root's public key only through their own
+   entry?
+4. Can a reader or removed editor combine genuine parts of different versions
+   into a file that passes section 4?
+5. Is replacing the newest record within a session safe for the check in
+   section 6?
+6. Is there a better answer to the forged old copy without a server?
