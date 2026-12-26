@@ -1,11 +1,12 @@
 //! The search field over the chat list, and the tab with what it found. Both
 //! apps show them as they are here.
 
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 use inforno_folio::search::{Search, SearchScope};
 use rust_i18n::t;
 
+use crate::chat_tree::{chat_path, shown_title};
 use crate::host::ChatHost;
 use crate::search_highlight::{ChatHighlight, snippet_job};
 use crate::split_button::SplitButton;
@@ -55,11 +56,15 @@ pub fn results_pane(
     let mut open = None;
     ui.heading(t!("search_results", query = search.query));
     ui.separator();
+    let places: HashMap<i64, usize> = view.db_chats.iter().enumerate().map(|(i, c)| (c.id, i)).collect();
     egui::ScrollArea::vertical().id_salt("search_scroll").show(ui, |ui| {
         for result in &search.results {
             ui.group(|ui| {
-                // A chat without a title still needs something to click
-                let title = if result.chat_title.is_empty() { "…" } else { result.chat_title.as_str() };
+                let path = places.get(&result.chat_id).map(|&i| chat_path(&view.db_chats, i));
+                if let Some(path) = path.filter(|path| !path.is_empty()) {
+                    ui.weak(path);
+                }
+                let title = shown_title(&result.chat_title);
                 // As wide as the title, but no wider than the tab
                 let font = egui::TextStyle::Button.resolve(ui.style());
                 let text = ui.painter().layout_no_wrap(title.to_owned(), font, egui::Color32::TRANSPARENT);

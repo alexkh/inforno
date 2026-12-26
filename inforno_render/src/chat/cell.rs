@@ -21,9 +21,17 @@ use super::{ChatActions, ChatMsgUi, RenderCtx};
 // --- Layout helpers ---
 
 /// Width of every notebook cell: the pane width minus the chat view's
-/// padding, capped by the user's max message width.
+/// padding, capped by the user's max message width. In a narrow pane, as on a
+/// phone, it takes all there is, so that its right side isn't cut off.
 fn cell_width(ctx: &RenderCtx) -> f32 {
-    (ctx.total_width - 40.0).max(400.0).min(ctx.max_msg_width)
+    let least = ctx.total_width.clamp(240.0, 400.0);
+    (ctx.total_width - 40.0).max(least).min(ctx.max_msg_width)
+}
+
+/// Width of what is in a cell. Text may push a wide cell's frame a little to the
+/// right, but a narrow pane has no room for that.
+fn content_width(ui: &egui::Ui, max_w: f32) -> f32 {
+    if max_w < 400.0 { max_w.min(ui.available_width()) } else { max_w }
 }
 
 /// A left-aligned row at most `max_w` wide that claims the rest of the line.
@@ -208,7 +216,7 @@ pub(super) fn render_welcome(
                 ui.label(RichText::new(rust_i18n::t!("welcome_cell")).color(color).small());
             });
             ui.add_space(5.0);
-            render_msg_content(ui, ctx, actions, &fake_msg, fake_msg_ui, max_w as usize);
+            render_msg_content(ui, ctx, actions, &fake_msg, fake_msg_ui, content_width(ui, max_w) as usize);
         });
     });
 }
@@ -302,7 +310,7 @@ pub(super) fn render_note_cell(
                 );
             } else {
                 ui.add_space(5.0);
-                render_msg_content(ui, ctx, actions, msg, msg_ui, max_w as usize);
+                render_msg_content(ui, ctx, actions, msg, msg_ui, content_width(ui, max_w) as usize);
             }
         });
     });
@@ -327,7 +335,7 @@ fn render_note_editor(
         .with_rows(num_lines + 1)
         .vscroll(false)
         .v_auto_shrink(true) // Uncap height to display full text
-        .desired_width(max_w);
+        .desired_width(content_width(ui, max_w));
     let out = show_padded_editor(ui, editor, note_content);
     let response = &out.output.response;
 

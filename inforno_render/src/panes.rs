@@ -648,6 +648,7 @@ pub fn spawn_in_right_pane(view: &mut ChatView, new_pane: Pane) -> egui_tiles::T
 // --- PUBLIC API WRAPPERS ---
 
 pub fn open_chat_in_tab(view: &mut ChatView, chat_id: i64) {
+    view.folding.shown = None; // show it in the list, even if it's active already
     // If already open, just focus it
     let mut found_tile_id = None;
     for (tile_id, tile) in view.pane_tree.tiles.iter() {
@@ -683,6 +684,7 @@ pub fn open_chat_in_tab(view: &mut ChatView, chat_id: i64) {
 }
 
 pub fn open_chat_in_right_pane(view: &mut ChatView, chat_id: i64) {
+    view.folding.shown = None;
     spawn_in_right_pane(view, Pane::Chat { chat_id });
     view.active_chat_id = Some(chat_id);
 }

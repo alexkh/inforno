@@ -216,15 +216,20 @@ pub fn table_exists(conn: &Connection, table_name: &str) -> rusqlite::Result<boo
     Ok(count > 0)
 }
 
-/// Saves `chat` as a new chat, with its talkers, all or nothing. Sets the
-/// ids of the chat and its talkers.
+/// Saves `chat` as a new chat, with its talkers, all or nothing: under its
+/// `parent`, or at the top level if that chat is gone. Sets the ids of the
+/// chat and its talkers.
 pub fn mk_chat(conn: &Connection, chat: &mut Chat) -> rusqlite::Result<()> {
     // Clean title to ensure no newlines are saved
     chat.title = chat.title.split('\n').next().unwrap_or(&chat.title).trim().to_string();
     let id = new_id();
 
     atomic(conn, || {
-        conn.execute("INSERT INTO rno_chat (id, title) VALUES (?1, ?2)", params![id, chat.title])?;
+        conn.execute(
+            "INSERT INTO rno_chat (id, title, parent)
+             VALUES (?1, ?2, (SELECT id FROM rno_chat WHERE id = ?3))",
+            params![id, chat.title, chat.parent],
+        )?;
         for talker in &mut chat.talkers {
             mk_talker(conn, id, talker)?;
         }
@@ -792,21 +797,61 @@ pub fn convert_cell_to_assistant(conn: &Connection, chat_id: i64, msg_id: i64) -
     })
 }
 
+/// Every chat, followed by the chats under it. On each level the pinned ones
+/// come first, then the newest.
 pub fn fetch_chat_titles(conn: &Connection) -> rusqlite::Result<Vec<DbChat>> {
-    // Top-level chats only (the side panel isn't a tree yet), pinned first.
     let mut stmt = conn.prepare(
-        "select id, title, ts_created from rno_chat where parent is null
+        "select id, coalesce(title, ''), parent from rno_chat
         order by pinned desc, ts_created desc, id desc"
     )?;
-
-    let chat_iter = stmt.query_map([], |row| {
-        Ok(DbChat {
-            id: row.get(0)?,
-            title: row.get(1)?,
-        })
+    let chats = stmt.query_map([], |row| {
+        Ok(DbChat { id: row.get(0)?, title: row.get(1)?, parent: row.get(2)?, depth: 0 })
     })?;
+    Ok(tree_order(chats.collect::<rusqlite::Result<_>>()?))
+}
 
-    chat_iter.collect()
+/// Puts `chats` in tree order and fills in their `depth`.
+fn tree_order(chats: Vec<DbChat>) -> Vec<DbChat> {
+    let places: HashMap<i64, usize> = chats.iter().enumerate().map(|(i, c)| (c.id, i)).collect();
+    let parents: Vec<Option<usize>> =
+        chats.iter().map(|c| c.parent.and_then(|id| places.get(&id).copied())).collect();
+    // Backwards, because `place` takes the last one first.
+    let mut under = vec![Vec::new(); chats.len()];
+    let mut top = Vec::new();
+    for (i, parent) in parents.iter().enumerate().rev() {
+        match parent {
+            Some(parent) => under[*parent].push(i),
+            None => top.push((i, 0)),
+        }
+    }
+
+    let mut order = Vec::with_capacity(chats.len());
+    let mut placed = vec![false; chats.len()];
+    let mut place = |mut next: Vec<(usize, usize)>, placed: &mut Vec<bool>| {
+        while let Some((i, depth)) = next.pop() {
+            if !std::mem::replace(&mut placed[i], true) {
+                order.push((i, depth));
+                next.extend(under[i].iter().map(|&child| (child, depth + 1)));
+            }
+        }
+    };
+    place(top, &mut placed);
+    // `set_chat_parent` refuses circles, but another program may have made
+    // one. Start at one of its chats, so that none is missing from the list.
+    for mut i in 0..chats.len() {
+        if !placed[i] {
+            let mut seen = std::collections::HashSet::new();
+            while seen.insert(i) {
+                i = parents[i].unwrap_or(i);
+            }
+            place(vec![(i, 0)], &mut placed);
+        }
+    }
+
+    let mut chats: Vec<_> = chats.into_iter().map(Some).collect();
+    order.into_iter()
+        .filter_map(|(i, depth)| chats[i].take().map(|chat| DbChat { depth, ..chat }))
+        .collect()
 }
 
 pub fn fetch_chat(conn: &Connection, chat_id: i64, presets: &ModelPresets)
@@ -816,7 +861,7 @@ pub fn fetch_chat(conn: &Connection, chat_id: i64, presets: &ModelPresets)
     // ---------------------------------------------------------
     // We do this first so we fail fast if the chat_id doesn't exist.
     let title: String = conn.query_row(
-        "SELECT title FROM rno_chat WHERE id = ?1",
+        "SELECT coalesce(title, '') FROM rno_chat WHERE id = ?1",
         [chat_id],
         |row| row.get(0),
     )?;
@@ -904,6 +949,7 @@ pub fn fetch_chat(conn: &Connection, chat_id: i64, presets: &ModelPresets)
     Ok(Chat {
         id: chat_id,
         title,
+        parent: None,
         msg_pool,
         talkers,
         draft_note: String::new(),
@@ -1705,10 +1751,67 @@ talker_ind | name            | messages
         assert!(!set_chat_parent(&conn, a.id, Some(a.id)).unwrap());
         assert!(set_chat_parent(&conn, c.id, None).unwrap());
         assert!(set_chat_parent(&conn, a.id, Some(c.id)).unwrap());
-        // Only top-level chats are listed, pinned first.
-        set_chat_pinned(&conn, c.id, true).unwrap();
-        let titles: Vec<i64> = fetch_chat_titles(&conn).unwrap().iter().map(|c| c.id).collect();
-        assert_eq!(titles, vec![c.id]);
+        assert_eq!(tree(&conn), vec![(c.id, 0), (a.id, 1), (b.id, 2)]);
+    }
+
+    fn tree(conn: &Connection) -> Vec<(i64, usize)> {
+        fetch_chat_titles(conn).unwrap().iter().map(|c| (c.id, c.depth)).collect()
+    }
+
+    #[test]
+    fn chats_are_listed_as_a_tree() {
+        let conn = setup_db();
+        let ids: Vec<i64> = (0..7).map(|_| saved_chat(&conn).id).collect();
+        let put = |chat: usize, parent: usize| assert!(set_chat_parent(&conn, ids[chat], Some(ids[parent])).unwrap());
+        (put(1, 0), put(2, 0), put(3, 1), put(4, 1), put(6, 5));
+        // The newest first, on every level.
+        let expected = [(5, 0), (6, 1), (0, 0), (2, 1), (1, 1), (4, 2), (3, 2)];
+        assert_eq!(tree(&conn), expected.map(|(i, depth)| (ids[i], depth)));
+        // Pinned ones come before that, also among the chats under another.
+        set_chat_pinned(&conn, ids[0], true).unwrap();
+        set_chat_pinned(&conn, ids[3], true).unwrap();
+        let expected = [(0, 0), (2, 1), (1, 1), (3, 2), (4, 2), (5, 0), (6, 1)];
+        assert_eq!(tree(&conn), expected.map(|(i, depth)| (ids[i], depth)));
+
+        // A new chat goes under its parent, or to the top if that is gone.
+        let mut under = Chat { parent: Some(ids[6]), ..Chat::default() };
+        mk_chat(&conn, &mut under).unwrap();
+        assert!(tree(&conn).contains(&(under.id, 2)));
+        let mut orphan = Chat { parent: Some(1), ..Chat::default() };
+        mk_chat(&conn, &mut orphan).unwrap();
+        assert!(tree(&conn).contains(&(orphan.id, 0)));
+
+        // What another program can leave behind: no title, a parent that isn't
+        // there, and a circle with a chat under it.
+        conn.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+        let set = |sql: &str, chat: i64| conn.execute(sql, [chat]).unwrap();
+        set("UPDATE rno_chat SET title = NULL WHERE id = ?1", ids[2]);
+        set("UPDATE rno_chat SET parent = 1 WHERE id = ?1", ids[5]);
+        conn.execute("UPDATE rno_chat SET parent = ?1 WHERE id = ?2", [ids[3], ids[0]]).unwrap();
+        let listed = tree(&conn);
+        assert_eq!(listed.len(), 9);
+        assert!(listed.contains(&(ids[5], 0)));
+        let start = listed.iter().position(|(id, _)| [ids[0], ids[1], ids[3]].contains(id)).unwrap();
+        assert_eq!(listed[start].1, 0, "a circle starts at one of its own chats");
+        assert_eq!(delete_chat(&conn, listed[start].0).unwrap().chats.len(), 5);
+        assert_eq!(fetch_chat(&conn, ids[5], &ModelPresets::default()).unwrap().title, "Unnamed Chat");
+    }
+
+    #[test]
+    fn a_large_tree_is_listed_quickly() {
+        let conn = setup_db();
+        let tx = conn.unchecked_transaction().unwrap();
+        // Half of it in one chain, which must not exhaust the stack either.
+        for id in 1..=20_000i64 {
+            let parent = if id <= 10_000 { (id > 1).then_some(id - 1) } else { Some(id - 10_000) };
+            tx.execute("INSERT INTO rno_chat (id, parent, title) VALUES (?1, ?2, 'x')", params![id, parent]).unwrap();
+        }
+        tx.commit().unwrap();
+        let start = std::time::Instant::now();
+        let listed = tree(&conn);
+        assert!(start.elapsed().as_millis() < 500, "{:?}", start.elapsed());
+        assert_eq!((listed.len(), listed[0]), (20_000, (1, 0)));
+        assert_eq!(listed.iter().map(|c| c.1).max(), Some(10_000));
     }
 
     #[test]

@@ -267,7 +267,8 @@ bindings for SQLite. Keep `rusqlite/wasm-bindgen` there. The root lockfile
 still serves the desktop. The web app uses the shared Folio schema in
 memory and the same chat view, panes and cell editor. The app saves complete
 SQLite images in IndexedDB on this origin, including drafts after a 450 ms
-pause. Reloading restores the last selected Folio. The two optional font
+pause. Reloading restores the last selected Folio and, if it isn't encrypted,
+the chat that was open. The two optional font
 switches and the theme preference use localStorage.
 Choose **Theme** in the header or the compact menu. **System** follows
 the OS by default. **Light** and **Dark** override it across tabs on this
@@ -285,7 +286,8 @@ On screens up to 860 px wide, a ☰ button in the header opens the
 Folios, download, lock, encryption, language, font and privacy controls
 as one scrollable list. The bar below keeps the Folio name, its status
 and **Save a copy**. The controls are moved, not copied, and return to the
-bars when the window widens.
+bars when the window widens. Below 600 px the notes take the whole width, and
+**☰ Chats** opens the chat list over them.
 
 Each save checks the revision and updates the image in one transaction.
 If a different tab saved first, choose **Save a copy** to keep both
@@ -393,6 +395,11 @@ themes, on a wide screen and on a 360 px one. It also checks that a locked Folio
 shows nothing of an earlier search. Look at its screenshots too, because a count
 can't tell whether the right word is marked.
 
+The chat tree test clicks at fixed places too, but reads the result from the
+stored Folio. It unfolds, moves and deletes branches, opens a sub-chat, reloads
+the page, tries read-only history, locks an encrypted Folio, and uses the list on
+a 360 px screen.
+
 The native tests pause an isolated writer after sync and before rename.
 They test a killed process, concurrent edits, Save As and cleanup while a
 writer is active. A process kill does not simulate power loss. The pause
@@ -422,9 +429,11 @@ their notes. Inspect the screenshots for wording, focus, layout and
 credential masking. The coordinates depend on the window manager and UI
 scale. Changes in layout can require updating the driver.
 
-Three more tests run the same way. Use their names after `--test`, one at a
+Four more tests run the same way. Use their names after `--test`, one at a
 time, because each needs the display to itself:
 
+- `chat_tree_ui` makes sub-chats, locks the Folio, moves one to the top level and
+  deletes the rest.
 - `new_keys_ui` saves a copy with new keys, tries the old credentials on it
   and opens it with the new access code.
 - `one_click_ui` unlocks with one click, holds Enter after Lock, changes the

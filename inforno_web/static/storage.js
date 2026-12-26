@@ -93,6 +93,19 @@ export function write(db, meta, bytes) {
     });
 }
 
+// Remember which chat is open. The Folio didn't change, so its revision and
+// its date stay. If another tab has saved it, that tab's choice stays too.
+export function visit(db, meta, navigation) {
+    return transaction(db, ["folios"], "readwrite", store => {
+        const rows = store("folios");
+        const current = rows.get(meta.id);
+        current.onsuccess = () => {
+            const row = current.result;
+            if (row?.revision === meta.revision && row.kind !== "rne") rows.put({ ...row, navigation });
+        };
+    });
+}
+
 // Delete one browser copy, including any credential remembered for it.
 export function remove(db, id) {
     return transaction(db, ["folios", "images", "state"], "readwrite", store => {

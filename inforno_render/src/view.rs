@@ -7,19 +7,23 @@ use std::rc::Rc;
 use egui_commonmark::CommonMarkCache;
 use egui_tiles::TileId;
 use rusqlite::Connection;
+use rust_i18n::t;
 
 use inforno_folio::db::{fetch_chat, fetch_chat_titles, mod_chat_title};
 use inforno_folio::types::{Chat, DbChat, ModelPresets, load_model_presets};
 
 use crate::chat::{ChatMsgUi, MathCache};
-use crate::panes::{FloatingPane, Pane, ScorePlace};
+use crate::chat_tree::{Folding, shown_title};
+use crate::panes::{FloatingPane, Pane, ScorePlace, open_chat_in_tab};
 use crate::search_highlight::ChatHighlight;
 
 pub struct ChatView {
     /// The open Folio.
     pub db_conn: Connection,
-    /// Chat titles, for the side panel.
+    /// Every chat in the Folio, in tree order, for the side panel.
     pub db_chats: Vec<DbChat>,
+    /// Which of them are unfolded there.
+    pub folding: Folding,
     pub presets: ModelPresets,
     pub open_chats: HashMap<i64, Chat>,
     pub active_chat_id: Option<i64>,
@@ -93,6 +97,7 @@ impl ChatView {
         let view = Self {
             db_conn,
             db_chats,
+            folding: Folding::default(),
             presets,
             open_chats,
             active_chat_id,
@@ -146,6 +151,14 @@ impl ChatView {
         }
     }
 
+    /// Opens a new chat, as `open_new_chat` does, that will be under `parent`.
+    pub fn open_new_sub_chat(&mut self, parent: i64) {
+        let title = self.db_chats.iter().find(|c| c.id == parent).map_or("", |c| &c.title);
+        // Its tab says so until the first message gives it a title of its own.
+        let title = t!("new_chat_under", title = shown_title(title)).into_owned();
+        self.open_new_chat(Chat { title, parent: Some(parent), ..Default::default() }, false);
+    }
+
     /// Renames chat `chat_id` in the Folio and wherever it's shown.
     pub fn rename_chat(&mut self, chat_id: i64, title: &str) -> rusqlite::Result<()> {
         let title = title.split('\n').next().unwrap_or(title).trim();
@@ -159,13 +172,26 @@ impl ChatView {
         Ok(())
     }
 
-    /// Drops deleted chats from memory and from search results, and reloads
-    /// the side panel's list. If
-    /// the active chat went, an empty one takes its place.
-    pub fn forget_deleted_chats(&mut self, chats: &[i64]) {
+    /// Closes every tab and floating window that shows one of `chats`.
+    pub fn close_chats(&mut self, chats: &[i64]) {
+        let gone = |pane: &Pane| matches!(pane, Pane::Chat { chat_id } if chats.contains(chat_id));
+        let tiles: Vec<TileId> = self.pane_tree.tiles.iter()
+            .filter_map(|(id, tile)| matches!(tile, egui_tiles::Tile::Pane(pane) if gone(pane)).then_some(*id))
+            .collect();
+        for tile in tiles {
+            self.pane_tree.remove_recursively(tile);
+        }
+        self.floating_panes.retain(|f| !gone(&f.pane));
         for id in chats {
             self.open_chats.remove(id);
         }
+    }
+
+    /// Drops deleted chats from memory, from the tabs and from search
+    /// results, and reloads the side panel's list. If the active chat went, an
+    /// empty one takes its place.
+    pub fn forget_deleted_chats(&mut self, chats: &[i64]) {
+        self.close_chats(chats);
         let tabs = self.pane_tree.tiles.iter_mut().filter_map(|(_, tile)| match tile {
             egui_tiles::Tile::Pane(pane) => Some(pane),
             _ => None,
@@ -176,8 +202,9 @@ impl ChatView {
             }
         }
         if self.active_chat_id.is_some_and(|id| chats.contains(&id)) {
-            self.open_chats.insert(0, Chat::default());
-            self.active_chat_id = Some(0);
+            // A new chat that isn't saved yet keeps what was typed in it.
+            self.open_chats.entry(0).or_default();
+            open_chat_in_tab(self, 0);
         }
         self.reload_db_chats();
     }

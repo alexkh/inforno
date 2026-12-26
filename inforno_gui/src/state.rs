@@ -112,6 +112,8 @@ pub struct State {
     pub view: ChatView,
     pub chat_to_rename: Option<i64>,
     pub chat_rename_buffer: String,
+    /// "Move to…" on a chat, while its window is open.
+    pub chat_to_move: Option<inforno_render::chat_tree::MoveChat>,
     pub cache_conn: Option<rusqlite::Connection>, // connection to cache db
     pub show_key_manager: bool,
     pub show_preset_editor: bool,
@@ -503,6 +505,7 @@ impl State {
             view,
             chat_to_rename: None,
             chat_rename_buffer: String::new(),
+            chat_to_move: None,
             cache_conn,
             show_key_manager: false,
             show_preset_editor: false,

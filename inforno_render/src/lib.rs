@@ -6,6 +6,7 @@
 rust_i18n::i18n!("locales");
 
 pub mod chat;
+pub mod chat_tree;
 pub mod host;
 pub mod panes;
 pub mod score;

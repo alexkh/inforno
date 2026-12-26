@@ -163,6 +163,49 @@ fn browser_search() {
     assert!(std::process::Command::new("python3").arg(script).arg(dir.path()).status().unwrap().success());
 }
 
+/// Chats for `tree_test.py`: three levels, many under one, long titles, and a
+/// model's answer in a sub-chat.
+fn tree_fixture(path: &Path) {
+    let conn = db::connect_folio_db(path).unwrap();
+    let chat = |title: &str, parent: Option<i64>, role: MsgRole| {
+        let mut chat = Chat { title: title.into(), parent, ..Default::default() };
+        db::mk_chat(&conn, &mut chat).unwrap();
+        let mut msg = ChatMsg { msg_role: role, content: format!("In {title}."), ..Default::default() };
+        db::mk_msg(&conn, &mut msg).unwrap();
+        db::add_msg(&conn, chat.id, msg.id, &[chat.talkers[0].id, chat.talkers[1].id]).unwrap();
+        chat.id
+    };
+    let archive = chat("Archive", None, MsgRole::Cell);
+    chat("Old answers", Some(archive), MsgRole::Assistant);
+    let many = chat("Many", None, MsgRole::Cell);
+    (1..=60).for_each(|n| { chat(&format!("Number {n:02}"), Some(many), MsgRole::Cell); });
+    let long = "Очень длинное название чата, которое не помещается на экране телефона";
+    (0..6).fold(None, |above, _| Some(chat(long, above, MsgRole::Cell)));
+    chat("Work", None, MsgRole::Cell);
+    let trips = chat("Trips", None, MsgRole::Cell);
+    let riga = chat("Riga", Some(trips), MsgRole::Cell);
+    chat("Hotel", Some(riga), MsgRole::Cell);
+}
+
+#[test]
+#[ignore = "requires the web release build, Python Playwright and a browser"]
+fn browser_chat_tree() {
+    use db::protected::{self, Protected};
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    tree_fixture(&path("Tree.rno"));
+    let pending = protected::new_credentials().unwrap();
+    fs::write(path("code.txt"), &**pending.secrets.code.as_ref().unwrap()).unwrap();
+    let mut conn = protected::memory_copy(&mut db::connect_folio_db(&path("Tree.rno")).unwrap()).unwrap();
+    Protected::create(&path("Secret.rne"), pending, &mut conn).unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../inforno_web/tree_test.py");
+    assert!(std::process::Command::new("python3").arg(script).arg(dir.path()).status().unwrap().success());
+    let code = fs::read_to_string(path("code.txt")).unwrap();
+    let (moved, _) = Protected::open(&path("moved.rne"), &code).unwrap();
+    let above = rows(&moved, "SELECT p.title FROM rno_chat c JOIN rno_chat p ON c.parent = p.id WHERE c.title = 'Work'");
+    assert_eq!(above, vec![vec![Value::Text("Trips".into())]]);
+}
+
 #[test]
 #[ignore = "requires the web release build, Python Playwright and a browser"]
 fn browser_encrypted_folios() {

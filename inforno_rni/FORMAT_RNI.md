@@ -1,7 +1,7 @@
-# The .rni container — design draft (stage A)
+# The .rni container — design (stage A)
 
-Draft for Alex. No code exists yet. Nothing here is final until it has been
-approved and someone outside the project has reviewed it. `FORMAT.md` still
+Alex has approved this design. No code exists yet. Someone outside the project
+reviews it before RC1, and that may still change details. `FORMAT.md` still
 describes what the program does today.
 
 **Contents:** 1 Overview · 2 What it protects · 3 Encrypted layout ·

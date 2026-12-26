@@ -1,7 +1,7 @@
 use inforno_core::{common::Chat, db::{delete_chat, export_chat_to_markdown, plan_delete_chat, DeleteChatReport}};
 use crate::state::State;
 use rust_i18n::t;
-use inforno_render::split_button::SplitButton;
+use inforno_render::{chat_tree::{MoveChat, shown_title}, split_button::SplitButton};
 
 pub fn ui_side_panel(ui: &mut egui::Ui, state: &mut State) {
     // Testing aid: NOSIDE=1 skips the side panel entirely (like NOCHAT)
@@ -10,7 +10,7 @@ pub fn ui_side_panel(ui: &mut egui::Ui, state: &mut State) {
     }
     egui::Panel::left("panel").show(ui, |ui| {
         // Disable main UI if a modal/rename is open to force focus
-        if state.is_modal_open || state.chat_to_rename.is_some() || state.delete_chat_window.is_some() {
+        if state.is_modal_open || state.chat_to_rename.is_some() || state.chat_to_move.is_some() || state.delete_chat_window.is_some() {
             ui.disable();
         }
         egui::ScrollArea::vertical().show(ui, |ui| {
@@ -62,6 +62,7 @@ pub fn ui_side_panel(ui: &mut egui::Ui, state: &mut State) {
                     let active_id = state.view.active_chat_id.unwrap_or(0);
                     let mut template = state.view.open_chats.get(&active_id).cloned().unwrap_or_default();
                     template.title = "Unnamed Chat".to_string();
+                    template.parent = None;
                     template.msg_pool.clear();
                     for talker in &mut template.talkers {
                         talker.id = 0;
@@ -83,6 +84,7 @@ pub fn ui_side_panel(ui: &mut egui::Ui, state: &mut State) {
                     let mut template = state.view.open_chats.get(&active_id).cloned().unwrap_or_default();
                     extract_prompts(&template, &mut state.bottom_panel_state, &state.project_root);
                     template.title = "Unnamed Chat".to_string();
+                    template.parent = None;
                     template.msg_pool.clear();
                     for talker in &mut template.talkers {
                         talker.id = 0;
@@ -98,9 +100,14 @@ pub fn ui_side_panel(ui: &mut egui::Ui, state: &mut State) {
             let mut clicked_chat_id = None; // 1. Create a temporary holder
             let mut right_clicked_chat_id: Option<i64> = None; // track right arrow clicks
 
-            // Iterate through chats
-            for db_chat in &mut state.view.db_chats {
-                ui.horizontal_top(|ui| {
+            let mut toggled: Option<i64> = None;
+            let mut new_under: Option<i64> = None;
+            let mut menu_opened = false;
+
+            // The rows of the tree that aren't folded away
+            for row in state.view.tree_rows() {
+                let db_chat = &state.view.db_chats[row.index];
+                let line = ui.horizontal_top(|ui| {
                     ui.set_max_height(20.0);
                     ui.spacing_mut().item_spacing.x = 2.0;
 
@@ -108,6 +115,11 @@ pub fn ui_side_panel(ui: &mut egui::Ui, state: &mut State) {
 
                     // ONE layout. Right-to-Left.
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+
+                        // 0. The indentation, and the triangle that folds
+                        if row.toggle(ui, 20.0) {
+                            toggled = Some(db_chat.id);
+                        }
 
                         // 1. Gather Pane Badges
                         let mut prefixes = String::new();
@@ -117,7 +129,7 @@ pub fn ui_side_panel(ui: &mut egui::Ui, state: &mut State) {
                             }
                         }
 
-                        let raw_title = db_chat.title.split('\n').next().unwrap_or(&db_chat.title).trim();
+                        let raw_title = shown_title(&db_chat.title);
 
                         // 2. The Unified Split Button
                         // We pass the full available width to our custom component, which handles the hover split automatically.
@@ -145,6 +157,7 @@ pub fn ui_side_panel(ui: &mut egui::Ui, state: &mut State) {
 
                         // 3. Wrench Menu Logic (Bound perfectly to the left tool region)
                         if let Some(left_resp) = btn_resp.left_response {
+                            menu_opened |= left_resp.clicked();
                             let popup_id = ui.make_persistent_id(format!("wrench_menu_{}", db_chat.id));
 
                             egui::Popup::from_toggle_button_response(&left_resp)
@@ -159,6 +172,15 @@ pub fn ui_side_panel(ui: &mut egui::Ui, state: &mut State) {
                                     if ui.add(egui::Button::new(egui::RichText::new(t!("rename_chat_btn"))).frame(false)).on_hover_text(egui::RichText::new(t!("rename_chat_tooltip")).heading()).clicked() {
                                         state.chat_to_rename = Some(db_chat.id);
                                         state.chat_rename_buffer = db_chat.title.split('\n').next().unwrap_or(&db_chat.title).trim().to_string();
+                                        ui.close();
+                                    }
+
+                                    if ui.add(egui::Button::new(t!("new_sub_chat_btn")).frame(false)).clicked() {
+                                        new_under = Some(db_chat.id);
+                                        ui.close();
+                                    }
+                                    if ui.add(egui::Button::new(t!("move_chat_btn")).frame(false)).clicked() {
+                                        state.chat_to_move = Some(MoveChat::new(db_chat.id));
                                         ui.close();
                                     }
 
@@ -212,35 +234,47 @@ pub fn ui_side_panel(ui: &mut egui::Ui, state: &mut State) {
                                     ui.separator();
 
                                     let error_color = ui.visuals().error_fg_color;
-                                    if ui.add(egui::Button::new(egui::RichText::new("Delete…").color(error_color)).frame(false))
-                                        .on_hover_text(egui::RichText::new(
-                                            "Delete this chat and the chats under it, with the messages no other chat uses. Shows what goes and what stays first, then what it did."
-                                        ).heading().color(error_color))
+                                    if ui.add(egui::Button::new(egui::RichText::new(t!("delete_chat_ask_btn")).color(error_color)).frame(false))
+                                        .on_hover_text(egui::RichText::new(t!("delete_chat_ask_tooltip")).heading().color(error_color))
                                         .clicked()
                                     {
                                         ask_delete = Some((db_chat.id, db_chat.title.clone()));
                                         ui.close();
                                     }
-                                    if ui.add(egui::Button::new(egui::RichText::new("Silent Delete").color(error_color)).frame(false))
-                                        .on_hover_text(egui::RichText::new(
-                                            "Delete right away, without asking or reporting: for deleting many chats."
-                                        ).heading().color(error_color))
+                                    if ui.add(egui::Button::new(egui::RichText::new(t!("delete_chat_silent_btn")).color(error_color)).frame(false))
+                                        .on_hover_text(egui::RichText::new(t!("delete_chat_silent_tooltip")).heading().color(error_color))
                                         .clicked()
                                     {
                                         silent_delete = Some(db_chat.id);
                                         ui.close();
                                     }
+                                    // For both of them
+                                    ui.weak(state.view.delete_remark(db_chat.id));
                                 });
                             });
                         }
                     });
                 });
+                if row.reveal {
+                    line.response.scroll_to_me(None);
+                }
             }
 
+            if let Some(chat_id) = toggled {
+                state.view.toggle_fold(chat_id);
+            }
+            if let Some(parent) = new_under {
+                state.view.open_new_sub_chat(parent);
+            }
+            if menu_opened {
+                // Another program may have changed the Folio: the remark next
+                // to Delete has to count what is there now.
+                state.view.reload_db_chats();
+            }
             if let Some(chat_id) = silent_delete {
                 match delete_chat(&state.view.db_conn, chat_id) {
                     Ok(report) => state.view.forget_deleted_chats(&report.chats),
-                    Err(e) => state.error_msg = Some(format!("Couldn't delete the chat: {}", e)),
+                    Err(e) => state.error_msg = Some(t!("delete_chat_error", error = e).into()),
                 }
             }
             if let Some((chat_id, title)) = ask_delete {
@@ -248,7 +282,7 @@ pub fn ui_side_panel(ui: &mut egui::Ui, state: &mut State) {
                     Ok(report) => {
                         state.delete_chat_window = Some(DeleteChatWindow { chat_id, title, report, done: false });
                     }
-                    Err(e) => state.error_msg = Some(format!("Couldn't look at the chat: {}", e)),
+                    Err(e) => state.error_msg = Some(t!("delete_chat_look_error", error = e).into()),
                 }
             }
 
@@ -269,6 +303,7 @@ pub fn ui_side_panel(ui: &mut egui::Ui, state: &mut State) {
     // --- RENAME POPUP WINDOW ---
     // This draws a small window on top of everything if a chat is being renamed
     render_rename_window(ui, state);
+    render_move_window(ui, state);
 
     render_delete_chat_window(ui, state);
 }
@@ -294,7 +329,7 @@ fn render_delete_chat_window(ui: &mut egui::Ui, state: &mut State) {
     let mut confirm = false;
     let mut close = false;
 
-    egui::Window::new(if window.done { "Chat Deleted" } else { "Delete Chat" })
+    egui::Window::new(if window.done { t!("delete_chat_done_title") } else { t!("delete_chat_title") })
         .id(egui::Id::unique("delete_chat_window"))
         .open(&mut open)
         .collapsible(false)
@@ -303,66 +338,69 @@ fn render_delete_chat_window(ui: &mut egui::Ui, state: &mut State) {
         .show(ui, |ui| {
             ui.set_max_width(560.0);
             let report = &window.report;
-            let under = match report.chats.len().saturating_sub(1) {
-                0 => String::new(),
-                1 => " and the chat under it".to_string(),
-                n => format!(" and the {} chats under it", n),
-            };
+            let under = report.chats.len().saturating_sub(1);
             let kept = joined(report.kept_msgs.iter().map(|(id, chats)| {
-                format!("{} (in chat {})", id, joined(chats))
+                t!("delete_chat_kept_in", id = id, chats = joined(chats))
             }));
             let kept_ids = joined(report.kept_msgs.iter().map(|(id, _)| id));
 
-            if window.done {
-                ui.label(format!("Deleted '{}'{}.", window.title, under));
+            let title = shown_title(&window.title);
+            ui.label(if window.done {
+                t!("delete_chat_done", title = title)
             } else {
-                ui.label(format!("Delete '{}'{}?", window.title, under));
+                t!("delete_chat_question", title = title)
+            });
+            if under > 0 {
+                ui.label(if window.done {
+                    t!("delete_chat_done_under", count = under)
+                } else {
+                    t!("delete_chat_under", count = under)
+                });
             }
             ui.add_space(8.0);
-            id_list(ui, "delete_chats", "Chats:", &joined(&report.chats));
+            id_list(ui, "delete_chats", &t!("chats_label"), &joined(&report.chats));
 
             let deleted_label = if window.done {
-                format!("Deleted messages ({}):", report.deleted_msgs.len())
+                t!("delete_chat_deleted_msgs", count = report.deleted_msgs.len())
             } else {
-                format!("Messages that will be deleted, since no other chat uses them ({}):", report.deleted_msgs.len())
+                t!("delete_chat_doomed_msgs", count = report.deleted_msgs.len())
             };
             id_list(ui, "delete_deleted", &deleted_label, &joined(&report.deleted_msgs));
             if window.done && !report.deleted_msgs.is_empty() {
-                ui.label(egui::RichText::new(
-                    "They're gone from this Folio; only a copy saved before (Save Copy) still has them.",
-                ).weak());
+                ui.weak(t!("delete_chat_gone"));
             }
 
             if !report.kept_msgs.is_empty() {
                 let kept_label = if window.done {
-                    format!("Kept messages, which other chats still use ({}):", report.kept_msgs.len())
+                    t!("delete_chat_kept_msgs", count = report.kept_msgs.len())
                 } else {
-                    format!("Messages that will stay, since other chats use them ({}):", report.kept_msgs.len())
+                    t!("delete_chat_staying_msgs", count = report.kept_msgs.len())
                 };
                 id_list(ui, "delete_kept", &kept_label, &kept);
                 let command = format!(
                     "sqlite3 -readonly '{}' \"select id, role, substr(content, 1, 80) from rno_msg where id in ({})\"",
                     state.folio.display(), kept_ids
                 );
-                id_list(ui, "delete_command", "To look at them from a terminal:", &command);
+                id_list(ui, "delete_command", &t!("delete_chat_terminal"), &command);
             }
 
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 if window.done {
-                    if ui.button("Close").clicked() {
+                    if ui.button(t!("close_btn")).clicked() {
                         close = true;
                     }
                 } else {
                     let delete = egui::Button::new(
-                        egui::RichText::new("Delete").color(ui.visuals().error_fg_color),
+                        egui::RichText::new(t!("delete_chat_btn")).color(ui.visuals().error_fg_color),
                     );
                     if ui.add(delete).clicked() {
                         confirm = true;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(t!("cancel_btn")).clicked() {
                         close = true;
                     }
+                    ui.weak(t!("delete_chat_remark"));
                 }
             });
         });
@@ -377,13 +415,44 @@ fn render_delete_chat_window(ui: &mut egui::Ui, state: &mut State) {
                 }
             }
             Err(e) => {
-                state.error_msg = Some(format!("Couldn't delete the chat: {}", e));
+                state.error_msg = Some(t!("delete_chat_error", error = e).into());
                 state.delete_chat_window = None;
             }
         }
     }
     if close || !open {
         state.delete_chat_window = None;
+    }
+}
+
+/// The "Move to…" window. A click on a place moves the chat there.
+fn render_move_window(ui: &mut egui::Ui, state: &mut State) {
+    let Some(moving) = &mut state.chat_to_move else { return };
+    let id = moving.id;
+    let mut open = true;
+    let mut cancel = false;
+    let mut target = None;
+    egui::Window::new(t!("move_chat_btn"))
+        .id(egui::Id::unique("move_chat_window"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ui, |ui| {
+            ui.set_width(360.0);
+            target = moving.ui(ui, &state.view, 300.0);
+            ui.add_space(8.0);
+            cancel = ui.button(t!("cancel_btn")).clicked();
+        });
+    if let Some(parent) = target {
+        match state.view.move_chat(id, parent) {
+            Ok(true) => {}
+            Ok(false) => state.error_msg = Some(t!("move_refused").into()),
+            Err(e) => state.error_msg = Some(e.to_string()),
+        }
+    }
+    if target.is_some() || cancel || !open {
+        state.chat_to_move = None;
     }
 }
 

@@ -2,16 +2,21 @@ mod folio;
 
 use eframe::egui;
 use inforno_folio::{db, types::{Chat, ChatMsg, MsgRole}};
-use inforno_render::{host::ChatHost, panes::{self, Pane}, view::ChatView, worker};
+use inforno_render::{chat_tree::{MoveChat, shown_title, title_button}, host::ChatHost, panes, view::ChatView, worker};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(js_name = folioChanged)]
     fn folio_changed();
+    #[wasm_bindgen(js_name = folioVisited)]
+    fn folio_visited();
     #[wasm_bindgen(catch)]
     async fn drawRequest(request: String) -> Result<JsValue, JsValue>;
 }
+
+/// Below this width, the chat list would leave too little for the notes.
+const SMALL_SCREEN: f32 = 600.0;
 
 #[wasm_bindgen]
 pub fn render(request: &str) -> Vec<u8> {
@@ -55,7 +60,7 @@ impl Demo {
             let (view, error) = ChatView::new(db::open_scratch_folio()?);
             let mut app = App {
                 view, host: Host { ru, error }, protected: Default::default(), tours: [None; 2], editing: None,
-                name: String::new(), deleting: false, fonts: Default::default(), ctx: ctx.clone(),
+                name: String::new(), under: None, deleting: false, moving: None, list_open: false, visited: None, fonts: Default::default(), ctx: ctx.clone(),
             };
             app.show_tour(ru)?;
             Ok(Box::new(app))
@@ -131,9 +136,17 @@ struct App {
     host: Host,
     protected: std::collections::HashSet<i64>,
     tours: [Option<i64>; 2],
+    /// The chat whose name and actions are shown, or 0 for a new one.
     editing: Option<i64>,
     name: String,
+    /// The chat a new one goes under.
+    under: Option<i64>,
     deleting: bool,
+    moving: Option<MoveChat>,
+    /// On a small screen: whether the chat list is open over the notes.
+    list_open: bool,
+    /// The saved chat that was open last, as the page was told.
+    visited: Option<i64>,
     fonts: [Option<std::sync::Arc<egui::FontData>>; 2],
     ctx: egui::Context,
 }
@@ -142,12 +155,13 @@ impl App {
     fn open(&mut self, id: i64) {
         self.view.load_chat(id);
         panes::open_chat_in_tab(&mut self.view, id);
+        self.list_open = false;
         self.ctx.request_repaint();
     }
 
-    fn create(&mut self, title: &str, notes: &[&str]) -> rusqlite::Result<i64> {
+    fn create(&mut self, title: &str, parent: Option<i64>, notes: &[&str]) -> rusqlite::Result<i64> {
         let tx = self.view.db_conn.transaction()?;
-        let mut chat = Chat { title: title.to_owned(), ..Default::default() };
+        let mut chat = Chat { title: title.to_owned(), parent, ..Default::default() };
         db::mk_chat(&tx, &mut chat)?;
         let talkers: Vec<_> = chat.talkers.iter().map(|t| t.id).collect();
         for source in notes {
@@ -179,44 +193,44 @@ impl App {
         } else {
             let md = if ru { include_str!("ru.md") } else { include_str!("en.md") };
             let notes = md.split("\n---\n").collect::<Vec<_>>();
-            let id = self.create(self.host.text("Quick tour", "Знакомство"), &notes)?;
+            let id = self.create(self.host.text("Quick tour", "Знакомство"), None, &notes)?;
             self.tours[ru as usize] = Some(id);
             // Replace the initial temporary chat once the tour is available.
-            self.close_tabs(0);
-            self.view.open_chats.remove(&0);
+            self.view.close_chats(&[0]);
         }
         Ok(())
     }
 
-    fn close_tabs(&mut self, id: i64) {
-        let view = &mut self.view;
-        let ids: Vec<_> = view.pane_tree.tiles.iter().filter_map(|(tile, item)| {
-            matches!(item, egui_tiles::Tile::Pane(Pane::Chat { chat_id }) if *chat_id == id)
-                .then_some(*tile)
-        }).collect();
-        for tile in ids {
-            view.pane_tree.remove_recursively(tile);
-        }
-        view.floating_panes.retain(|f| !matches!(f.pane, Pane::Chat { chat_id } if chat_id == id));
-    }
-
     fn delete(&mut self, id: i64) -> rusqlite::Result<()> {
         let report = db::delete_chat(&self.view.db_conn, id)?;
-        self.close_tabs(id);
         for tour in &mut self.tours {
-            if *tour == Some(id) { *tour = None; }
+            if tour.is_some_and(|id| report.chats.contains(&id)) { *tour = None; }
         }
         for msg in report.deleted_msgs {
             self.view.chat_msg_ui.remove(&msg);
         }
         self.view.forget_deleted_chats(&report.chats);
         if self.view.active_chat_id == Some(0) {
+            // Every chat here has a name from the start, so none stands in.
+            self.view.close_chats(&[0]);
             self.view.active_tile_id = None;
             if let Some(chat) = self.view.db_chats.first() {
                 self.open(chat.id);
             } else {
-                self.create(self.host.text("New chat", "Новый чат"), &[])?;
+                self.create(self.host.text("New chat", "Новый чат"), None, &[])?;
             }
+        }
+        Ok(())
+    }
+
+    /// Moves a chat to the place chosen in "Move to…".
+    fn move_chat(&mut self, id: i64, parent: Option<i64>) -> rusqlite::Result<()> {
+        if self.view.move_chat(id, parent)? {
+            // Other chats have the read-only history below them now.
+            self.protected = folio::protected(&self.view.db_conn)?;
+        } else {
+            self.host.error = Some(self.host.text("A chat can't go under itself or under one of its own sub-chats.",
+                "Чат нельзя поместить в него самого или в один из вложенных в него чатов.").into());
         }
         Ok(())
     }
@@ -226,39 +240,63 @@ impl App {
         ui.add_space(10.0);
         ui.heading(t("Chats", "Чаты"));
         ui.add_space(5.0);
+        // While a chat is being moved, the places it can go replace the list.
+        if let Some(moving) = &mut self.moving {
+            let id = moving.id;
+            let target = moving.ui(ui, &self.view, ui.available_height() - 110.0);
+            ui.add_space(4.0);
+            let cancel = ui.button(t("Cancel", "Отмена")).clicked();
+            if cancel || target.is_some() { self.moving = None; }
+            return target.map_or(Ok(()), |parent| self.move_chat(id, parent));
+        }
         inforno_render::search::search_field(ui, &mut self.view)?;
         ui.add_space(4.0);
         let new = egui::Button::new(t("+ New chat", "+ Новый чат"));
         if ui.add_sized([ui.available_width(), 34.0], new).clicked() {
             self.editing = Some(0);
             self.name.clear();
+            self.under = None;
             self.deleting = false;
         }
         ui.add_space(4.0);
         let mut open = None;
-        egui::ScrollArea::vertical().max_height(ui.available_height() * 0.55).show(ui, |ui| {
-            for chat in &self.view.db_chats {
-                ui.push_id(chat.id, |ui| ui.horizontal(|ui| {
+        let mut toggled = None;
+        // Room for what is below: a chat's name and actions, or an error.
+        let below = if self.editing.is_some() { 230.0 } else { 80.0 };
+        let height = (ui.available_height() - below).max(90.0);
+        egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
+            for row in self.view.tree_rows() {
+                let chat = &self.view.db_chats[row.index];
+                let line = ui.push_id(chat.id, |ui| ui.horizontal(|ui| {
+                    if row.toggle(ui, 29.0) { toggled = Some(chat.id); }
                     let selected = self.view.active_chat_id == Some(chat.id);
-                    if ui.add_sized([ui.available_width() - 38.0, 29.0],
-                        egui::Button::selectable(selected, &chat.title).truncate()).clicked() {
+                    let size = [ui.available_width() - 38.0, 29.0];
+                    if title_button(ui, selected, shown_title(&chat.title), size).clicked() {
                         open = Some(chat.id);
                     }
-                    if ui.button("…").on_hover_text(t("Rename or delete", "Переименовать или удалить")).clicked() {
+                    if ui.button("…").on_hover_text(t("Rename, move or delete", "Переименовать, переместить или удалить")).clicked() {
                         self.editing = Some(chat.id);
                         self.name = chat.title.clone();
+                        self.under = None;
                         self.deleting = false;
                     }
                 }));
+                if row.reveal { line.response.scroll_to_me(None); }
             }
         });
+        if let Some(id) = toggled { self.view.toggle_fold(id); }
         if let Some(id) = self.editing {
             ui.separator();
             let mut enter = false;
             if self.deleting {
                 ui.label(format!("{} «{}»?", t("Delete", "Удалить"), self.name));
             } else {
-                ui.label(t("Chat name", "Название чата"));
+                let parent = self.under.and_then(|id| self.view.db_chats.iter().find(|c| c.id == id));
+                match parent {
+                    Some(parent) => ui.add(egui::Label::new(format!("{} «{}»",
+                        t("New chat under", "Новый чат внутри"), shown_title(&parent.title))).truncate()),
+                    None => ui.label(t("Chat name", "Название чата")),
+                };
                 let field = ui.text_edit_singleline(&mut self.name);
                 enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
                     && !self.name.trim().is_empty();
@@ -273,16 +311,30 @@ impl App {
                 if ui.button(t("Cancel", "Отмена")).clicked() { self.editing = None; }
                 ok
             }).inner;
+            if id != 0 && !self.deleting {
+                if ui.button(t("New chat under this one", "Новый чат внутри этого")).clicked() {
+                    self.editing = Some(0);
+                    self.name.clear();
+                    self.under = Some(id);
+                }
+                if ui.button(t("Move to…", "Переместить…")).clicked() {
+                    self.editing = None;
+                    self.moving = Some(MoveChat::new(id));
+                }
+            }
             if self.protected.contains(&id) {
                 ui.small(t("This chat contains read-only history.", "В чате есть история только для чтения."));
-            } else if id != 0 && !self.deleting && ui.button(t("Delete chat…", "Удалить чат…")).clicked() {
-                self.deleting = true;
+            } else if id != 0 {
+                if !self.deleting && ui.button(t("Delete chat…", "Удалить чат…")).clicked() {
+                    self.deleting = true;
+                }
+                ui.small(self.view.delete_remark(id));
             }
             if confirm || enter {
                 if self.deleting {
                     self.delete(id)?;
                 } else if id == 0 {
-                    self.create(&self.name.clone(), &[])?;
+                    self.create(&self.name.clone(), self.under, &[])?;
                 } else {
                     self.view.rename_chat(id, &self.name)?;
                 }
@@ -294,6 +346,44 @@ impl App {
         }
         Ok(())
     }
+
+    fn chat_list(&mut self, ui: &mut egui::Ui) {
+        if let Err(e) = self.sidebar(ui) { self.host.error(e.to_string()); }
+        self.error(ui);
+    }
+
+    fn error(&mut self, ui: &mut egui::Ui) {
+        if let Some(error) = &self.host.error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+            if ui.button("OK").clicked() { self.host.error = None; }
+        }
+    }
+
+    /// On a small screen the notes get the whole width. A button opens the
+    /// chat list over them. It closes when a chat or a search is opened, or
+    /// with a tap beside it.
+    fn small_screen(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::top("chats_bar").show(ui, |ui| {
+            if ui.button(self.host.text("☰ Chats", "☰ Чаты")).clicked() { self.list_open = true; }
+            if !self.list_open { self.error(ui); }
+        });
+        if !self.list_open { return; }
+        let area = ui.max_rect().union(ui.ctx().content_rect());
+        let width = (area.width() - 48.0).min(320.0);
+        let id = egui::Id::unique("chats_over_notes");
+        let tile = self.view.active_tile_id;
+        let modal = egui::Modal::new(id)
+            .area(egui::Modal::default_area(id).anchor(egui::Align2::LEFT_TOP, egui::Vec2::ZERO))
+            .frame(egui::Frame::side_top_panel(ui.style()))
+            .show(ui.ctx(), |ui| {
+                let margin = egui::Frame::side_top_panel(ui.style()).total_margin().sum();
+                let size = egui::vec2(width, area.height()) - margin;
+                ui.set_min_size(size);
+                ui.set_max_size(size);
+                self.chat_list(ui);
+            });
+        if modal.should_close() || self.view.active_tile_id != tile { self.list_open = false; }
+    }
 }
 
 impl eframe::App for App {
@@ -302,14 +392,18 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let before = self.view.db_conn.total_changes();
         self.view.update_tile_labels();
-        egui::Panel::left("chats").default_size(218.0).min_size(190.0).show(ui, |ui| {
-            if let Err(e) = self.sidebar(ui) { self.host.error(e.to_string()); }
-            if let Some(error) = &self.host.error {
-                ui.colored_label(ui.visuals().error_fg_color, error);
-                if ui.button("OK").clicked() { self.host.error = None; }
-            }
-        });
+        if ui.available_width() < SMALL_SCREEN {
+            self.small_screen(ui);
+        } else {
+            self.list_open = false;
+            egui::Panel::left("chats").default_size(218.0).min_size(190.0).show(ui, |ui| self.chat_list(ui));
+        }
         self.view.ui(ui, &mut self.host, true);
         if self.view.db_conn.total_changes() != before { folio_changed(); }
+        let open = self.view.active_chat_id.filter(|id| *id > 0);
+        if open.is_some() && open != self.visited {
+            self.visited = open;
+            folio_visited();
+        }
     }
 }

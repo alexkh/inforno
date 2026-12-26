@@ -40,16 +40,17 @@ RC1, see below.
 
 ## Next, in this order
 
-1. **`.rni` design.** One container for a locked Folio or for a collection of
+1. **`.rni` design** (done). One container for a locked Folio or for a collection of
    Folios, with a code for each member, who can be root, editor or reader. The
-   [draft](inforno_rni/FORMAT_RNI.md) needs approval.
+   [design](inforno_rni/FORMAT_RNI.md) is approved. No code exists yet.
 2. **Search** (done). One field and one results view in both apps. It finds
    chat titles and messages in the open Folio. Upper and lower case don't matter
    in any language, `е` also finds `ё`, and `%` and `_` are ordinary characters.
-3. **Chat tree.** Show and fold sub-chats in Desktop and Web. The database
-   already has `parent`, and can move and delete whole branches. Add "Move to…",
-   show the path in search results, and say next to Delete how many sub-chats go
-   too.
+3. **Chat tree** (done). Both apps show sub-chats and fold them. Everything
+   starts folded, nothing about it is remembered, and an opened sub-chat unfolds
+   the way to itself. "Move to…" and "New chat under this one" are in each chat's
+   menu. Search results show the path, and a remark next to Delete says how many
+   sub-chats go too. On small screens, the Web opens the list over the notes.
 4. **Folios.** One panel in both apps instead of file dialogs.
    - Show titles, not file names. The title is stored in the Folio, and each
      device remembers it. Until then show a tidied file name.

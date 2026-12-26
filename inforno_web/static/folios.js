@@ -1,4 +1,4 @@
-import { openStore, list, load, select, write, remove, recall, keep, forget } from "./storage.js";
+import { openStore, list, load, select, write, visit, remove, recall, keep, forget } from "./storage.js";
 import * as rne from "./rne.js";
 
 const el = id => document.getElementById(id);
@@ -139,6 +139,14 @@ export async function startFolios(app, t) {
         }) });
     }
 
+    // Another chat was opened. Nothing about it is kept for encrypted Folios.
+    // A pending save stores it as well, and it's only a hint, so no errors.
+    globalThis.folioVisited = () => {
+        serial(async () => {
+            if (!db || !meta.revision || secure() || locked || dirty) return;
+            await visit(db, meta, app.navigation());
+        }).catch(() => {});
+    };
     globalThis.folioChanged = () => {
         if (locked) return;
         dirty = true;

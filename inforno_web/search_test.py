@@ -18,9 +18,10 @@ folder = Path(sys.argv[1])
 shots = Path(os.environ["SCREENSHOTS"]) if os.getenv("SCREENSHOTS") else None
 code = (folder / "code.txt").read_text()
 errors, encryption = [], []
-# Fixed places on the canvas. The side panel is the same on both screens. FIRST is
-# the first result on the wide one.
+# Fixed places on the canvas. FIRST is the first result on a wide screen. On a
+# phone, CHATS opens the list with the search field.
 FIELD, BUTTON, FIRST = (85, 163), (186, 163), (255, 194)
+CHATS, PHONE_BUTTON = (40, 121), (281, 163)
 
 PIXELS = """async png => {
     const bytes = Uint8Array.from(atob(png), c => c.charCodeAt(0));
@@ -223,17 +224,18 @@ def phone(browser, url):
     page.wait_for_selector("#current:text-is('Search')")
     ready(page)
     marks(page, "40-phone")
+    page.touchscreen.tap(*CHATS)
+    page.wait_for_timeout(500)
     page.touchscreen.tap(*FIELD)
     page.wait_for_timeout(200)
     page.keyboard.insert_text("привет ")  # the space a phone adds
-    page.touchscreen.tap(*BUTTON)
+    page.touchscreen.tap(*PHONE_BUTTON)
     page.wait_for_timeout(600)
-    assert marks(page, "41-phone-results") >= 3
+    assert marks(page, "41-phone-results") >= 3, "the list closes over the results"
     assert page.evaluate("() => document.documentElement.scrollWidth <= innerWidth")
-    page.touchscreen.tap(265, 244)  # lower, because the heading takes three lines
+    page.touchscreen.tap(50, 229)
     page.wait_for_timeout(700)
-    # The second one is there too, but a phone shows only the start of a line.
-    assert marks(page, "42-phone-opened") == 1
+    assert marks(page, "42-phone-opened") == 2, "the whole line fits"
     context.close()
 
 

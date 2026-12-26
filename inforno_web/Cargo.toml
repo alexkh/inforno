@@ -16,7 +16,6 @@ inforno_folio = { path = "../inforno_folio" }
 eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts"] }
 egui = "0.37.0"
 epaint = { version = "0.37.0", features = ["color_fonts"] }
-egui_tiles = "0.18.0"
 egui_extras = { version = "0.37.0", features = ["svg", "image"] }
 rusqlite = { version = "0.44.0", features = ["bundled", "serialize", "wasm-bindgen"] }
 rhai = { version = "1.25.1", features = ["wasm-bindgen"] }

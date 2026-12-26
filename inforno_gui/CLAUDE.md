@@ -75,6 +75,7 @@ make xwin       # MSVC, through cargo-xwin
 - **`view.rs`**: `ChatView`, an open Folio and everything on screen that shows it: connection, chats, presets, pane tree, caches. `State::view` in the desktop
 - **`host.rs`**: `ChatHost`, what the chat view asks of the app it's in. Anything only the desktop can do (files, Realms, running scripts) goes through it, never into this crate
 - **`chat.rs`** and **`chat/`**: a chat pane. `message.rs`: user and assistant frames; `content.rs`: a message body (markdown, math, plain code blocks, Rhai, ABC scores); `cell.rs`: note cells; `table.rs`: markdown tables; `latex.rs`: math to SVG with Typst and MiTeX
+- **`chat_tree.rs`**: the chat list as a tree, the same in both apps: which rows are shown (`tree_rows`), folding, the path of a chat, "Move to…" and the remark next to Delete. Each app draws its own rows. Folding is never saved, and opening a chat unfolds the way to it
 - **`panes.rs`**: the `egui_tiles` layout and floating panes
 - **`search.rs`**: the search field and the results tab, the same in both apps. What's typed is in `ChatView::search_query`, so it goes with the Folio when that is closed or locked
 - **`score.rs`**, **`search_highlight.rs`**, **`split_button.rs`**

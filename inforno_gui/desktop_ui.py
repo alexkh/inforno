@@ -137,6 +137,54 @@ def new_keys():
     assert app.wait(timeout=15) == 0
 
 
+def chat_tree():
+    """Make, fold, move and delete sub-chats in an encrypted Folio."""
+    chats = (5, 316, 210, 200)
+    new, move, delete = 50, 73, 160  # in the menu, below the row
+
+    def menu(row, depth, action):
+        y = 325 + 23 * row
+        x("mousemove", 120, y)
+        time.sleep(0.3)
+        click(45 + 12 * depth, y)
+        click(80 + 12 * depth, y + action)
+
+    enter(code)
+    folded = region(*chats)
+    # Without sub-chats there are no triangles, so the menu is further left.
+    menu(0, -2, new)
+    shot("51-new-under")
+    note("Under it", 513)
+    menu(1, 1, new)
+    note("Deeper", 513)
+    shot("52-three-levels")
+    lock()
+    shot("53-locked")
+    enter(code)
+    shot("54-folded")
+    assert region(*chats) != folded, "the triangle is missing"
+    click(19, 325)
+    click(31, 348)
+    shot("55-unfolded")
+    before = folio.read_bytes()
+    menu(2, 2, move)
+    shot("56-move")
+    click(300, 310)  # Top level
+    time.sleep(2)
+    assert folio.read_bytes() != before, "the move wasn't saved"
+    shot("57-moved")
+    # The oldest chat goes, with the one below it and their tabs.
+    before = folio.read_bytes()
+    menu(1, 0, delete)
+    shot("58-delete")
+    click(152, 453)
+    time.sleep(2)
+    assert folio.read_bytes() != before, "nothing was deleted"
+    shot("59-deleted")
+    x("key", "alt+F4")
+    assert app.wait(timeout=15) == 0
+
+
 def saved_list():
     """Forget a Folio in the API Keys window, after its file was moved away."""
     banner = (5, 48, 440, 18)
@@ -238,7 +286,8 @@ def one_click():
 
 
 assert x("getdisplaygeometry") == "800 600", "use a dedicated 800x600 Xvfb display"
-steps = {"one-click": one_click, "new-keys": new_keys, "saved-list": saved_list}.get(sys.argv[2])
+steps = {"one-click": one_click, "new-keys": new_keys, "saved-list": saved_list,
+         "chat-tree": chat_tree}.get(sys.argv[2])
 if steps:
     with launch(home) as app:
         try:

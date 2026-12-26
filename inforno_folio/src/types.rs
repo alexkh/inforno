@@ -264,6 +264,10 @@ pub struct Talker {
 pub struct Chat {
     pub id: i64,
     pub title: String,
+    /// The chat a new one goes under. Only `mk_chat` reads it: moving a saved
+    /// chat is `set_chat_parent`'s job.
+    #[serde(skip)]
+    pub parent: Option<i64>,
     pub msg_pool: HashMap<i64, ChatMsg>,
     pub talkers: Vec<Talker>,
     #[serde(skip)]
@@ -291,6 +295,7 @@ impl Default for Chat {
         Self {
             id: 0, // 0 indicates it hasn't been saved to DB yet
             title: "Unnamed Chat".to_string(),
+            parent: None,
             msg_pool: HashMap::new(),
             talkers: vec![omnis, talker1],
             draft_note: String::new(),
@@ -340,11 +345,14 @@ impl Chat {
     }
 }
 
-// this is only used for loading chat titles to show them in the side pane
+/// A chat in the side panel's tree.
 #[derive(Debug)]
 pub struct DbChat {
     pub id: i64,
-    pub title: String
+    pub title: String,
+    pub parent: Option<i64>,
+    /// How many chats it is under.
+    pub depth: usize,
 }
 
 #[derive(Debug, Default, Clone, serde::Deserialize, serde::Serialize)]

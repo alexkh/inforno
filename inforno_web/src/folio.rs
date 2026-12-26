@@ -35,18 +35,7 @@ impl Demo {
 
 impl App {
     fn install(&mut self, conn: rusqlite::Connection, navigation: &str) -> Result<(), JsValue> {
-        // Deleting a parent also deletes its children. Protect every ancestor
-        // of a transcript, including when a child is absent from the sidebar.
-        let protected = conn.prepare(
-            "WITH RECURSIVE history(id) AS (
-                SELECT t.chat_id FROM rno_talker t
-                JOIN rno_msg_map mm ON t.id=mm.talker_id
-                JOIN rno_msg m ON mm.msg_id=m.id WHERE m.role!='cell'
-                UNION SELECT c.parent FROM rno_chat c JOIN history h ON c.id=h.id
-                WHERE c.parent IS NOT NULL)
-             SELECT id FROM history"
-        ).and_then(|mut stmt| stmt.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>())
-            .map_err(|_| "damaged")?;
+        let protected = protected(&conn).map_err(|_| "damaged")?;
         let (view, error) = ChatView::new(conn);
         if error.is_some() { return Err("damaged".into()); }
         let mut hints = navigation.split(',').map(|s| {
@@ -58,7 +47,10 @@ impl App {
         self.view = view;
         self.editing = None;
         self.name.clear();
+        self.under = None;
         self.deleting = false;
+        self.moving = None;
+        self.list_open = false;
         self.host.error = None;
         // Reopening another revision can reuse all the same message ids.
         self.ctx.data_mut(|d| d.clear());
@@ -69,6 +61,20 @@ impl App {
         self.ctx.request_repaint();
         Ok(())
     }
+}
+
+/// The chats with read-only history, and every chat they are under: deleting
+/// one of those would delete the history too.
+pub fn protected(conn: &rusqlite::Connection) -> rusqlite::Result<std::collections::HashSet<i64>> {
+    conn.prepare(
+        "WITH RECURSIVE history(id) AS (
+            SELECT t.chat_id FROM rno_talker t
+            JOIN rno_msg_map mm ON t.id=mm.talker_id
+            JOIN rno_msg m ON mm.msg_id=m.id WHERE m.role!='cell'
+            UNION SELECT c.parent FROM rno_chat c JOIN history h ON c.id=h.id
+            WHERE c.parent IS NOT NULL)
+         SELECT id FROM history"
+    )?.query_map([], |row| row.get(0))?.collect()
 }
 
 fn snapshot(view: &mut ChatView) -> rusqlite::Result<Vec<u8>> {
