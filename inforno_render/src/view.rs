@@ -27,6 +27,8 @@ pub struct ChatView {
     pub common_mark_cache: CommonMarkCache,
     pub math_cache: MathCache,
     pub chat_widths: HashMap<i64, f32>,
+    /// What's typed in the search field.
+    pub search_query: String,
     /// Search term highlighted in a chat opened from the search results, by chat id
     pub chat_highlights: HashMap<i64, ChatHighlight>,
     pub pane_tree: egui_tiles::Tree<Pane>,
@@ -98,6 +100,7 @@ impl ChatView {
             common_mark_cache: CommonMarkCache::default(),
             math_cache: Rc::new(RefCell::new(HashMap::new())),
             chat_widths: HashMap::new(),
+            search_query: String::new(),
             chat_highlights: HashMap::new(),
             pane_tree,
             floating_panes: Vec::new(),
@@ -156,11 +159,21 @@ impl ChatView {
         Ok(())
     }
 
-    /// Drops deleted chats from memory and reloads the side panel's list. If
+    /// Drops deleted chats from memory and from search results, and reloads
+    /// the side panel's list. If
     /// the active chat went, an empty one takes its place.
     pub fn forget_deleted_chats(&mut self, chats: &[i64]) {
         for id in chats {
             self.open_chats.remove(id);
+        }
+        let tabs = self.pane_tree.tiles.iter_mut().filter_map(|(_, tile)| match tile {
+            egui_tiles::Tile::Pane(pane) => Some(pane),
+            _ => None,
+        });
+        for pane in tabs.chain(self.floating_panes.iter_mut().map(|f| &mut f.pane)) {
+            if let Pane::SearchResults { search } = pane {
+                search.results.retain(|r| !chats.contains(&r.chat_id));
+            }
         }
         if self.active_chat_id.is_some_and(|id| chats.contains(&id)) {
             self.open_chats.insert(0, Chat::default());

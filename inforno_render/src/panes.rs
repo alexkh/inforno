@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 use crate::host::ChatHost;
-use crate::split_button::SplitButton;
 use crate::view::ChatView;
 
 /// This enum represents the data we save to the .ron file.
@@ -14,7 +13,8 @@ pub enum Pane {
     /// File panes: the desktop's, drawn by `ChatHost::file_pane`.
     Editor { path: PathBuf, content: String },
     Merge { path: PathBuf },
-    SearchResults { query: String, results: Vec<inforno_folio::types::SearchResult> },
+    /// A search and what it found. It goes on while its tab is drawn.
+    SearchResults { search: inforno_folio::search::Search },
     /// ABC text and its score, side by side.
     Score { source: String },
 }
@@ -159,8 +159,8 @@ impl<'a> Behavior<Pane> for PaneBehavior<'a> {
             Pane::Merge { path } => {
                 format!("🛠 {} ✖", format_path_name(path)).into()
             }
-            Pane::SearchResults { query, .. } => {
-                format!("🔍 Search: {} ✖", query).into()
+            Pane::SearchResults { search } => {
+                format!("🔍 {}: {} ✖", rust_i18n::t!("search_tab"), search.query).into()
             }
             Pane::Score { source } => {
                 // the tune's title, if it has one
@@ -325,42 +325,9 @@ impl PaneBehavior<'_> {
                         self.host.file_pane(ui, tile_id, is_active, pane);
                     }
 
-                    Pane::SearchResults { query, results } => {
-                        ui.heading(format!("Search Results for: \"{}\"", query));
-                        ui.separator();
-
-                        if results.is_empty() {
-                            ui.label(egui::RichText::new("No results found.").weak().italics());
-                        } else {
-                            egui::ScrollArea::vertical()
-                                .id_salt(format!("search_scroll_{:?}", tile_id))
-                                .show(ui, |ui| {
-                                    for res in results {
-                                        ui.group(|ui| {
-
-                                            // --- USE THE NEW HELPER HERE ---
-                                            // We pass the chat title to act as the button text.
-                                            // It returns true/false for which part was clicked.
-                                            let btn_resp = SplitButton::new(&res.chat_title)
-                                                .id_salt(res.chat_id)
-                                                .arrow_tooltip("Open in right pane")
-                                                .show(ui);
-
-                                            if btn_resp.main_clicked || btn_resp.arrow_clicked {
-                                                self.view.chat_highlights.insert(
-                                                    res.chat_id,
-                                                    crate::search_highlight::ChatHighlight::new(query),
-                                                );
-                                                self.open_chat_requests.push((res.chat_id, btn_resp.arrow_clicked));
-                                            }
-                                            // -------------------------------
-
-                                            // grep-style snippet
-                                            ui.label(crate::search_highlight::snippet_job(ui, &res.snippet, query));
-                                        });
-                                    }
-                                });
-                        }
+                    Pane::SearchResults { search } => {
+                        let open = crate::search::results_pane(ui, search, self.view, self.host);
+                        self.open_chat_requests.extend(open);
                     }
 
                     Pane::Score { source } => {
@@ -720,8 +687,8 @@ pub fn open_chat_in_right_pane(view: &mut ChatView, chat_id: i64) {
     view.active_chat_id = Some(chat_id);
 }
 
-pub fn open_search_results_in_tab(view: &mut ChatView, query: String, results: Vec<inforno_folio::types::SearchResult>) {
-    spawn_in_tab(view, Pane::SearchResults { query, results });
+pub fn open_search_in_tab(view: &mut ChatView, search: inforno_folio::search::Search) {
+    spawn_in_tab(view, Pane::SearchResults { search });
     view.active_chat_id = None;
 }
 

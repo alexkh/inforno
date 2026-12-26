@@ -6,4 +6,5 @@ pub mod db;
 pub mod image;
 pub mod parsing;
 pub mod rhai_check;
+pub mod search;
 pub mod types;

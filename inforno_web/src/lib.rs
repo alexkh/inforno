@@ -226,6 +226,8 @@ impl App {
         ui.add_space(10.0);
         ui.heading(t("Chats", "Чаты"));
         ui.add_space(5.0);
+        inforno_render::search::search_field(ui, &mut self.view)?;
+        ui.add_space(4.0);
         let new = egui::Button::new(t("+ New chat", "+ Новый чат"));
         if ui.add_sized([ui.available_width(), 34.0], new).clicked() {
             self.editing = Some(0);

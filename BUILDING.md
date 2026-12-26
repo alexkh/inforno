@@ -388,6 +388,11 @@ menu, including keyboard use. Rust opens that download with its
 credentials. Screenshots ending in `-shown` contain revealed disposable
 credentials. Keep them out of shared reports.
 
+The search test counts the marked words on the canvas by their colour, in both
+themes, on a wide screen and on a 360 px one. It also checks that a locked Folio
+shows nothing of an earlier search. Look at its screenshots too, because a count
+can't tell whether the right word is marked.
+
 The native tests pause an isolated writer after sync and before rename.
 They test a killed process, concurrent edits, Save As and cleanup while a
 writer is active. A process kill does not simulate power loss. The pause

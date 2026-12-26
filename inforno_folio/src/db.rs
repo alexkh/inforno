@@ -1166,108 +1166,6 @@ pub fn load_model_presets_vec(conn: &Connection)
     Ok(results)
 }
 
-/// Helper to extract a grep-like context snippet surrounding the keyword
-pub fn extract_snippet(text: &str, keyword: &str) -> String {
-    let text_lower = text.to_lowercase();
-    let kw_lower = keyword.to_lowercase();
-
-    if let Some(idx) = text_lower.find(&kw_lower) {
-        // Grab roughly 40 chars before and 80 after
-        let start = idx.saturating_sub(40);
-        let end = (idx + keyword.len() + 80).min(text.len());
-
-        // Snap to valid UTF-8 character boundaries
-        let mut start_idx = start;
-        while start_idx > 0 && !text.is_char_boundary(start_idx) {
-            start_idx -= 1;
-        }
-        let mut end_idx = end;
-        while end_idx < text.len() && !text.is_char_boundary(end_idx) {
-            end_idx += 1;
-        }
-
-        let mut snippet = text[start_idx..end_idx].replace('\n', " ").replace('\r', "");
-        if start_idx > 0 {
-            snippet.insert_str(0, "...");
-        }
-        if end_idx < text.len() {
-            snippet.push_str("...");
-        }
-        snippet
-    } else {
-        // Fallback: just return the beginning of the string
-        let end = text.len().min(120);
-        let mut end_idx = end;
-        while end_idx < text.len() && !text.is_char_boundary(end_idx) {
-            end_idx += 1;
-        }
-        let mut snippet = text[..end_idx].replace('\n', " ").replace('\r', "");
-        if end_idx < text.len() {
-            snippet.push_str("...");
-        }
-        snippet
-    }
-}
-
-/// Who a search is for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SearchScope {
-    /// The user, looking through their chats: every message, cells included.
-    User,
-    /// Anything whose results a model will see: notebook cells are left
-    /// out, as everywhere else a model is concerned (`WireRole`).
-    Model,
-}
-
-/// Searches the messages `scope` allows for `keyword` and returns the chats
-/// containing them, one result per chat.
-pub fn search_chats(conn: &Connection, keyword: &str, scope: SearchScope) -> rusqlite::Result<Vec<crate::types::SearchResult>> {
-    let scope_filter = match scope {
-        SearchScope::User => String::new(),
-        SearchScope::Model => format!(" AND m.role != '{}'", crate::types::MsgRole::Cell.db_code()),
-    };
-    // A message belongs to the chats whose talkers map it (rno_msg_map)
-    let mut stmt = conn.prepare(&format!(
-        "SELECT DISTINCT c.id, c.title, m.content, c.ts_created
-         FROM rno_msg m
-         JOIN rno_msg_map mm ON mm.msg_id = m.id
-         JOIN rno_talker t ON t.id = mm.talker_id
-         JOIN rno_chat c ON c.id = t.chat_id
-         WHERE m.content LIKE ?1{}
-         ORDER BY c.ts_created DESC",
-        scope_filter
-    ))?;
-
-    let kw_param = format!("%{}%", keyword);
-    let rows = stmt.query_map(rusqlite::params![kw_param], |row| {
-        Ok((
-            row.get::<_, i64>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?
-        ))
-    })?;
-
-    let mut unique_results = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-
-    for row in rows {
-        let (chat_id, title, content) = row?;
-
-        // We only want one snippet per chat to keep the list clean
-        if !seen.contains(&chat_id) {
-            seen.insert(chat_id);
-            let clean_title = title.split('\n').next().unwrap_or(&title).trim().to_string();
-            unique_results.push(crate::types::SearchResult {
-                chat_id,
-                chat_title: clean_title,
-                snippet: extract_snippet(&content, keyword),
-            });
-        }
-    }
-
-    Ok(unique_results)
-}
-
 /// The `msg` table. `name` lets the v2 migration build it under a temporary
 /// name. Roles are stored by their codes (`MsgRole::db_code`). Ids come
 /// from `new_id`, as in every table.
@@ -1833,24 +1731,6 @@ talker_ind | name            | messages
         let mut ollama = ModelPreset { title: "local".into(), ..Default::default() };
         let ollama_id = save_model_preset(&conn, &mut ollama).unwrap();
         assert!(delete_model_preset(&conn, ollama_id).unwrap());
-    }
-
-    #[test]
-    fn search_finds_messages_through_the_map() {
-        let conn = setup_db();
-        let (one, two) = (saved_chat(&conn), saved_chat(&conn));
-        let (note, usr) = (new_msg(&conn, MsgRole::Cell, "needle in a note"), new_msg(&conn, MsgRole::User, "a needle"));
-        add_msg(&conn, one.id, note, &all_talkers(&one)).unwrap();
-        add_msg(&conn, two.id, usr, &all_talkers(&two)).unwrap();
-        let _unmapped = new_msg(&conn, MsgRole::User, "needle nobody sees");
-
-        let mut user: Vec<i64> = search_chats(&conn, "needle", SearchScope::User).unwrap().iter().map(|r| r.chat_id).collect();
-        user.sort();
-        let mut expected = vec![one.id, two.id];
-        expected.sort();
-        assert_eq!(user, expected);
-        let model: Vec<i64> = search_chats(&conn, "needle", SearchScope::Model).unwrap().iter().map(|r| r.chat_id).collect();
-        assert_eq!(model, vec![two.id], "notes are never for a model");
     }
 
     #[test]

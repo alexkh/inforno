@@ -42,10 +42,10 @@ RC1, see below.
 
 1. **`.rni` design.** One container for a locked Folio or for a collection of
    Folios, with a code for each member, who can be root, editor or reader. The
-   [draft](inforno_rne/FORMAT_RNI.md) needs approval.
-2. **Search.** Add it to the Web, using the query and results view Desktop
-   already has. Fix two faults in both: Russian text is only found with the same
-   upper and lower case, and `%` and `_` act as wildcards.
+   [draft](inforno_rni/FORMAT_RNI.md) needs approval.
+2. **Search** (done). One field and one results view in both apps. It finds
+   chat titles and messages in the open Folio. Upper and lower case don't matter
+   in any language, `е` also finds `ё`, and `%` and `_` are ordinary characters.
 3. **Chat tree.** Show and fold sub-chats in Desktop and Web. The database
    already has `parent`, and can move and delete whole branches. Add "Move to…",
    show the path in search results, and say next to Delete how many sub-chats go
@@ -55,7 +55,7 @@ RC1, see below.
      device remembers it. Until then show a tidied file name.
    - File and folder names use only `a`–`z`, `0`–`9` and `_`, such as
      `poezdka_v_rigu.rno`. Files with other names still open. See
-     [the convention](inforno_rne/FORMAT_RNI.md#75-file-names).
+     [the convention](inforno_rni/FORMAT_RNI.md#75-file-names).
    - Folders appear as groups. Several folders can be added. The full location
      is one click away.
    - Desktop shows a Home list, or in a Realm the Folios from `realm2.yml`. The
@@ -65,6 +65,12 @@ RC1, see below.
      service never uploads half a file and a second window is noticed.
    - The Web can open a folder in Chrome and Edge. Firefox and Safari don't
      allow it.
+   - **Search in several Folios.** Search starts with the open Folio, and one
+     button in the results extends it to the others in this panel, without an
+     index. In a Realm these are only the Folios from `realm2.yml`. Folios that
+     can't be searched are counted, without a reason, so that a screenshot
+     doesn't show where secrets are. The results stay when a result opens
+     another Folio.
 5. **`.rni` in Desktop and Web.** First the codec, then opening and saving with
    one member, then managing members. `.rne` goes away without conversion.
 6. **Discreet display.** Remove locks and "encrypted" badges from lists, tabs and
@@ -78,6 +84,14 @@ RC1, see below.
   Inforno looks for it first when it opens a folder. Search then also covers
   Folios that are locked or not on this device. Bookmarks survive a ZIP file and
   a move to Windows, because the Folio ID counts and the path is only a hint.
+  The index has to treat `е` and `ё` as one letter, as search does. SQLite's own
+  tokenizer doesn't. It finds only the beginnings of words, search any part.
+- **Search by meaning (RAG),** not before `index.rni` works. A table of vectors
+  can be added without a new format. Each set belongs to one model and is made
+  again for another. Vectors are much larger than a word index and give away
+  text just as it does. So keep them in a cache on each device, never those of
+  an encrypted Folio in a plain file, and prefer a local model, because the
+  model sees all the text.
 - **Cloud storage on the Web** for phones, Firefox and Safari. Start with Google
   Drive, the narrow `drive.file` scope, an in-memory token and explicit
   connection. With that scope Inforno sees only files it created or that the

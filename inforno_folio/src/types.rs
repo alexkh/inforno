@@ -563,8 +563,11 @@ impl ModelPresetSelection {
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct SearchResult {
     pub chat_id: i64,
+    /// The first line of the title.
     pub chat_title: String,
-    pub snippet: String,
+    /// The first match in the chat's messages, with the text around it. None
+    /// if only the title matches.
+    pub snippet: Option<String>,
 }
 
 #[cfg(test)]

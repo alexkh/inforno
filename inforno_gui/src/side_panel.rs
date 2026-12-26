@@ -22,27 +22,9 @@ pub fn ui_side_panel(ui: &mut egui::Ui, state: &mut State) {
 
             ui.label(t!("chats_label"));
 
-            ui.horizontal(|ui| {
-                let response = ui.add(
-                    egui::TextEdit::singleline(&mut state.search_query)
-                        .hint_text("Search chats...")
-                        .desired_width(ui.available_width() - 80.0)
-                );
-
-                // Emptying the search box also removes the highlights from opened chats
-                if response.changed() && state.search_query.trim().is_empty() {
-                    state.view.chat_highlights.clear();
-                }
-
-                // Allow triggering search on button click OR pressing Enter
-                let enter_pressed = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-
-                if (ui.button("🔍").clicked() || enter_pressed) && !state.search_query.trim().is_empty() {
-                    if let Ok(results) = inforno_core::db::search_chats(&state.view.db_conn, &state.search_query, inforno_core::db::SearchScope::User) {
-                        inforno_render::panes::open_search_results_in_tab(&mut state.view, state.search_query.clone(), results);
-                    }
-                }
-            });
+            if let Err(e) = inforno_render::search::search_field(ui, &mut state.view) {
+                state.error_msg = Some(e.to_string());
+            }
 
             // --- NEW: Horizontal Layout for New Chat actions ---
             ui.horizontal(|ui| {

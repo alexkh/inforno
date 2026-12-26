@@ -3,6 +3,9 @@
 //!
 //! Matches are found in the text egui actually paints, so they work for any label
 //! the chat renderer produces (paragraphs, lists, tables, code) without touching it.
+//! What counts as a match is the search's own rule (`inforno_folio::search`).
+
+use inforno_folio::search::{fold, term as folded};
 
 /// A search term to highlight in one open chat.
 #[derive(Clone, Debug)]
@@ -25,11 +28,6 @@ fn highlight_fill(ui: &egui::Ui) -> egui::Color32 {
     } else {
         egui::Color32::from_rgb(255, 225, 120)
     }
-}
-
-/// Case folding for matching; the same rule SQLite's LIKE uses for ASCII.
-fn fold(c: char) -> char {
-    c.to_lowercase().next().unwrap_or(c)
 }
 
 /// Char offsets of the non-overlapping occurrences of `term` (already folded) in `chars`.
@@ -59,7 +57,7 @@ pub fn snippet_job(ui: &egui::Ui, text: &str, term: &str) -> egui::text::LayoutJ
         ..egui::TextFormat::simple(font, ui.visuals().strong_text_color())
     };
     let chars: Vec<char> = text.chars().collect();
-    let term: Vec<char> = term.trim().chars().map(fold).collect();
+    let term = folded(term);
     let mut bytes: Vec<usize> = text.char_indices().map(|(b, _)| b).collect();
     bytes.push(text.len());
 
@@ -146,7 +144,7 @@ pub fn highlight_contents<R>(
     let first_shape = ui.ctx().graphics_mut(|g| g.entry(layer).next_idx());
     let result = add_contents(ui);
 
-    let term: Vec<char> = highlight.term.chars().map(fold).collect();
+    let term = folded(&highlight.term);
     let fill = highlight_fill(ui);
     let mut first_match: Option<egui::Rect> = None;
     ui.ctx().graphics_mut(|g| {

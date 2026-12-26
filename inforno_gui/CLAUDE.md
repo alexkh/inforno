@@ -57,11 +57,16 @@ make xwin       # MSVC, through cargo-xwin
 **`db.rs`**
 - The Folio: a single-file SQLite database (`.rno`) holding chats, talkers, messages and presets. Works on an open connection; `inforno_core::db` has the paths
 - Schema creation and version checks (`prepare_folio`), ids (`new_id`)
-- Functions: `mk_chat`, `mk_talker`, `mk_msg`, `add_msg`, `insert_msg_after`, `move_msg`, `remove_msg`, `fetch_chat`, `mod_msg_content_reasoning`, `delete_chat`, `search_chats`, exports
+- Functions: `mk_chat`, `mk_talker`, `mk_msg`, `add_msg`, `insert_msg_after`, `move_msg`, `remove_msg`, `fetch_chat`, `mod_msg_content_reasoning`, `delete_chat`, exports
 - `normalize_code_blocks()`: prepares markdown for egui_commonmark (see Code Block Rendering)
 
 **`parsing.rs`**
 - `fenced_blocks()` and `parse_chunks()`: split a message into markdown and fenced code blocks (see Code Block Rendering)
+
+**`search.rs`**
+- What counts as a match (`fold`: case and the dots of `ё` don't matter, one char for one), for the search and for the highlighting. Never `LIKE`: it ignores case only for English letters
+- `Search`: titles and messages, one result per chat. The results tab carries it on with `step`, a few milliseconds per frame, so a large Folio doesn't block the window. `search_chats` does it all at once
+- `SearchScope::Model` leaves note cells out
 
 **`rhai_check.rs`**: telling a Rhai script from a note (`is_likely_rhai`)
 
@@ -71,6 +76,7 @@ make xwin       # MSVC, through cargo-xwin
 - **`host.rs`**: `ChatHost`, what the chat view asks of the app it's in. Anything only the desktop can do (files, Realms, running scripts) goes through it, never into this crate
 - **`chat.rs`** and **`chat/`**: a chat pane. `message.rs`: user and assistant frames; `content.rs`: a message body (markdown, math, plain code blocks, Rhai, ABC scores); `cell.rs`: note cells; `table.rs`: markdown tables; `latex.rs`: math to SVG with Typst and MiTeX
 - **`panes.rs`**: the `egui_tiles` layout and floating panes
+- **`search.rs`**: the search field and the results tab, the same in both apps. What's typed is in `ChatView::search_query`, so it goes with the Folio when that is closed or locked
 - **`score.rs`**, **`search_highlight.rs`**, **`split_button.rs`**
 
 Neither crate may depend on Realms, FUSE, vaultorno, tokio, ollama-rs or openrouter-rs.

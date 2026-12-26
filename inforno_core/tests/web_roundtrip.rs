@@ -125,6 +125,44 @@ fn rne_desktop_worker_roundtrip() {
     compare(&expected, &actual);
 }
 
+/// Chats for `search_test.py`, which knows how often each word is in them.
+fn search_fixture(path: &Path) {
+    let conn = db::connect_folio_db(path).unwrap();
+    let chat = |title: &str, notes: &[&str]| {
+        let mut chat = Chat { title: title.into(), ..Default::default() };
+        db::mk_chat(&conn, &mut chat).unwrap();
+        for note in notes {
+            let mut cell = ChatMsg { msg_role: MsgRole::Cell, content: (*note).into(), ..Default::default() };
+            db::mk_msg(&conn, &mut cell).unwrap();
+            db::add_msg(&conn, chat.id, cell.id, &[chat.talkers[0].id]).unwrap();
+        }
+        chat.id
+    };
+    chat("Discounts", &["Everything is 100% off", "100 off is something else"]);
+    chat("Files", &["snake_case and C:\\temp"]);
+    chat("Ёлочный базар", &["Адрес"]);
+    let trip = chat("Trip", &["Tickets"]);
+    let hotel = chat("Hotel", &["ПРИВЕТ от администратора. Hidden treasure."]);
+    assert!(db::set_chat_parent(&conn, hotel, Some(trip)).unwrap());
+    chat("Letters", &[&format!("{} needle", "İ".repeat(60))]);
+    chat("Greetings", &["Hello World", "Привет, мир! И ещё раз: привет."]);
+}
+
+#[test]
+#[ignore = "requires the web release build, Python Playwright and a browser"]
+fn browser_search() {
+    use db::protected::{self, Protected};
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    search_fixture(&path("Search.rno"));
+    let pending = protected::new_credentials().unwrap();
+    fs::write(path("code.txt"), &**pending.secrets.code.as_ref().unwrap()).unwrap();
+    let mut conn = protected::memory_copy(&mut db::connect_folio_db(&path("Search.rno")).unwrap()).unwrap();
+    Protected::create(&path("Secret.rne"), pending, &mut conn).unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../inforno_web/search_test.py");
+    assert!(std::process::Command::new("python3").arg(script).arg(dir.path()).status().unwrap().success());
+}
+
 #[test]
 #[ignore = "requires the web release build, Python Playwright and a browser"]
 fn browser_encrypted_folios() {

@@ -167,7 +167,6 @@ pub struct State {
     /// Inline diffs mounted in the code blocks of messages.
     pub inline_diffs: InlineDiffs,
     pub file_dialog: egui_file_dialog::FileDialog,
-    pub search_query: String,
     /// Old key names the open Realm's realm2.yml still uses, for the banner
     /// (`inforno_core::realm::legacy_realm_keys`). Empty outside a Realm.
     pub realm_legacy_keys: Vec<String>,
@@ -564,7 +563,6 @@ impl State {
             editor_apps: std::collections::HashMap::new(),
             inline_diffs: InlineDiffs::new(),
             file_dialog: egui_file_dialog::FileDialog::new(),
-            search_query: String::new(),
             realm_legacy_keys,
             legacy_folio,
             folio_unavailable,
