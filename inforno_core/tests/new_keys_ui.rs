@@ -12,7 +12,7 @@ use ui::{notes, run};
 fn new_keys_ui() {
     let tmp = tempfile::tempdir().unwrap();
     let (path, code, key) = run(tmp.path(), "new-keys");
-    let copy = path.with_file_name("Notebook-new.rne");
+    let copy = path.with_file_name("Notebook_new.rne");
     assert_eq!(notes(&path, &code), ["Before"], "the old file stays as it was");
     for old in [&code, &key] {
         assert!(Protected::open(&copy, old).is_err());

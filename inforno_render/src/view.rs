@@ -9,8 +9,8 @@ use egui_tiles::TileId;
 use rusqlite::Connection;
 use rust_i18n::t;
 
-use inforno_folio::db::{fetch_chat, fetch_chat_titles, mod_chat_title};
-use inforno_folio::types::{Chat, DbChat, ModelPresets, load_model_presets};
+use inforno_folio::db::{fetch_chat, fetch_chat_titles, insert_msg_after, mk_msg, mod_chat_title, reload_msg_ids};
+use inforno_folio::types::{Chat, ChatMsg, DbChat, ModelPresets, MsgRole, load_model_presets};
 
 use crate::chat::{ChatMsgUi, MathCache};
 use crate::chat_tree::{Folding, shown_title};
@@ -207,6 +207,87 @@ impl ChatView {
             open_chat_in_tab(self, 0);
         }
         self.reload_db_chats();
+    }
+
+    /// Another window has changed the Folio: reads the list and the open chats
+    /// again. Tabs stay, and so does everything typed here that isn't saved.
+    pub fn reload_changed(&mut self) -> rusqlite::Result<()> {
+        load_model_presets(&self.db_conn, &mut self.presets);
+        let listed = fetch_chat_titles(&self.db_conn)?;
+        let exists = |id: &i64| listed.iter().any(|c| c.id == *id);
+        // Chats that aren't saved yet have temporary ids, 0 and below.
+        let open: Vec<i64> = self.open_chats.keys().copied().filter(|id| *id > 0).collect();
+        let mut gone: Vec<i64> = self.db_chats.iter().map(|c| c.id).filter(|id| !exists(id)).collect();
+        gone.extend(open.iter().filter(|id| !exists(id) && !self.db_chats.iter().any(|c| c.id == **id)));
+
+        let mut homeless: Vec<String> = Vec::new();
+        for id in open {
+            if gone.contains(&id) {
+                let Some(chat) = self.open_chats.get_mut(&id) else { continue };
+                let order = chat.talkers.first().map_or(&[][..], |omnis| &omnis.msg_ids);
+                homeless.extend(order.iter().filter_map(|id| chat.msg_pool.get(id))
+                    .filter(|m| m.is_unsaved).map(|m| m.content.clone()));
+                homeless.push(std::mem::take(&mut chat.draft_note));
+            } else {
+                let fresh = fetch_chat(&self.db_conn, id, &self.presets)?;
+                if let Some(old) = self.open_chats.insert(id, fresh) {
+                    self.keep_unsaved(id, old)?;
+                }
+            }
+        }
+        if gone.is_empty() {
+            self.db_chats = listed;
+        } else {
+            self.forget_deleted_chats(&gone);
+        }
+        homeless.retain(|text| !text.trim().is_empty());
+        if !homeless.is_empty() {
+            self.open_new_chat(Chat { draft_note: homeless.join("\n\n"), ..Default::default() }, false);
+        }
+        Ok(())
+    }
+
+    /// Puts what only this window knew about chat `id` into the chat as it was
+    /// just read.
+    fn keep_unsaved(&mut self, id: i64, old: Chat) -> rusqlite::Result<()> {
+        let Some(chat) = self.open_chats.get_mut(&id) else { return Ok(()) };
+        chat.draft_note = old.draft_note;
+        chat.draft_is_rhai = old.draft_is_rhai;
+        for talker in &mut chat.talkers {
+            talker.muted = old.talkers.iter().find(|t| t.id == talker.id).map_or(talker.muted, |t| t.muted);
+        }
+        let mut both_changed = Vec::new();
+        for (msg_id, was) in old.msg_pool {
+            let Some(now) = chat.msg_pool.get_mut(&msg_id) else {
+                // Deleted there, still being typed here
+                if was.is_unsaved && !was.content.trim().is_empty() {
+                    let gap = if chat.draft_note.trim().is_empty() { "" } else { "\n\n" };
+                    chat.draft_note = format!("{}{gap}{}", chat.draft_note, was.content);
+                }
+                continue;
+            };
+            now.volatile_output = was.volatile_output;
+            if was.is_unsaved {
+                if was.stored.as_deref() != Some(now.source()) {
+                    both_changed.push((msg_id, now.source().to_owned()));
+                }
+                now.set_unsaved(was.content);
+            } else if was.content != now.content
+                && let Some(ui) = self.chat_msg_ui.get_mut(&msg_id)
+            {
+                ui.is_rhai = None; // depends on the text
+            }
+        }
+        // Saving would replace what the other window wrote in the same note.
+        // Keep that text as a note of its own, below.
+        let talkers: Vec<i64> = chat.talkers.iter().map(|t| t.id).collect();
+        for (after, theirs) in both_changed {
+            let mut note = ChatMsg { msg_role: MsgRole::Cell, content: theirs, ..Default::default() };
+            mk_msg(&self.db_conn, &mut note)?;
+            insert_msg_after(&self.db_conn, id, after, note.id, &talkers)?;
+            chat.msg_pool.insert(note.id, note);
+        }
+        reload_msg_ids(&self.db_conn, chat)
     }
 
     /// Names the panes ("A1", "B2"...) and finds the ones each chat is in.

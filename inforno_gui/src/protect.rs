@@ -554,7 +554,7 @@ pub fn menu(ui: &mut egui::Ui, state: &mut State) {
             ui.close();
         }
         if ui.button(t!("protect_new_keys_btn")).on_hover_text(t!("protect_new_keys_tooltip")).clicked() {
-            save_dialog(state, FileOp::SaveEncryptedCopy, protected::EXTENSION);
+            crate::save_folio::dialog(state, FileOp::SaveEncryptedCopy);
             ui.close();
         }
         if ui.button(t!("protect_plain_copy_btn")).clicked() {
@@ -578,31 +578,9 @@ pub fn menu(ui: &mut egui::Ui, state: &mut State) {
             ui.close();
         }
     } else if ui.button(t!("protect_encrypted_copy_btn")).on_hover_text(t!("protect_encrypted_copy_tooltip")).clicked() {
-        save_dialog(state, FileOp::SaveEncryptedCopy, protected::EXTENSION);
+        crate::save_folio::dialog(state, FileOp::SaveEncryptedCopy);
         ui.close();
     }
-}
-
-fn save_dialog(state: &mut State, op: FileOp, extension: &'static str) {
-    let encrypted = matches!(op, FileOp::SaveEncryptedCopy);
-    state.pending_file_dialog_op = Some(op);
-    let mut dialog = egui_file_dialog::FileDialog::new()
-        .default_file_name("")
-        .add_file_filter(
-            "Inforno Folio",
-            egui_file_dialog::Filter::new(move |p: &Path| p.extension().is_some_and(|e| e == extension)),
-        );
-    // Next to the old file. Never for a plain copy: that may be a cloud folder.
-    if encrypted && let Some(old) = state.protection.as_ref().map(Protection::path) {
-        if let Some(dir) = old.parent().filter(|dir| dir.is_dir()) {
-            dialog = dialog.initial_directory(dir.to_owned());
-        }
-        if let Some(stem) = old.file_stem() {
-            dialog = dialog.default_file_name(&format!("{}-new.{extension}", stem.to_string_lossy()));
-        }
-    }
-    state.file_dialog = dialog;
-    state.file_dialog.save_file();
 }
 
 fn modal(title: impl Into<egui::WidgetText>) -> egui::Window<'static> {
@@ -646,7 +624,7 @@ pub fn ui_windows(ctx: &egui::Context, state: &mut State) {
                 }
                 if ui.button(t!("protect_plain_copy_confirm")).clicked() {
                     state.protect_ui.confirm_plain = false;
-                    save_dialog(state, FileOp::SavePlainCopy, "rno");
+                    crate::save_folio::dialog(state, FileOp::SavePlainCopy);
                 }
             });
         });

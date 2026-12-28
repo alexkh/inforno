@@ -231,6 +231,8 @@ Neither crate may depend on Realms, FUSE, vaultorno, tokio, ollama-rs or openrou
 - **Save As** (`FileOp::SaveAs`): save to a new file and continue there
 - **Save Copy** (`FileOp::SaveCopy`): save a copy and stay in this Folio
 - Neither changes, moves or removes the old file (`save_folio.rs`). `protected::copy_plain` copies a plain Folio from disk to disk on a thread, through a temporary file beside the new one. Never `fs::rename` (it fails between drives) or `fs::copy` (it empties a file that is copied onto itself)
+- `watch.rs`: shows what another window wrote to the same plain Folio (`db::watch::Watch`, `ChatView::reload_changed`, which keeps unsaved text), and a banner when the file was replaced, moved or deleted
+- Names that Inforno makes up come from `inforno_folio::names`, never those a person types
 - Also `Clear` (Clear Folio), `Attach` (files for the prompt), `ExportChat` (Markdown), `ExportNotebook` (`.ron`), and `OpenEditor` / `OpenMerge` with their `...Right` variants for the right pane
 - `SavePlainCopy` and `SaveEncryptedCopy` (`protect.rs`). With an `.rne` open, `SaveEncryptedCopy` is "Save a copy with new keys". For an unlocked `.rne`, `SaveAs`, `SaveCopy` and `Clear` work on the in-memory Folio instead of the file
 - Uses `egui-file-dialog` crate for file dialogs (`state.file_dialog`)

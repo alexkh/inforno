@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use inforno_folio::names;
 use rusqlite::{Connection, OpenFlags, params};
 
 use crate::common::MyError;
@@ -64,7 +65,7 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 }
 
 /// Where "Move into folios" puts a converted Folio: `<stem>.rno` in the
-/// folios directory, or `<stem>-2.rno`, `<stem>-3.rno`... if that's taken.
+/// folios directory, or `<stem>_2.rno`, `<stem>_3.rno`... if that's taken.
 /// A project's `.inforno/info.rno` is named after the project directory.
 /// None when the Folio stays where it is: it's already in the folios
 /// directory, or it's the Home Folio, which Inforno opens from its fixed
@@ -81,18 +82,15 @@ pub fn conversion_destination(src: &Path) -> Option<PathBuf> {
     let is_project_folio = src.file_name().is_some_and(|n| n == "info.rno")
         && parent.file_name().is_some_and(|n| n == ".inforno");
     let stem = if is_project_folio {
-        parent.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str())
+        parent.parent().and_then(|p| p.file_name()).map(|n| names::file_name(&n.to_string_lossy()))
     } else {
-        src.file_stem().and_then(|s| s.to_str())
+        src.file_stem().and_then(|s| s.to_str()).map(str::to_owned)
     }
     .filter(|s| folio_path_for(s).is_ok())
-    .unwrap_or("folio");
+    .unwrap_or_else(|| "folio".into());
 
-    (1..=999u32).find_map(|n| {
-        let name = if n == 1 { stem.to_string() } else { format!("{}-{}", stem, n) };
-        let path = folio_path_for(&name).ok()?;
-        (!path.exists()).then_some(path)
-    })
+    let name = names::free_name(&stem, |name| folio_path_for(name).is_ok_and(|path| path.exists()));
+    folio_path_for(&name).ok()
 }
 
 /// The older format a Folio is in.

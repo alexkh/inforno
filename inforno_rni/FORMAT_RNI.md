@@ -363,7 +363,7 @@ else has saved after the end date, because times never go backwards.
 ## 6 What a device remembers
 
 For each container ID: the highest list number and its fingerprint, the newest
-record it has seen, and the title. No key and no code. On Desktop this is a
+record it has seen, and the file name. No key and no code. On Desktop this is a
 small file in Inforno's data folder, on the Web an IndexedDB record.
 
 | The file has… | Inforno… |
@@ -383,7 +383,7 @@ One change covers both open wishes: files in the new format, and saving
 whichever credential was typed.
 
 - `inforno_core::device_unlock` gets record format 2: container ID → locator,
-  kind (`code` or `recovery`), credential, title, limit.
+  kind (`code` or `recovery`), credential, file name, limit.
 - The **locator** replaces the salt. If a slot in the file has it, the saved
   credential fits. Otherwise ask, and never try it. This works for a recovery
   key too, and after a member was removed.
@@ -401,12 +401,12 @@ The table names are a proposal.
 | Table | Contents |
 |---|---|
 | `rni_info` | Format number |
-| `rni_bookmark` | ID, kind (Folio, collection, group), Folio ID, title, parent group, position, pinned, time changed, time deleted |
+| `rni_bookmark` | ID, kind (Folio, collection, group), container ID (`.rni` only), title in this collection, parent group, position, pinned, time changed, time deleted |
 | `rni_place` | For a bookmark, one or more places to look, in order |
-| `rni_unit` | Folio ID, chat ID and message ID for each entry of the word index |
+| `rni_unit` | Bookmark ID, chat ID and message ID for each entry of the word index |
 | `rni_word` | FTS5 word index without the text itself |
 | `rni_indexed` | Which state of which Folio is in the index |
-| `rni_file` | ID, name, Folio ID, whole file as a blob, its `H` |
+| `rni_file` | ID, name, whole file as a blob, its `H` |
 
 ### 7.1 `index.rni`
 
@@ -427,8 +427,10 @@ The table names are a proposal.
 
 ### 7.2 How a place is stored
 
-**A path is only a hint. The Folio ID is what counts.** A project that was
-zipped, sent and unpacked on Windows still has to find its Folios.
+**A path starts at the index, never at the root of a drive.** A project that was
+zipped, sent and unpacked on Windows still has to find its Folios. A plain
+`.rno` has no ID: anyone could copy or forge it, and a Folio's meaning depends on
+the context.
 
 | Kind | Value | Works after moving the whole folder |
 |---|---|---|
@@ -451,22 +453,19 @@ mean nothing elsewhere and often contain a user name.
 1. The exact path.
 2. The same path, ignoring upper and lower case and Unicode form, if exactly one
    file matches.
-3. The Folio ID among the files in the folder of the index and below. For an
-   encrypted `.rni` that takes only its first 24 bytes. A plain `.rno` has to be
-   opened for it, so this happens only when a bookmark is missing, and in the
-   background.
-4. Found: correct the path. Not found: show it grey, and offer "Find…".
-
-If several files have the same ID, they are copies. Inforno lists them all and
-never picks one silently.
+3. The same file name in the folder of the index and below. An encrypted `.rni`
+   is found by its container ID instead, in its first 24 bytes, so it may have
+   been renamed too.
+4. Exactly one found: correct the path. None: show it grey, and offer "Find…".
+   Several: list them all and never pick one silently.
 
 | What can go wrong | What helps |
 |---|---|
 | Unpacked in another place or on another drive | `rel` starts at the index |
-| An unpacking tool garbles Cyrillic names | The convention has none. For other files: step 3, the Folio ID |
-| Windows doesn't allow `: ? * " < > \|`, names like `CON`, or a dot or space at the end | The naming convention (7.5) never produces them |
-| `Notes.rno` and `notes.rno` collide on Windows and macOS | The convention knows only lower case |
-| Very long paths on Windows | Names have at most 60 characters plus the ending |
+| An unpacking tool garbles Cyrillic names | Names made by the convention have none. For other files: "Find…" |
+| Windows doesn't allow `: ? * " < > \|`, names like `CON`, or a dot or space at the end | The naming convention (7.5) never produces them. For typed names: "Find…" |
+| `Notes.rno` and `notes.rno` collide on Windows and macOS | The convention knows only lower case, and step 2 finds the one that is left |
+| Very long paths on Windows | Names made by the convention have at most 60 characters plus the ending |
 | Google Drive's file ID is lost | `rel` is tried first |
 | The index was left out of the ZIP | The files count: it is rebuilt from the folder |
 
@@ -499,22 +498,26 @@ about as fast as a separate file (0.4 ms instead of 0.3 ms for 1 MiB).
 
 ### 7.5 File names
 
-One convention for all `.rno` and `.rni` files, and for folders that Inforno
-creates: **`a`–`z`, `0`–`9` and `_`, nothing else.** Words are separated by one
-underscore. No capitals, spaces or dashes. The free-form title is inside the
-Folio, so the name doesn't have to be pretty.
+One convention for the names of `.rno` and `.rni` files that Inforno makes up
+itself, and for folders that it creates: **`a`–`z`, `0`–`9` and `_`, nothing
+else.** Words are separated by one underscore. No capitals, spaces or dashes.
 
-Inforno makes the name from the first title, in this order:
+**A name that a person types is never changed,** Cyrillic included. A Folio has
+no title inside: its file name is its only name, except where an index gives it
+another one.
+
+Inforno makes the name from a text such as the title of a chat, in this order:
 
 1. Lower case. Cyrillic is written in Latin letters: `ж` zh, `х` kh, `ц` ts, `ч`
    ch, `ш` sh, `щ` shch, `ы` y, `й` y, `э` e, `ё` yo, `ю` yu, `я` ya, `ъ` and `ь`
-   nothing. Accents are dropped.
+   nothing. Ukrainian and Belarusian: `і` i, `ї` yi, `є` ye, `ґ` g, `ў` u. Accents
+   are dropped.
 2. Every other run of characters becomes one `_`. None at the start or end.
 3. At most 60 characters. If nothing is left, the name is `folio`.
 4. Names that Windows reserves get `_folio` added.
 5. If the name is taken, `_2`, `_3` and so on.
 
-| Title | File |
+| Text | File |
 |---|---|
 | Поездка в Ригу | `poezdka_v_rigu.rno` |
 | Щи да каша: рецепты №2 | `shchi_da_kasha_retsepty_2.rno` |
@@ -522,16 +525,16 @@ Inforno makes the name from the first title, in this order:
 | Notes 2026-12-25 | `notes_2026_12_25.rno` |
 | 日記 | `folio.rno` |
 
-- Changing the title later doesn't rename the file.
+- Renaming a chat later doesn't rename the file.
 - **Files with other names still work.** They are listed and opened, and never
-  renamed on their own. In a save dialog Inforno suggests a name, but keeps what
-  the user types.
-- Until a device knows the title, `poezdka_v_rigu.rno` is shown as "Poezdka v
-  rigu". The title from `index.rni` or the first opening replaces it. A group for
-  a folder can have a title of its own in the index.
-- Desktop and Web share one function for this, with the table above as its test.
-  Today the Web's `fileName` keeps Cyrillic, capitals and dashes, and Desktop
-  adds `-new` to copies. Both change.
+  renamed on their own.
+- Save dialogs suggest the Folio's own name, with `_2` if it's taken, or `_new`
+  for new keys. Only the Home Folio gets its name from the chat in front. An
+  encrypted copy of it is called `folio`, so the name says nothing.
+- `poezdka_v_rigu.rno` is shown as "Poezdka v rigu". A title from `index.rni`
+  replaces it. A group for a folder can have a title of its own in the index.
+- One function does this, `inforno_folio::names`, with the table above as its
+  test. On the Web the user types the name, so `fileName` keeps it.
 
 ## 8 New tables in a Folio
 
@@ -542,15 +545,16 @@ versions of Inforno already accept extra tables.
 
 | Table | Contents | Stage |
 |---|---|---|
-| `rno_setting` | Name and value: title, random Folio ID (`.rno` only, an `.rni` has its container ID), defaults for history | Folios |
+| `rno_setting` | Name and value: defaults for history. Never a title or an ID | History |
 | `rno_secret` | ID, name, who can open it, sealed bytes | Secrets |
 | `rno_history` | ID, chat, message, old text, time, member ID | History |
 
 **Secrets.** An entry is sealed either with `K(editors' key, "RNI1/secret")`, for
 root and editors in an encrypted `.rni`, or for the public key of a named outside
 service such as a helper next to ComfyUI. The second kind works in a plain `.rno`
-too. The ID of the entry and of the Folio are part of the associated data, so an
-entry can't be moved unnoticed. The layout is fixed in that stage.
+too. The ID of the entry and of the container are part of the associated data, so
+an entry can't be moved unnoticed. A plain `.rno` has no such ID, so there an entry
+can be copied into another Folio. The layout is fixed in that stage.
 
 **History.** Inforno writes it itself, without triggers, because the Web refuses
 Folios with unknown triggers on `rno_` tables. Off by default, switched on per
@@ -697,7 +701,8 @@ save is dropped together with `.rne`.
    user. An organization needs someone in charge anyway.
 3. Nothing from `.rne` is kept: no files, no saved codes.
 4. The recovery key starts with `rnikey1`.
-5. File names follow 7.5.
+5. File names that Inforno makes up follow 7.5.
+6. A plain Folio has no title and no ID.
 
 **For an outside reviewer**
 

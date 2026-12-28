@@ -243,3 +243,109 @@ fn a_failed_save_keeps_the_text_and_the_way_back() {
     assert_eq!(app.stored(), WRITTEN);
     assert!(!app.msg().is_unsaved);
 }
+
+// --- Another window on the same Folio ---
+
+impl App {
+    /// What another window did, and this one noticing it.
+    fn elsewhere(&mut self, sql: &str) {
+        self.view.db_conn.execute_batch(&sql.replace("NOTE", &self.note.to_string())).unwrap();
+        self.view.reload_changed().unwrap();
+        self.settle();
+    }
+
+    /// Every note of the open chat, in order, as the Folio has it.
+    fn notes(&self) -> Vec<String> {
+        let chat = &self.view.open_chats[&self.view.active_chat_id.unwrap()];
+        chat.talkers[0].msg_ids.iter().map(|id| self.view.db_conn
+            .query_row("select content from rno_msg where id = ?1", [id], |r| r.get(0)).unwrap()).collect()
+    }
+}
+
+const CHANGE: &str = "update rno_msg set content = 'theirs' where id = NOTE";
+
+#[test]
+fn a_change_from_another_window_is_shown() {
+    let mut app = App::new();
+    app.elsewhere(CHANGE);
+    assert!(app.find("theirs").is_some());
+    app.elsewhere("update rno_chat set title = 'renamed there'");
+    assert_eq!(app.view.db_chats[0].title, "renamed there");
+    assert_eq!(app.view.open_chats[&app.view.active_chat_id.unwrap()].title, "renamed there");
+}
+
+#[test]
+fn cancel_never_brings_back_what_another_window_replaced() {
+    for leave in ["👁 View", "Escape"] {
+        let mut app = App::new();
+        app.click("📝 Edit"); // open, but nothing typed
+        app.elsewhere(CHANGE);
+        assert!(app.find("👁 View").is_some(), "still in Edit mode");
+        if leave == "Escape" { app.key(Key::Escape, Modifiers::NONE) } else { app.click(leave) }
+        assert!(app.find("📝 Edit").is_some());
+        assert_eq!(app.stored(), "theirs", "{leave}");
+    }
+    // Typing starts from the new text, and Cancel goes back to it.
+    let mut app = App::new();
+    app.click("📝 Edit");
+    app.elsewhere(CHANGE);
+    app.type_text("My ");
+    assert_eq!(app.msg().source(), "My theirs");
+    app.click("Cancel");
+    assert_eq!(app.stored(), "theirs");
+}
+
+#[test]
+fn a_note_changed_in_both_windows_keeps_both_texts() {
+    let mut app = App::new();
+    app.click("📝 Edit");
+    app.type_text("Mine ");
+    let mine = format!("Mine {WRITTEN}");
+    app.elsewhere(CHANGE);
+    assert!(app.msg().is_unsaved && app.msg().source() == mine, "typing isn't disturbed");
+    app.view.reload_changed().unwrap(); // the same change only counts once
+    app.type_text("too ");
+    app.key(Key::S, Modifiers::COMMAND);
+    assert_eq!(app.notes(), [format!("Mine too {WRITTEN}"), "theirs".into()]);
+    assert!(app.host.errors.is_empty());
+}
+
+#[test]
+fn unsaved_text_survives_what_another_window_deletes() {
+    // The note
+    let mut app = App::new();
+    app.click("📝 Edit");
+    app.type_text("Mine ");
+    app.elsewhere("delete from rno_msg_map where msg_id = NOTE; delete from rno_msg where id = NOTE");
+    let id = app.view.active_chat_id.unwrap();
+    assert_eq!(app.view.open_chats[&id].draft_note, format!("Mine {WRITTEN}"));
+    // The whole chat
+    let mut app = App::new();
+    app.click("📝 Edit");
+    app.type_text("Mine ");
+    let id = app.view.active_chat_id.unwrap();
+    app.view.open_chats.get_mut(&id).unwrap().draft_note = "a draft".into();
+    inforno_folio::db::delete_chat(&app.view.db_conn, id).unwrap();
+    app.elsewhere("");
+    assert!(app.view.db_chats.is_empty() && !app.view.open_chats.contains_key(&id));
+    let new = &app.view.open_chats[&app.view.active_chat_id.unwrap()];
+    assert_eq!((new.id <= 0, new.draft_note.clone()), (true, format!("Mine {WRITTEN}\n\na draft")));
+}
+
+#[test]
+fn a_change_elsewhere_leaves_drafts_tabs_and_muted_talkers_alone() {
+    let mut app = App::new();
+    let id = app.view.active_chat_id.unwrap();
+    app.view.open_new_chat(Chat { draft_note: "new chat".into(), ..Default::default() }, false);
+    app.settle();
+    let chat = app.view.open_chats.get_mut(&id).unwrap();
+    chat.draft_note = "a draft".into();
+    chat.talkers[1].muted = true;
+    let tabs = app.view.pane_tree.tiles.len();
+    app.elsewhere(CHANGE);
+    let chat = &app.view.open_chats[&id];
+    assert_eq!((chat.draft_note.as_str(), chat.talkers[1].muted), ("a draft", true));
+    assert_eq!(app.view.open_chats[&0].draft_note, "new chat");
+    assert_eq!((app.view.pane_tree.tiles.len(), app.view.active_chat_id), (tabs, Some(0)));
+    assert_eq!(app.notes().len(), 0, "the new chat isn't saved");
+}

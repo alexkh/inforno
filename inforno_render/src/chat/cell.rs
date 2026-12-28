@@ -249,6 +249,13 @@ pub(super) fn render_note_cell(
         enter_edit_mode(ui, edit_mode_id, &note_content);
         is_edit_mode = true;
     }
+    // Another window may have changed the note since Edit was pressed. Cancel
+    // must not bring the old text back.
+    if is_edit_mode && !edit_changed(ui, msg, edit_mode_id)
+        && edit_original(ui, edit_mode_id).is_some_and(|original| original != note_content)
+    {
+        ui.data_mut(|d| d.insert_temp(edit_mode_id.with("original"), note_content.clone()));
+    }
 
     let max_w = cell_width(ctx);
 

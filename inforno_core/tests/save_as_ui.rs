@@ -4,14 +4,8 @@
 #![cfg(target_os = "linux")]
 mod ui;
 use inforno_core::db;
+use ui::plain_notes;
 use std::{fs, io::Write, os::unix::fs::MetadataExt, path::Path, process::Stdio};
-
-fn notes(file: &Path) -> Vec<String> {
-    let conn = db::connect_folio_db(file).unwrap();
-    assert_eq!(conn.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
-    let mut query = conn.prepare("SELECT content FROM rno_msg ORDER BY id").unwrap();
-    query.query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
-}
 
 #[test]
 #[ignore = "requires a release desktop binary and an isolated X11 session"]
@@ -25,9 +19,9 @@ fn save_as_ui() {
     writeln!(child.stdin.take().unwrap(), "-\n-\n-").unwrap(); // there are no credentials
     assert!(child.wait().unwrap().success());
     // The old file stays as it was. Everything later is in the new one.
-    assert_eq!(notes(&path), ["One"]);
-    assert_eq!(notes(&other.path().join("copy.rno")), ["One"]);
-    assert_eq!(notes(&other.path().join("next.rno")), ["One", "Two", "Three", "Four"]);
+    assert_eq!(plain_notes(&path), ["One"]);
+    assert_eq!(plain_notes(&other.path().join("copy.rno")), ["One"]);
+    assert_eq!(plain_notes(&other.path().join("next.rno")), ["One", "Two", "Three", "Four"]);
     let mut names: Vec<_> = fs::read_dir(other.path()).unwrap().flatten().map(|e| e.file_name()).collect();
     names.sort();
     assert_eq!(names, ["copy.rno", "next.rno"], "nothing else is left behind");

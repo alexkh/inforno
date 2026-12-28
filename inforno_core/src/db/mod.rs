@@ -12,6 +12,7 @@ pub use inforno_folio::db::*;
 pub mod cache;
 pub mod migrate;
 pub mod protected;
+pub mod watch;
 
 /// Where Inforno creates new Folios unless told otherwise:
 /// `<data_dir>/folios`. A Folio can live anywhere; a Realm links to each

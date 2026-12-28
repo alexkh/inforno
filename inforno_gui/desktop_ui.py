@@ -110,7 +110,7 @@ def new_keys():
     time.sleep(1)
     shot("34-done")
     click(188, 365)  # OK
-    copy = folio.with_name("Notebook-new.rne")
+    copy = folio.with_name("Notebook_new.rne")
     before = copy.read_bytes()
     click(340, 171)
     x("type", "--delay", 35, "After")
@@ -304,8 +304,9 @@ def save_as():
         time.sleep(0.4)
         click(110, entry)
         time.sleep(1)
-        click(450, 360)
-        x("type", "--delay", 35, name)
+        if name:  # otherwise the suggested one
+            x("key", "ctrl+a")
+            x("type", "--delay", 35, name)
         time.sleep(0.4)
         click(616, 387)
         time.sleep(1.5)
@@ -343,9 +344,72 @@ def save_as():
     assert app.wait(timeout=15) == 0
 
 
+def two_windows():
+    """Two windows on one plain Folio, then a file that a sync replaces."""
+    global app
+    first = app
+
+    def write(text, y):
+        click(400, y)
+        x("type", "--delay", 35, text)
+        time.sleep(0.4)
+        click(500, 400)  # Leave the draft editor to commit the note.
+
+    second = launch(home)
+    try:
+        app = second
+        activate(second)
+        app = first
+        activate(first)
+        write("One", 511)
+        time.sleep(2.5)  # nobody touches the second window meanwhile
+        app = second
+        activate(second)
+        shot("71-second-sees-the-chat")
+        click(100, 325)
+        write("Two", 171)
+        time.sleep(2.5)
+        app = first
+        activate(first)
+        shot("72-first-sees-the-note")
+        write("Three", 249)
+        time.sleep(2.5)
+        app = second
+        activate(second)
+        shot("73-second-sees-three")
+        x("key", "alt+F4")
+        assert second.wait(timeout=15) == 0
+    finally:
+        if second.poll() is None:
+            second.terminate()
+            second.wait(timeout=5)
+    app = first
+    activate(first)
+    other = folio.with_name("synced")
+    other.write_bytes(folio.read_bytes())
+    os.replace(other, folio)
+    time.sleep(3.5)
+    shot("74-replaced")
+    click(60, 35)
+    time.sleep(0.4)
+    click(110, 147)  # Save As
+    time.sleep(1)
+    shot("75-suggested")
+    x("key", "Return")
+    time.sleep(2)
+    shot("76-saved")
+    write("Four", 327)
+    time.sleep(1)
+    (folio.with_name("notebook_2.rno")).rename(folio.with_name("moved.rno"))
+    time.sleep(3.5)
+    shot("77-gone")
+    x("key", "alt+F4")
+    assert first.wait(timeout=15) == 0
+
+
 assert x("getdisplaygeometry") == "800 600", "use a dedicated 800x600 Xvfb display"
 steps = {"one-click": one_click, "new-keys": new_keys, "saved-list": saved_list,
-         "chat-tree": chat_tree, "save-as": save_as}.get(sys.argv[2])
+         "chat-tree": chat_tree, "save-as": save_as, "two-windows": two_windows}.get(sys.argv[2])
 if steps:
     with launch(home, sys.argv[3] if sys.argv[2] == "save-as" else folio.parent) as app:
         try:
@@ -432,6 +496,7 @@ with launch(home) as first:
         shot("12-conflict-retry")
         click(405, 360)
         shot("13-save-as")
+        x("key", "ctrl+a")  # the suggested name
         enter("Separate.rne")
         assert folio.with_name("Separate.rne").is_file()
         assert folio.read_bytes() == before

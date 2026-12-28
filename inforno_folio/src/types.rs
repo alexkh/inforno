@@ -216,6 +216,9 @@ pub struct ChatMsg {
     pub volatile_output: Option<String>,
     #[serde(skip)]
     pub is_unsaved: bool,
+    /// While `is_unsaved`: the text the Folio had when typing began.
+    #[serde(skip)]
+    pub stored: Option<String>,
     /// The text as it was written, when `content` was adjusted. Read it with
     /// `source`, set it with `set_source`.
     #[serde(skip)]
@@ -238,6 +241,9 @@ impl ChatMsg {
     /// Sets the text while it's being typed: drawn as it is until it's
     /// saved (`set_source`).
     pub fn set_unsaved(&mut self, text: String) {
+        if !self.is_unsaved {
+            self.stored = Some(self.source().to_owned());
+        }
         self.content = text;
         self.written = None;
         self.is_unsaved = true;

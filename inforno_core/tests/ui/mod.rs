@@ -1,5 +1,6 @@
 //! What the desktop UI tests share. Each has a file of its own, since both
 //! need the display to themselves.
+#![allow(dead_code)] // each uses a part
 use inforno_core::db::{self, protected::{self, Protected}};
 use inforno_folio::types::Chat;
 use std::{fs, io::Write, path::{Path, PathBuf}, process::{Command, Stdio}};
@@ -8,6 +9,14 @@ pub fn script(folio: &Path, mode: &str) -> Command {
     let mut command = Command::new("python3");
     command.arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../inforno_gui/desktop_ui.py")).arg(folio).arg(mode);
     command
+}
+
+/// Every message of a plain Folio, the oldest first.
+pub fn plain_notes(file: &Path) -> Vec<String> {
+    let conn = db::connect_folio_db(file).unwrap();
+    assert_eq!(conn.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
+    let mut query = conn.prepare("SELECT content FROM rno_msg ORDER BY id").unwrap();
+    query.query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
 }
 
 /// Runs the script on a new encrypted Folio in `dir`, and gives back its

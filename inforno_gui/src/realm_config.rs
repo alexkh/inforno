@@ -1628,7 +1628,7 @@ fn ui_new_realm_wizard(ctx: &egui::Context, state: &mut State) {
 
                             let folio_dir = proj_dirs.data_dir().join("folios");
                             let _ = std::fs::create_dir_all(&folio_dir);
-                            let default_folio_path = folio_dir.join(format!("{}.rno", realm_name));
+                            let default_folio_path = folio_dir.join(format!("{}.rno", inforno_core::names::file_name(&realm_name)));
                             let path_str = default_folio_path.to_string_lossy().replace('\\', "/");
                             
                             // TODO: Handle actual SQLite Folio file copying/creation logic here

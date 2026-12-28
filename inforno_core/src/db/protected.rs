@@ -5,7 +5,7 @@
 //! complete container, written beside it and atomically renamed over it.
 //! Plaintext is never created at an `.rne` path.
 use std::{
-    fs::{self, File},
+    fs::{self, File, Permissions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -293,11 +293,17 @@ pub fn copy_plain(from: &Path, to: &Path) -> Result<()> {
         return Err(ProtectedError::SameFile);
     }
     let source = Connection::open_with_flags(from, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    copy_open(&source, to, || fs::metadata(from).map(|m| m.permissions()))
+}
+
+/// Copy the open plain Folio `source` to the file `to`, as `copy_plain` does.
+/// This works even if the file of `source` was replaced or deleted.
+pub fn copy_open(source: &Connection, to: &Path, permissions: impl FnOnce() -> io::Result<Permissions>) -> Result<()> {
     let file = temporary(to)?;
     let mut target = Connection::open_with_flags(file.path(), OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
     // Only a complete copy is ever used, and `replace` syncs it.
     target.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF")?;
-    let backup = Backup::new(&source, &mut target)?;
+    let backup = Backup::new(source, &mut target)?;
     let mut moved = Instant::now();
     loop {
         match backup.step(1024)? {
@@ -309,8 +315,11 @@ pub fn copy_plain(from: &Path, to: &Path) -> Result<()> {
     }
     drop(backup);
     target.close().map_err(|(_, e)| e)?;
-    let permissions = fs::metadata(to).or_else(|_| fs::metadata(from))?.permissions();
-    file.as_file().set_permissions(permissions)?;
+    let permissions = fs::metadata(to).map(|m| m.permissions()).or_else(|_| permissions());
+    // Without either, it stays private to the user.
+    if let Ok(permissions) = permissions {
+        file.as_file().set_permissions(permissions)?;
+    }
     replace(file, to)?;
     // A journal of the replaced file must never be applied to the new one.
     for ending in ["-journal", "-wal", "-shm"] {

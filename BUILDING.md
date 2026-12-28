@@ -429,7 +429,7 @@ their notes. Inspect the screenshots for wording, focus, layout and
 credential masking. The coordinates depend on the window manager and UI
 scale. Changes in layout can require updating the driver.
 
-Five more tests run the same way. Use their names after `--test`, one at a
+Six more tests run the same way. Use their names after `--test`, one at a
 time, because each needs the display to itself:
 
 - `chat_tree_ui` makes sub-chats, locks the Folio, moves one to the top level and
@@ -439,6 +439,8 @@ time, because each needs the display to itself:
 - `save_as_ui` saves a plain Folio to another drive with Save As and Save a
   Copy, and tries to copy it over itself. It needs `/dev/shm` to be another
   file system than the temporary folder.
+- `two_windows_ui` writes to one plain Folio from two windows, then replaces and
+  moves its file.
 - `one_click_ui` unlocks with one click, holds Enter after Lock, changes the
   access code and forgets it while saving fails. It needs storage that works:
   the Vaultorno daemon, or systemd 256 or newer without it. The isolated

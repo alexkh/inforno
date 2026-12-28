@@ -28,6 +28,7 @@ mod security_report;
 mod side_panel;
 mod protect;
 mod save_folio;
+mod watch;
 mod state;
 mod top_panel;
 mod realm_config;

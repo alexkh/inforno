@@ -52,18 +52,24 @@ RC1, see below.
    menu. Search results show the path, and a remark next to Delete says how many
    sub-chats go too. On small screens, the Web opens the list over the notes.
 4. **Folios.** One panel in both apps instead of file dialogs.
-   - Show titles, not file names. The title is stored in the Folio, and each
-     device remembers it. Until then show a tidied file name.
-   - File and folder names use only `a`–`z`, `0`–`9` and `_`, such as
-     `poezdka_v_rigu.rno`. Files with other names still open. See
+   - Show file names, tidied. A Folio has no title and no ID of its own, because
+     its meaning depends on the context. `index.rni` can later call it something
+     else in each collection.
+   - Names that Inforno makes up itself use only `a`–`z`, `0`–`9` and `_`, such as
+     `poezdka_v_rigu.rno` (done on the Desktop). A name that a person types is
+     never changed. See
      [the convention](inforno_rni/FORMAT_RNI.md#75-file-names).
    - Folders appear as groups. Several folders can be added. The full location
      is one click away.
    - Desktop shows a Home list, or in a Realm the Folios from `realm2.yml`. The
      list never gives a permission.
    - One Folio is open at a time. A second window can open another one.
-   - Save a plain `.rno` in one step, as with encrypted files, so that a sync
-     service never uploads half a file and a second window is noticed.
+   - A plain `.rno` is read from and written to the disk directly, by SQLite, and
+     never kept in memory as a whole. Save As and Save a Copy never touch the old
+     file (done).
+   - A second window on the same plain Folio shows changes within about a second.
+     If another program replaces, moves or deletes the file, a remark says so
+     (done).
    - The Web can open a folder in Chrome and Edge. Firefox and Safari don't
      allow it.
    - **Search in several Folios.** Search starts with the open Folio, and one
@@ -84,7 +90,8 @@ RC1, see below.
 - **`index.rni`:** bookmarks and a word index for a folder, encrypted or not.
   Inforno looks for it first when it opens a folder. Search then also covers
   Folios that are locked or not on this device. Bookmarks survive a ZIP file and
-  a move to Windows, because the Folio ID counts and the path is only a hint.
+  a move to Windows, because paths start at the index, and a moved Folio is also
+  looked for by its file name.
   The index has to treat `е` and `ё` as one letter, as search does. SQLite's own
   tokenizer doesn't. It finds only the beginnings of words, search any part.
 - **Search by meaning (RAG),** not before `index.rni` works. A table of vectors

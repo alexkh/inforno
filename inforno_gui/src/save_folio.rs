@@ -9,7 +9,8 @@ use std::{
 };
 use eframe::egui;
 use inforno_core::common::FileOp;
-use inforno_core::db::{connect_folio_db, protected};
+use inforno_core::db::{connect_folio_db, protected, watch::Place};
+use inforno_core::names;
 use rust_i18n::t;
 use crate::protect;
 use crate::state::State;
@@ -26,17 +27,44 @@ pub struct Saving {
     closing: bool,
 }
 
-/// The save dialog for `op`, SaveAs or SaveCopy.
+/// The save dialog for every kind of copy, with a suggested name.
 pub fn dialog(state: &mut State, op: FileOp) {
-    let extension = if state.protection.is_some() { protected::EXTENSION } else { "rno" };
+    let encrypted = match op {
+        FileOp::SavePlainCopy => false,
+        FileOp::SaveEncryptedCopy => true,
+        _ => state.protection.is_some(),
+    };
+    let extension = if encrypted { protected::EXTENSION } else { "rno" };
+    let new_keys = state.protection.is_some() && matches!(op, FileOp::SaveEncryptedCopy);
+    let mut dialog = egui_file_dialog::FileDialog::new().add_file_filter(
+        "Inforno Folio",
+        egui_file_dialog::Filter::new(move |p: &Path| p.extension().is_some_and(|e| e == extension)),
+    );
+    let mut folder = std::env::current_dir().unwrap_or_default();
+    // New keys: next to the old file. Never for a plain copy: that may be a
+    // cloud folder.
+    if new_keys && let Some(dir) = state.folio.parent().filter(|dir| dir.is_dir()) {
+        folder = dir.to_owned();
+        dialog = dialog.initial_directory(folder.clone());
+    }
+    let mut name = suggested(state, encrypted || state.protection.is_some());
+    if new_keys {
+        name.push_str("_new");
+    }
+    let name = names::free_name(&name, |name| folder.join(format!("{name}.{extension}")).exists());
     state.pending_file_dialog_op = Some(op);
-    state.file_dialog = egui_file_dialog::FileDialog::new()
-        .default_file_name("")
-        .add_file_filter(
-            "Inforno Folio",
-            egui_file_dialog::Filter::new(move |p: &Path| p.extension().is_some_and(|e| e == extension)),
-        );
+    state.file_dialog = dialog.default_file_name(&format!("{name}.{extension}"));
     state.file_dialog.save_file();
+}
+
+/// The open Folio's own name. The Home Folio has none, so it's named after
+/// the chat in front, unless that would say what is in a `secret` Folio.
+fn suggested(state: &State, secret: bool) -> String {
+    if !state.is_in_home_folio && let Some(stem) = state.folio.file_stem() {
+        return stem.to_string_lossy().into_owned();
+    }
+    let front = state.view.db_chats.iter().find(|c| Some(c.id) == state.view.active_chat_id);
+    names::file_name(front.filter(|_| !secret).map_or("", |c| &c.title))
 }
 
 /// `picked` with its ending. The dialog asked before replacing a file, but
@@ -59,13 +87,26 @@ pub fn picked(ctx: &egui::Context, state: &mut State, switch: bool, path: &Path)
             if switch { protect::save_as(state, &path) } else { protect::save_copy(state, &path) }
         }
         // It is in its own file already, with every change.
-        Ok(path) if switch && protected::is_same_file(&state.folio, &path) => {}
+        Ok(path) if switch && crate::watch::place(state) == Place::Same
+            && protected::is_same_file(&state.folio, &path) => {}
         Ok(path) => start(ctx, state, switch, path, false),
     }
 }
 
 fn start(ctx: &egui::Context, state: &mut State, switch: bool, to: PathBuf, closing: bool) {
     let (tx, rx) = channel();
+    // The path leads to another file now, or to none. The open one is still
+    // there for this window alone.
+    if crate::watch::place(state) != Place::Same {
+        let result = if protected::is_same_file(&state.folio, &to) {
+            Err(protected::ProtectedError::SameFile)
+        } else {
+            protected::copy_open(&state.view.db_conn, &to, || std::fs::metadata(&state.folio).map(|m| m.permissions()))
+        };
+        let _ = tx.send(result.map_err(|e| protect::describe(&e)));
+        state.saving = Some(Saving { to, switch, changes: state.view.db_conn.total_changes(), rx, closing });
+        return;
+    }
     let (from, target, ctx) = (state.folio.clone(), to.clone(), ctx.clone());
     std::thread::spawn(move || {
         let _ = tx.send(protected::copy_plain(&from, &target).map_err(|e| protect::describe(&e)));
@@ -133,5 +174,9 @@ fn switch_to(state: &mut State, path: PathBuf) -> Result<(), String> {
     state.view.db_conn = connect_folio_db(&path).map_err(|e| e.to_string())?;
     state.folio = path;
     state.is_in_home_folio = false;
+    // What another window wrote just before the copy is in it too.
+    if !state.chat_streaming_state.streaming {
+        state.view.reload_changed().map_err(|e| e.to_string())?;
+    }
     Ok(())
 }

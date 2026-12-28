@@ -188,6 +188,8 @@ pub struct State {
     pub protect_ui: crate::protect::ProtectUi,
     /// Save As or Save a Copy of a plain Folio, while it runs.
     pub saving: Option<crate::save_folio::Saving>,
+    /// Notices what other windows and programs do to the open plain Folio.
+    pub watch: Option<inforno_core::db::watch::Watch>,
 }
 
 impl State {
@@ -397,7 +399,7 @@ impl State {
         // and need to prompt rather than silently create one.
         let realm_awaiting_folio = permanent.realm_awaiting_folio.lock().unwrap().take();
         let show_realm_folio_init = realm_awaiting_folio.is_some();
-        let folio_name_default = realm_awaiting_folio.clone().unwrap_or_default();
+        let folio_name_default = realm_awaiting_folio.as_deref().map(inforno_core::names::file_name).unwrap_or_default();
 
         // 2. Load Initial Data (using the valid 'conn')
         let (view, unreadable) = ChatView::new(conn);
@@ -576,6 +578,7 @@ impl State {
             protection,
             protect_ui,
             saving: None,
+            watch: None,
         }
     }
 
@@ -754,6 +757,8 @@ impl eframe::App for MyApp {
 
         let state = &mut self.state;
 
+
+        crate::watch::tick(&ctx, state);
 
         // Generate our Tile Map ---
         state.view.update_tile_labels();
@@ -937,6 +942,8 @@ impl eframe::App for MyApp {
         crate::top_panel::ui_realm_legacy_banner(ui, state);
 
         crate::folio_convert::ui_folio_banner(ui, state);
+
+        crate::watch::banner(ui, state);
 
         ui_side_panel(ui, state);
 
