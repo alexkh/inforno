@@ -186,6 +186,8 @@ pub struct State {
     pub protection: Option<crate::protect::Protection>,
     /// Unlock prompt, credentials and confirmations for encrypted Folios.
     pub protect_ui: crate::protect::ProtectUi,
+    /// Save As or Save a Copy of a plain Folio, while it runs.
+    pub saving: Option<crate::save_folio::Saving>,
 }
 
 impl State {
@@ -573,6 +575,7 @@ impl State {
             delete_chat_window: None,
             protection,
             protect_ui,
+            saving: None,
         }
     }
 
@@ -778,14 +781,10 @@ impl eframe::App for MyApp {
                         }
                     }
                 },
-                FileOp::SaveAs if state.protection.is_some() => {
+                FileOp::SaveAs | FileOp::SaveCopy => {
                     if let (false, Some(path)) = (file_op_msg.cancelled, &file_op_msg.path) {
-                        crate::protect::save_as(state, path);
-                    }
-                }
-                FileOp::SaveCopy if state.protection.is_some() => {
-                    if let (false, Some(path)) = (file_op_msg.cancelled, &file_op_msg.path) {
-                        crate::protect::save_copy(state, path);
+                        let switch = matches!(file_op_msg.op, FileOp::SaveAs);
+                        crate::save_folio::picked(&ctx, state, switch, path);
                     }
                 }
                 FileOp::SavePlainCopy | FileOp::SaveEncryptedCopy => {
@@ -798,60 +797,6 @@ impl eframe::App for MyApp {
                         crate::protect::cleared(state);
                     }
                 }
-                FileOp::SaveAs => {
-                    // "Save As window dialog" closed
-                    if !file_op_msg.cancelled {
-                        // 1. Replace the current connection with a dummy Memory DB.
-                        //    This gives us ownership of 'old_conn' and keeps 'state' valid.
-                        let old_conn = std::mem::replace(
-                            &mut state.view.db_conn,
-                            rusqlite::Connection::open_in_memory().unwrap()
-                        );
-                        // 2. Explicitly close it
-                        match old_conn.close() {
-                            Ok(_) => {
-                                println!("Folio closed. Proceeding to move file...");
-
-                                // 3. Now it is safe to move the file
-                                let old_path = &state.folio;
-                                if let Some(new_path) = &file_op_msg.path {
-                                    match std::fs::rename(old_path, new_path) {
-                                        Ok(_) => {
-                                            println!("File moved successfully!");
-                                            state.reload(file_op_msg.path);
-                                        },
-                                        Err(e) => {
-                                            eprintln!("Failed to move file: {}", e);
-                                        },
-                                    }
-                                }
-                            },
-                            Err((restored_conn, err)) => {
-                                eprintln!("Could not close Folio: {}. Aborting move.", err);
-                                // Put the connection back into state so the app doesn't crash if used again
-                                state.view.db_conn = restored_conn;
-                            }
-                        }
-                    }
-                },
-                FileOp::SaveCopy => {
-                    // "Save Copy window dialog" closed. Same as SaveAs, but we
-                    // stay in the same old Folio
-                    if !file_op_msg.cancelled {
-                        let old_path = &state.folio;
-                        if let Some(new_path) = &file_op_msg.path {
-                            match std::fs::copy(old_path, new_path) {
-                                Ok(_) => {
-                                    println!("File copied successfully!");
-                                },
-                                Err(e) => {
-                                    state.error_msg = Some(
-                                        format!("Failed to copy file: {}", e));
-                                },
-                            }
-                        }
-                    }
-                },
                 FileOp::Clear => {
                     if !file_op_msg.cancelled {
                         state.reload(Some(state.folio.clone()));
@@ -1180,6 +1125,7 @@ impl eframe::App for MyApp {
         crate::folio_convert::ui_legacy_folio_prompt(&ctx, state);
         crate::folio_convert::ui_converted_folio_notice(&ctx, state);
         crate::protect::ui_windows(&ctx, state);
+        crate::save_folio::tick(&ctx, state);
         // Last, so this frame's edits are seen: autosave, guard closing.
         crate::protect::tick(&ctx, state);
 

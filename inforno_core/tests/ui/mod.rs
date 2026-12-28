@@ -4,6 +4,12 @@ use inforno_core::db::{self, protected::{self, Protected}};
 use inforno_folio::types::Chat;
 use std::{fs, io::Write, path::{Path, PathBuf}, process::{Command, Stdio}};
 
+pub fn script(folio: &Path, mode: &str) -> Command {
+    let mut command = Command::new("python3");
+    command.arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../inforno_gui/desktop_ui.py")).arg(folio).arg(mode);
+    command
+}
+
 /// Runs the script on a new encrypted Folio in `dir`, and gives back its
 /// path, access code and recovery key.
 pub fn run(dir: &Path, mode: &str) -> (PathBuf, String, String) {
@@ -19,9 +25,7 @@ pub fn run(dir: &Path, mode: &str) -> (PathBuf, String, String) {
     let mut bad = fs::read(&path).unwrap();
     bad[4] = 2;
     fs::write(dir.join("Newer.rne"), &bad).unwrap();
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../inforno_gui/desktop_ui.py");
-    let mut child = Command::new("python3").arg(script).arg(&path).arg(mode)
-        .stdin(Stdio::piped()).spawn().unwrap();
+    let mut child = script(&path, mode).stdin(Stdio::piped()).spawn().unwrap();
     writeln!(child.stdin.take().unwrap(), "{}\n{}\n{}", *code, *key, *words).unwrap();
     assert!(child.wait().unwrap().success());
     (path, code.to_string(), key.to_string())

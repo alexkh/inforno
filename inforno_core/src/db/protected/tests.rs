@@ -102,10 +102,14 @@ fn saves_replace_atomically_and_detect_other_writers() {
     assert!(path.exists());
     assert_eq!(value(&Protected::open(&copy, &code).unwrap().0), "second");
     b.save(&image).unwrap();
-    // An unchanged file moves.
-    let moved = dir.path().join("Moved.rne");
-    a.save_as(&moved, &image::encode(&mut first).unwrap()).unwrap();
-    assert!(!path.exists() && moved.exists());
+    // Save As never removes the old file, and later saves leave it alone.
+    let next = dir.path().join("Next.rne");
+    let before = fs::read(&path).unwrap();
+    a.save_as(&next, &image::encode(&mut first).unwrap()).unwrap();
+    first.execute("UPDATE private_data SET v='later'", []).unwrap();
+    a.save(&image::encode(&mut first).unwrap()).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(value(&Protected::open(&next, &code).unwrap().0), "later");
     assert!(leftovers(dir.path()).is_empty());
 }
 
@@ -407,7 +411,7 @@ fn a_new_access_code_changes_the_identity_and_nothing_else_does() {
     assert_eq!(second.id, first.id);
     assert_ne!(second.salt, first.salt);
 
-    protected.save_as(&dir.path().join("Moved.rne"), &image).unwrap();
+    protected.save_as(&dir.path().join("Next.rne"), &image).unwrap();
     assert_eq!((protected.identity(), Identity::read(protected.path()).unwrap()), (second, second));
 }
 
@@ -495,4 +499,146 @@ fn a_copy_with_new_keys_never_replaces_its_own_source() {
     }
     assert_eq!(fs::read(&path).unwrap(), before);
     assert!(Protected::open(&path, &secrets.code.unwrap()).is_ok());
+}
+
+#[test]
+fn a_copy_of_an_encrypted_folio_never_replaces_its_own_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, _, protected, secrets) = created(dir.path());
+    let before = fs::read(&path).unwrap();
+    assert!(matches!(protected.save_copy(&path), Err(ProtectedError::SameFile)));
+    let copy = dir.path().join("Copy.rne");
+    protected.save_copy(&copy).unwrap();
+    assert_eq!((fs::read(&path).unwrap(), fs::read(&copy).unwrap()), (before.clone(), before));
+    assert_eq!(protected.path(), path);
+    assert!(Protected::open(&copy, &secrets.code.unwrap()).is_ok());
+}
+
+/// A plain Folio on disk, open as in the app.
+fn plain(dir: &Path) -> (PathBuf, Connection) {
+    let path = dir.join("Notes.rno");
+    write_plain(&path, &mut folio()).unwrap();
+    let conn = db::connect_folio_db(&path).unwrap();
+    (path, conn)
+}
+
+#[test]
+fn a_plain_copy_has_everything_and_leaves_the_open_folio_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, conn) = plain(dir.path());
+    conn.execute_batch("CREATE VIEW mine AS SELECT v FROM private_data; PRAGMA user_version=7").unwrap();
+    let copy = dir.path().join("Copy.rno");
+    copy_plain(&path, &copy).unwrap();
+    // The open Folio goes on, and the copy doesn't change with it.
+    conn.execute("UPDATE private_data SET v='later'", []).unwrap();
+    let opened = db::connect_folio_db(&copy).unwrap();
+    assert_eq!(opened.query_row("SELECT v FROM mine", [], |r| r.get::<_, String>(0)).unwrap(), "secret note");
+    assert_eq!(opened.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 7);
+    assert_eq!(opened.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
+    assert_eq!(value(&conn), "later");
+    // Again, over the first copy
+    copy_plain(&path, &copy).unwrap();
+    assert_eq!(value(&db::connect_folio_db(&copy).unwrap()), "later");
+    assert!(leftovers(dir.path()).is_empty());
+}
+
+#[test]
+fn a_plain_copy_never_empties_its_own_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, conn) = plain(dir.path());
+    let before = fs::read(&path).unwrap();
+    let mut names = vec![path.clone(), dir.path().join("./Notes.rno")];
+    #[cfg(unix)]
+    {
+        names.push(dir.path().join("link.rno"));
+        std::os::unix::fs::symlink(&path, &names[2]).unwrap();
+    }
+    for name in names {
+        assert!(matches!(copy_plain(&path, &name), Err(ProtectedError::SameFile)), "{name:?}");
+    }
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(value(&conn), "secret note");
+}
+
+#[test]
+fn a_failed_plain_copy_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, _conn) = plain(dir.path());
+    let before = fs::read(&path).unwrap();
+    assert!(copy_plain(&path, &dir.path().join("gone/Copy.rno")).is_err());
+    let copy = dir.path().join("Copy.rno");
+    fs::write(&copy, b"an older file").unwrap();
+    assert!(copy_plain(&dir.path().join("Missing.rno"), &copy).is_err());
+    let damaged = dir.path().join("Damaged.rno");
+    fs::write(&damaged, vec![7; 4096]).unwrap();
+    assert!(copy_plain(&damaged, &copy).is_err());
+    assert_eq!((fs::read(&path).unwrap(), fs::read(&copy).unwrap()), (before, b"an older file".to_vec()));
+    assert!(leftovers(dir.path()).is_empty());
+}
+
+#[test]
+fn a_plain_copy_is_one_state_while_another_window_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, conn) = plain(dir.path());
+    // Both tables always change together. Large enough for several steps.
+    conn.execute_batch("CREATE TABLE a(n, x); CREATE TABLE b(n, x);
+        WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i < 4000)
+        INSERT INTO a SELECT 0, zeroblob(3000) FROM c;
+        INSERT INTO b SELECT * FROM a").unwrap();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            let other = db::connect_folio_db(&path).unwrap();
+            let mut n = 0;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                n += 1;
+                other.execute_batch(&format!("BEGIN IMMEDIATE; UPDATE a SET n={n}; UPDATE b SET n={n}; COMMIT")).unwrap();
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            n
+        });
+        for i in 0..5 {
+            let copy = dir.path().join(format!("Copy{i}.rno"));
+            let result = copy_plain(&path, &copy);
+            if i == 4 { stop.store(true, std::sync::atomic::Ordering::Relaxed); }
+            result.unwrap();
+            let states: i64 = db::connect_folio_db(&copy).unwrap().query_row(
+                "SELECT count(DISTINCT n) FROM (SELECT n FROM a UNION ALL SELECT n FROM b)", [], |r| r.get(0)).unwrap();
+            assert_eq!(states, 1);
+        }
+        assert!(writer.join().unwrap() > 1, "nothing was written meanwhile");
+    });
+}
+
+#[test]
+fn a_plain_copy_has_changes_that_are_still_in_a_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, conn) = plain(dir.path());
+    // Someone switched their Folio to WAL: the change isn't in the file yet.
+    conn.execute_batch("PRAGMA journal_mode=WAL; UPDATE private_data SET v='in the journal'").unwrap();
+    let copy = dir.path().join("Copy.rno");
+    // Left behind by a file of that name that wasn't closed properly
+    let stale = dir.path().join("Copy.rno-wal");
+    fs::write(&copy, b"").unwrap();
+    fs::write(&stale, b"not for the new file").unwrap();
+    copy_plain(&path, &copy).unwrap();
+    assert!(!stale.exists());
+    assert_eq!(value(&db::connect_folio_db(&copy).unwrap()), "in the journal");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_plain_copy_takes_over_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (path, _conn) = plain(dir.path());
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let set = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    set(&path, 0o640);
+    let copy = dir.path().join("Copy.rno");
+    copy_plain(&path, &copy).unwrap();
+    assert_eq!(mode(&copy), 0o640, "as the source");
+    set(&copy, 0o600);
+    copy_plain(&path, &copy).unwrap();
+    assert_eq!(mode(&copy), 0o600, "a replaced file keeps its own");
 }

@@ -12,12 +12,12 @@ menu_light_theme_btn: "🔆"
 menu_light_theme_btn_tooltip: "Switch to the Light Theme"
 menu_folio: "Folio"
 menu_folio_tooltip: >
-  The Home Folio is used on startup, but it can be moved to an external file,
-  copied (staying in the Home one), or cleared using this menu.
+  The Home Folio is used on startup. With this menu you can save it to a new file
+  and continue there, save a copy and stay in the Home one, or clear it.
 menu_folio_save_as_btn: "➡💾 Save As ..."
-menu_folio_save_as_btn_tooltip: "Move the Current Folio to a New Location and Switch to It"
+menu_folio_save_as_btn_tooltip: "Save to a New File and Continue There. The Old File Stays"
 menu_folio_save_copy_btn: "🔁💾 Save a Copy..."
-menu_folio_save_copy_btn_tooltip: "Duplicate, but Stay in the Current Folio"
+menu_folio_save_copy_btn_tooltip: "Save a Copy to Another File, but Stay in This One"
 menu_folio_open_btn: "🗁 Open"
 menu_folio_open_btn_tooltip: "Open a previously saved Folio file"
 menu_folio_home_btn: "🏠"
@@ -138,14 +138,13 @@ welcome_tour: |
 
   You can now enter your prompts in the Chat pane, select model presets to send the
   prompts to and press the Send Prommpt button. All the replies are
-  automatically saved in a local file. The Folio menu allows you to save The
-  chat history file. Save As... means it will be moved from the default app data
-  directory which is ~./local/shared/inforno/info.rno in Linux or
-  C:/users/user/appdata/roaming/inforno/info.rno in Windows to a specified
-  location. It can then be opened next time you use Inforno by using the Open
-  button. The Save A Copy... button allows you to save the Folio to a specified
-  file, but stay in the default Folio. You can also clear the Folio if
-  you want.
+  automatically saved in a local file, the Folio. At first this is the Home
+  Folio: ~/.local/share/inforno/info.rno in Linux or
+  C:/users/user/appdata/roaming/inforno/data/info.rno in Windows. In the Folio
+  menu, Save As... saves it to a new file and continues there. Save a Copy...
+  saves a copy to another file, but stays in this one. Both leave the old file
+  where it is. Next time, use the Open button to open the new file. You can also
+  clear the Folio if you want.
 
   The Prompt editor in the bottom allows you to add a System prompt. There is a
   small 💻 button, clicking which opens the text editor just for that purpose.
@@ -332,7 +331,10 @@ protect_new_keys_tooltip: "For when someone else may have the access code or rec
 protect_new_keys_title: "A copy with new keys"
 protect_new_keys_what: "This copy has its own access code and recovery key. Nothing that opens the old file opens it."
 protect_new_keys_done: "The copy with new keys is open. The old file %{path} still opens with the old access code and recovery key. To cut someone off, delete it, also in the cloud and its trash. Whoever already has an old copy can still read that copy."
-protect_err_same_file: "This is the file of the open Folio. Choose another name for the copy. You can delete the old file afterwards."
+protect_err_same_file: "This is the file of the open Folio. Choose another name for the copy."
 device_list_title: "Encrypted Folios that open with one click on this device"
 device_list_note: "Their access codes are saved here, also if you have moved or deleted the file."
 device_list_forget: "Forget. No Undo!"
+save_title: "Saving…"
+save_exists: "There is already a file called %{name}. Choose another name, or type the whole name to replace it."
+save_stopped: "Saving stopped before it was done. The open Folio is unchanged."

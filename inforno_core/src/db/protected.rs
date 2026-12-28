@@ -8,11 +8,13 @@ use std::{
     fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 use inforno_folio::image::{self, OpenError};
 use inforno_rne::{MAX_FILE, Session, credential};
 pub use inforno_rne::Error as RneError;
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags, backup::{Backup, StepResult}};
+use tempfile::NamedTempFile;
 use zeroize::Zeroizing;
 
 pub const EXTENSION: &str = "rne";
@@ -209,16 +211,26 @@ fn directory(path: &Path) -> &Path {
     path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."))
 }
 
+/// A temporary file beside `path`, private to the user. It is removed when
+/// dropped, unless `replace` put it at `path`.
+fn temporary(path: &Path) -> io::Result<NamedTempFile> {
+    tempfile::Builder::new()
+        .prefix(&temporary_prefix(path)?)
+        .suffix(TEMPORARY)
+        .tempfile_in(directory(path))
+}
+
+/// Whether both paths lead to the same file.
+pub fn is_same_file(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
 /// Write `bytes` beside `path`, sync, rename over `path` and sync the folder.
 /// A crash leaves either the old file or the new one, never a mix. A new
 /// file is private to the user; a replaced one keeps its permissions. The
 /// temporary file is removed on failure.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let dir = directory(path);
-    let mut file = tempfile::Builder::new()
-        .prefix(&temporary_prefix(path)?)
-        .suffix(TEMPORARY)
-        .tempfile_in(dir)?;
+    let mut file = temporary(path)?;
     // Keep an active temporary file distinguishable from a crash remnant,
     // including when Save As writes into a different directory.
     file.as_file().lock()?;
@@ -226,6 +238,11 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         file.as_file().set_permissions(existing.permissions())?;
     }
     file.write_all(bytes)?;
+    replace(file, path)
+}
+
+/// Sync a complete temporary file, rename it over `path` and sync the folder.
+fn replace(file: NamedTempFile, path: &Path) -> io::Result<()> {
     file.as_file().sync_all()?;
     #[cfg(test)]
     tests::before_replace(path);
@@ -233,7 +250,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     #[cfg(unix)]
     {
         // Some file systems cannot sync a folder. The rename has happened.
-        if let Ok(folder) = File::open(dir) {
+        if let Ok(folder) = File::open(directory(path)) {
             let _ = folder.sync_all();
         }
     }
@@ -259,6 +276,48 @@ fn sweep(path: &Path) {
 pub fn write_plain(path: &Path, conn: &mut Connection) -> Result<()> {
     let image = Zeroizing::new(image::encode(conn)?);
     atomic_write(path, &image)?;
+    Ok(())
+}
+
+/// How long another program may keep a plain Folio locked while it is copied.
+const LOCKED: Duration = Duration::from_secs(10);
+
+/// Copy the plain Folio `from`, open or not, to the file `to`, which may be on
+/// another drive. SQLite copies page by page, so a large Folio never has to
+/// fit in memory, and the copy is one state of it even if another window
+/// writes meanwhile. `to` is replaced only by a complete copy and keeps its
+/// permissions; a new file gets those of `from`. This can take a while, so
+/// don't call it on the UI thread.
+pub fn copy_plain(from: &Path, to: &Path) -> Result<()> {
+    if is_same_file(from, to) {
+        return Err(ProtectedError::SameFile);
+    }
+    let source = Connection::open_with_flags(from, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    let file = temporary(to)?;
+    let mut target = Connection::open_with_flags(file.path(), OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    // Only a complete copy is ever used, and `replace` syncs it.
+    target.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF")?;
+    let backup = Backup::new(&source, &mut target)?;
+    let mut moved = Instant::now();
+    loop {
+        match backup.step(1024)? {
+            StepResult::Done => break,
+            StepResult::More => moved = Instant::now(),
+            _ if moved.elapsed() > LOCKED => return Err(io::Error::from(io::ErrorKind::TimedOut).into()),
+            _ => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
+    drop(backup);
+    target.close().map_err(|(_, e)| e)?;
+    let permissions = fs::metadata(to).or_else(|_| fs::metadata(from))?.permissions();
+    file.as_file().set_permissions(permissions)?;
+    replace(file, to)?;
+    // A journal of the replaced file must never be applied to the new one.
+    for ending in ["-journal", "-wal", "-shm"] {
+        let mut name = to.as_os_str().to_owned();
+        name.push(ending);
+        let _ = fs::remove_file(name);
+    }
     Ok(())
 }
 
@@ -332,8 +391,7 @@ impl Protected {
 
     /// Whether `path` leads to this Folio's own file.
     pub fn is_at(&self, path: &Path) -> bool {
-        self.path == path || matches!((self.path.canonicalize(), path.canonicalize()),
-            (Ok(a), Ok(b)) if a == b)
+        is_same_file(&self.path, path)
     }
 
     /// The identity of the file as this process last opened or stored it.
@@ -369,21 +427,25 @@ impl Protected {
         }
     }
 
-    /// Save to `path` and continue there. The old file is removed only if
-    /// it still holds this process's last save, as a move would. Returns
-    /// true if a credential was changed elsewhere, so that the new file
-    /// opens with other credentials than this process used so far.
+    /// Save to `path` and continue there. The old file stays as it is.
+    /// Returns true if a credential was changed elsewhere, so that the new
+    /// file opens with other credentials than this process used so far.
     pub fn save_as(&mut self, path: &Path, image: &[u8]) -> Result<bool> {
         if self.is_at(path) {
             return self.save(image).map(|()| false);
         }
         self.adopt_newer_slots();
         let file = store(&self.session, path, image)?;
-        if let Ok(_guard) = self.begin_save() {
-            let _ = fs::remove_file(&self.path);
-        }
         self.path = path.to_owned();
         Ok(self.stored(&file))
+    }
+
+    /// A copy of the file, as last saved, at `path`. This one stays open.
+    pub fn save_copy(&self, path: &Path) -> Result<()> {
+        if self.is_at(path) {
+            return Err(ProtectedError::SameFile);
+        }
+        Ok(atomic_write(path, &read_container(&self.path)?)?)
     }
 
     /// A new Folio at `path` with the contents in `image`. `pending` is from

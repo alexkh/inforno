@@ -12,11 +12,11 @@ shots.mkdir(parents=True, exist_ok=True)
 code, key, words = sys.stdin.read().splitlines()
 home = folio.parent / "home"
 home.mkdir()
-def launch(profile):
+def launch(profile, start=folio.parent):
     env = dict(os.environ, HOME=str(profile), XDG_DATA_HOME=str(profile / "data"),
                XDG_CONFIG_HOME=str(profile / "config"), XDG_CACHE_HOME=str(profile / "cache"),
                XDG_STATE_HOME=str(profile / "state"), LIBGL_ALWAYS_SOFTWARE="1")
-    return subprocess.Popen([binary, "--folio", folio], env=env, cwd=folio.parent)
+    return subprocess.Popen([binary, "--folio", folio], env=env, cwd=start)
 
 
 def x(*args):
@@ -285,11 +285,69 @@ def one_click():
     assert app.wait(timeout=15) == 0
 
 
+def save_as():
+    """A plain Folio: Save As and Save a Copy to another drive, and mistakes.
+
+    The save dialog opens in the folder the app was started in.
+    """
+    other = Path(sys.argv[3]).resolve(strict=True)
+
+    def write(text, y):
+        click(400, y)
+        x("type", "--delay", 35, text)
+        time.sleep(0.4)
+        click(500, 400)  # Leave the draft editor to commit the note.
+        time.sleep(1)
+
+    def save(entry, name):
+        click(60, 35)
+        time.sleep(0.4)
+        click(110, entry)
+        time.sleep(1)
+        click(450, 360)
+        x("type", "--delay", 35, name)
+        time.sleep(0.4)
+        click(616, 387)
+        time.sleep(1.5)
+
+    as_, copy = 147, 170  # in the Folio menu
+    write("One", 511)
+    save(copy, "copy.rno")
+    shot("61-copied")
+    save(as_, "next")  # the ending is added
+    shot("62-next")
+    write("Two", 171)
+    shot("63-two")
+    # Without its ending the dialog doesn't see that the file exists.
+    save(copy, "copy")
+    shot("64-exists")
+    click(254, 369)  # OK
+    # Onto itself, after "Overwrite"
+    before = (other / "next.rno").read_bytes()
+    save(copy, "next.rno")
+    click(398, 201)
+    time.sleep(1.5)
+    shot("65-itself")
+    assert (other / "next.rno").read_bytes() == before, "the open Folio was changed"
+    click(254, 369)  # OK
+    write("Three", 249)
+    # A folder that can't be written to
+    other.chmod(0o500)
+    save(as_, "denied.rno")
+    other.chmod(0o700)
+    shot("66-denied")
+    click(254, 384)  # OK, lower in this longer message
+    write("Four", 327)
+    shot("67-four")
+    x("key", "alt+F4")
+    assert app.wait(timeout=15) == 0
+
+
 assert x("getdisplaygeometry") == "800 600", "use a dedicated 800x600 Xvfb display"
 steps = {"one-click": one_click, "new-keys": new_keys, "saved-list": saved_list,
-         "chat-tree": chat_tree}.get(sys.argv[2])
+         "chat-tree": chat_tree, "save-as": save_as}.get(sys.argv[2])
 if steps:
-    with launch(home) as app:
+    with launch(home, sys.argv[3] if sys.argv[2] == "save-as" else folio.parent) as app:
         try:
             activate(app)
             time.sleep(1)

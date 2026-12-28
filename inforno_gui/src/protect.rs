@@ -315,21 +315,20 @@ fn rebuild(state: &mut State) {
 }
 
 /// Save As for an encrypted Folio: write the current state to the new path
-/// and continue there. The credentials stay the same, unless they were
-/// changed elsewhere: then the new file has the changed ones.
+/// and continue there. The old file stays. The credentials stay the same,
+/// unless they were changed elsewhere: then the new file has the changed ones.
 pub fn save_as(state: &mut State, path: &Path) {
     let Some(p) = state.protection.as_mut() else { return };
-    let path = protected::with_extension(path, protected::EXTENSION);
     p.settle();
     p.observe(&state.view.db_conn);
     let generation = p.generation;
     let result = protected::image_of(&mut state.view.db_conn)
-        .and_then(|image| p.folio.lock().unwrap().save_as(&path, &image));
+        .and_then(|image| p.folio.lock().unwrap().save_as(path, &image));
     match result {
         Ok(changed) => {
             p.conflict = false;
             p.finish(generation, Ok(()));
-            state.folio = path;
+            state.folio = path.to_owned();
             // Another access code may have come with it.
             state.protect_ui.device = Device::default();
             if changed {
@@ -345,9 +344,9 @@ pub fn save_as(state: &mut State, path: &Path) {
 
 /// Save a Copy for an encrypted Folio: the current container, same credentials.
 pub fn save_copy(state: &mut State, path: &Path) {
-    let path = protected::with_extension(path, protected::EXTENSION);
-    let result = flush(state).and_then(|()| {
-        std::fs::copy(&state.folio, &path).map(|_| ()).map_err(|e| t!("protect_err_io", detail = e.to_string()).into())
+    let result = flush(state).and_then(|()| match &state.protection {
+        Some(p) => p.folio.lock().unwrap().save_copy(path).map_err(|e| describe(&e)),
+        None => Ok(()),
     });
     if let Err(message) = result {
         state.error_msg = Some(message);
@@ -356,16 +355,22 @@ pub fn save_copy(state: &mut State, path: &Path) {
 
 /// The path picked for a plain copy or a new encrypted copy.
 pub fn picked(state: &mut State, op: FileOp, path: &Path) {
+    let extension = if matches!(op, FileOp::SavePlainCopy) { "rno" } else { protected::EXTENSION };
+    let path = match crate::save_folio::with_ending(path, extension) {
+        Ok(path) => path,
+        Err(message) => {
+            state.error_msg = Some(message);
+            return;
+        }
+    };
     match op {
         FileOp::SavePlainCopy => {
-            let path = protected::with_extension(path, "rno");
             match protected::write_plain(&path, &mut state.view.db_conn) {
                 Ok(()) => state.protect_ui.notice = Some(t!("protect_plain_saved", path = path.display().to_string()).into()),
                 Err(e) => state.error_msg = Some(describe(&e)),
             }
         }
         FileOp::SaveEncryptedCopy => {
-            let path = protected::with_extension(path, protected::EXTENSION);
             let purpose = match &state.protection {
                 None => Purpose::Copy(path),
                 // Say so now, before anyone writes down new keys.
@@ -914,9 +919,7 @@ fn close_window(ctx: &egui::Context, state: &mut State) {
         Some(1) => { p.conflict = false; p.problem = None; p.retry = None; }
         Some(2) => {
             p.closing = false;
-            state.pending_file_dialog_op = Some(FileOp::SaveAs);
-            state.file_dialog = egui_file_dialog::FileDialog::new().default_file_name("");
-            state.file_dialog.save_file();
+            crate::save_folio::dialog(state, FileOp::SaveAs);
         }
         Some(3) => { p.discard = true; ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
         _ => {}

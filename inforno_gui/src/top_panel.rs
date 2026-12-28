@@ -192,33 +192,17 @@ pub fn ui_top_panel(ui: &mut egui::Ui, state: &mut State) {
 
                 ui.separator();
 
-                if mybtn!(ui, "menu_folio_save_as_btn") {
-                    state.pending_file_dialog_op = Some(FileOp::SaveAs);
-                    state.file_dialog = egui_file_dialog::FileDialog::new()
-                        .default_file_name("")
-                        .add_file_filter(
-                            "Inforno Folio",
-                            egui_file_dialog::Filter::new(|p: &std::path::Path| {
-                                p.extension().is_some_and(|ext| ext == "rno")
-                            })
-                        );
-                    state.file_dialog.save_file();
-                    ui.close();
-                }
-
-                if mybtn!(ui, "menu_folio_save_copy_btn") {
-                    state.pending_file_dialog_op = Some(FileOp::SaveCopy);
-                    state.file_dialog = egui_file_dialog::FileDialog::new()
-                        .default_file_name("")
-                        .add_file_filter(
-                            "Inforno Folio",
-                            egui_file_dialog::Filter::new(|p: &std::path::Path| {
-                                p.extension().is_some_and(|ext| ext == "rno")
-                            })
-                        );
-                    state.file_dialog.save_file();
-                    ui.close();
-                }
+                // Without an open Folio there is nothing to save.
+                ui.add_enabled_ui(state.folio_unavailable.is_none(), |ui| {
+                    if mybtn!(ui, "menu_folio_save_as_btn") {
+                        crate::save_folio::dialog(state, FileOp::SaveAs);
+                        ui.close();
+                    }
+                    if mybtn!(ui, "menu_folio_save_copy_btn") {
+                        crate::save_folio::dialog(state, FileOp::SaveCopy);
+                        ui.close();
+                    }
+                });
 
                 ui.separator();
 

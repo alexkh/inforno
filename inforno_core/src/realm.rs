@@ -1639,7 +1639,7 @@ mod tests {
             assert!(!config.lists_folio(&base.join(name), "gui"), "{name}");
         }
         assert!(!config.lists_folio(Path::new("listed.rno"), "gui"), "relative");
-        // Moved away, as Save As does: the entry no longer matches.
+        // Moved away: the entry no longer matches.
         std::fs::rename(base.join("listed.rno"), base.join("moved.rno")).unwrap();
         for name in ["moved.rno", "listed.rno"] {
             assert!(!config.lists_folio(&base.join(name), "gui"), "{name}");

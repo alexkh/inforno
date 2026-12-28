@@ -108,7 +108,7 @@ name or container, so SQLite never creates plaintext at that path.
   it fails, a dialog offers to retry, Save As or quit without saving.
 - Clear Folio keeps working on the in-memory connection and saves.
 - Save As writes the current state with the same credentials and continues
-  there. The old file is removed only if it still holds the last save. If an
+  there. The old file stays, as last saved. If an
   access code or recovery key was changed elsewhere, the new file takes over
   the changed one and a notice says so. An earlier version of the file, for
   example one restored by a sync service, doesn't bring an old one back.
