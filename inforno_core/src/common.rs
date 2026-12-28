@@ -53,6 +53,8 @@ pub enum FileOp {
     SavePlainCopy,
     /// An encrypted .rne copy of a plain Folio, which then opens.
     SaveEncryptedCopy,
+    /// A folder for the "Folios" panel.
+    AddFolder,
 }
 
 #[derive(Default, Clone)]

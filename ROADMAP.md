@@ -60,10 +60,12 @@ RC1, see below.
      never changed. See
      [the convention](inforno_rni/FORMAT_RNI.md#75-file-names).
    - Folders appear as groups. Several folders can be added. The full location
-     is one click away.
-   - Desktop shows a Home list, or in a Realm the Folios from `realm2.yml`. The
-     list never gives a permission.
-   - One Folio is open at a time. A second window can open another one.
+     is one click away (done on the Desktop, in the tab "Folios" beside "Chats").
+   - Desktop shows Home, its own folder, the added ones and recent Folios, or in a
+     Realm the Folios from `realm2.yml`. The list never gives a permission, never
+     opens a file to look inside, and shows no difference between plain,
+     encrypted and damaged ones (done).
+   - One Folio is open at a time. A second window can open another one (done).
    - A plain `.rno` is read from and written to the disk directly, by SQLite, and
      never kept in memory as a whole. Save As and Save a Copy never touch the old
      file (done).

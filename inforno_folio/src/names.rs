@@ -78,6 +78,18 @@ pub fn file_name(text: &str) -> String {
     if device { name + "_folio" } else { name }
 }
 
+/// How a file name without its ending is shown in a list: `poezdka_v_rigu` as
+/// "Poezdka v rigu". A name that doesn't follow the convention was typed by a
+/// person, and stays as it is.
+pub fn shown(name: &str) -> String {
+    let ours = name.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'));
+    let words = name.split('_').filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
+    if !ours || words.is_empty() {
+        return name.into();
+    }
+    words[..1].to_uppercase() + &words[1..]
+}
+
 /// `name`, or `name_2`, `name_3` and so on if it's `taken`.
 pub fn free_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
     if !taken(name) {
@@ -149,6 +161,17 @@ mod tests {
             assert!(name.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_')), "{text:?} {name}");
             assert!(!name.starts_with('_') && !name.ends_with('_') && !name.contains("__") && name.len() <= 66);
             assert_eq!(file_name(&name), name);
+        }
+    }
+
+    #[test]
+    fn names_are_shown_tidied_only_if_they_follow_the_convention() {
+        for (name, text) in [
+            ("poezdka_v_rigu", "Poezdka v rigu"), ("notes_2026_12_25", "Notes 2026 12 25"), ("2_notes", "2 notes"),
+            ("_a__b_", "A b"), ("Мои_заметки", "Мои_заметки"), ("my-notes", "my-notes"), ("McDonald_x", "McDonald_x"),
+            ("___", "___"), ("", ""),
+        ] {
+            assert_eq!(shown(name), text);
         }
     }
 

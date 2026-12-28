@@ -20,7 +20,11 @@ pub fn ui_side_panel(ui: &mut egui::Ui, state: &mut State) {
                 .max_width(260.0)
                 .corner_radius(5));
 
-            ui.label(t!("chats_label"));
+            crate::folios_panel::tabs(ui, state);
+            if state.folios_panel.shown {
+                crate::folios_panel::ui(ui, state);
+                return;
+            }
 
             if let Err(e) = inforno_render::search::search_field(ui, &mut state.view) {
                 state.error_msg = Some(e.to_string());

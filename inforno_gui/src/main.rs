@@ -21,6 +21,7 @@ mod bottom_panel;
 mod chat_host;
 mod device_unlock;
 mod folio_convert;
+mod folios_panel;
 mod image_guard;
 mod key_manager;
 mod model_preset_editor;
@@ -40,9 +41,9 @@ struct Args {
     #[arg(long)]
     // Set the application theme (e.g., "light", "dark")
     theme: Option<String>,
-    // Open this Folio on its own, without a Realm
-    #[arg(long, conflicts_with_all = ["realm", "project_dir"])]
-    folio: Option<String>,
+    // Open this Folio. With --realm, in that Realm, if it lists the Folio
+    #[arg(long, conflicts_with = "project_dir")]
+    folio: Option<PathBuf>,
     #[arg(long)]
     la: Option<String>,
     // Optional name of a Realm to open (same as --realm)
@@ -193,7 +194,7 @@ fn main() -> eframe::Result {
                 style.url_in_tooltip = true;
             });
 
-            let mut folio: Option<PathBuf> = args.folio.map(PathBuf::from);
+            let mut folio: Option<PathBuf> = args.folio;
             let mut active_realm_name: Option<String> = None;
 
             // A Realm opens only when it is named, with --realm or as the only
@@ -213,7 +214,12 @@ fn main() -> eframe::Result {
                     match std::fs::read_to_string(&yaml_path) {
                         Ok(config_str) => match serde_saphyr::from_str::<inforno_core::realm::RealmConfig>(&config_str) {
                             Ok(realm_config) => {
-                                match inforno_core::realm::resolve_default_folio_path(&realm_config) {
+                                let listed = match folio.clone() {
+                                    // `State::new` checks whether the Realm lists it.
+                                    Some(folio) => Ok(folio),
+                                    None => inforno_core::realm::resolve_default_folio_path(&realm_config),
+                                };
+                                match listed {
                                     Ok(resolved) => {
                                         folio = Some(resolved);
                                         active_realm_name = Some(realm_name.clone());

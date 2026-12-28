@@ -190,6 +190,8 @@ pub struct State {
     pub saving: Option<crate::save_folio::Saving>,
     /// Notices what other windows and programs do to the open plain Folio.
     pub watch: Option<inforno_core::db::watch::Watch>,
+    /// The "Folios" tab of the side panel.
+    pub folios_panel: crate::folios_panel::FoliosPanel,
 }
 
 impl State {
@@ -579,6 +581,7 @@ impl State {
             protect_ui,
             saving: None,
             watch: None,
+            folios_panel: Default::default(),
         }
     }
 
@@ -758,6 +761,7 @@ impl eframe::App for MyApp {
         let state = &mut self.state;
 
 
+        crate::folios_panel::tick(state);
         crate::watch::tick(&ctx, state);
 
         // Generate our Tile Map ---
@@ -795,6 +799,11 @@ impl eframe::App for MyApp {
                 FileOp::SavePlainCopy | FileOp::SaveEncryptedCopy => {
                     if let (false, Some(path)) = (file_op_msg.cancelled, &file_op_msg.path) {
                         crate::protect::picked(state, file_op_msg.op.clone(), path);
+                    }
+                }
+                FileOp::AddFolder => {
+                    if let (false, Some(folder)) = (file_op_msg.cancelled, &file_op_msg.path) {
+                        crate::folios_panel::add_folder(state, folder);
                     }
                 }
                 FileOp::Clear if state.protection.is_some() => {

@@ -19,6 +19,15 @@ pub fn plain_notes(file: &Path) -> Vec<String> {
     query.query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
 }
 
+/// A new, empty encrypted Folio: its access code and recovery key.
+pub fn encrypted(path: &Path) -> (String, String) {
+    let pending = protected::new_credentials().unwrap();
+    let code = pending.secrets.code.as_ref().unwrap().to_string();
+    let key = pending.secrets.rnekey.as_ref().unwrap().to_string();
+    Protected::create(path, pending, &mut db::open_scratch_folio().unwrap()).unwrap();
+    (code, key)
+}
+
 /// Runs the script on a new encrypted Folio in `dir`, and gives back its
 /// path, access code and recovery key.
 pub fn run(dir: &Path, mode: &str) -> (PathBuf, String, String) {

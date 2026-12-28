@@ -498,7 +498,9 @@ fn poll_windows(ctx: &egui::Context, state: &mut State) {
     let target = Target::Open(protection.identity());
     // Opened on its own, like any Folio from the Open dialog.
     *state.perma.active_realm_name.lock().unwrap() = None;
+    let prompt_text = crate::folios_panel::take_prompt(state);
     *state = State::unlocked(state.perma.clone(), path.clone(), conn, protection, state.op_tx.clone());
+    state.bottom_panel_state.prompt_edited = prompt_text;
     match after {
         After::Nothing => {}
         // Only now that the code has opened the Folio

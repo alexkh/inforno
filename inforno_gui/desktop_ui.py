@@ -11,12 +11,12 @@ shots = Path(os.environ["SCREENSHOTS"]).resolve()
 shots.mkdir(parents=True, exist_ok=True)
 code, key, words = sys.stdin.read().splitlines()
 home = folio.parent / "home"
-home.mkdir()
-def launch(profile, start=folio.parent):
+home.mkdir(exist_ok=True)
+def launch(profile, start=folio.parent, *args):
     env = dict(os.environ, HOME=str(profile), XDG_DATA_HOME=str(profile / "data"),
                XDG_CONFIG_HOME=str(profile / "config"), XDG_CACHE_HOME=str(profile / "cache"),
                XDG_STATE_HOME=str(profile / "state"), LIBGL_ALWAYS_SOFTWARE="1")
-    return subprocess.Popen([binary, "--folio", folio], env=env, cwd=start)
+    return subprocess.Popen([binary, *(args or ["--folio", folio])], env=env, cwd=start)
 
 
 def x(*args):
@@ -407,9 +407,124 @@ def two_windows():
     assert first.wait(timeout=15) == 0
 
 
+def folios():
+    """The tab "Folios": plain, encrypted and damaged ones, a new one, a second
+    window, folders that come and go, and a Realm.
+
+    `folio` was opened from elsewhere. In the list are Inforno's own folder, still
+    empty, `shelf` with Broken, First draft and Secret plans, and `gone`.
+    """
+    global app
+    first = app
+    shelf = folio.with_name("shelf")
+
+    def write(text, y=511):
+        click(400, y)
+        x("type", "--delay", 35, text)
+        time.sleep(0.4)
+        click(500, 400)  # Leave the draft editor to commit the note.
+        time.sleep(1)
+
+    def to_list(name, down=0):
+        click(90, 261 + down)
+        time.sleep(1.5)
+        shot(name)
+
+    def other_window():
+        """The window of the Inforno that this one has started."""
+        for _ in range(50):
+            for window in x("search", "--onlyvisible", "--name", "^inforno$").split():
+                pid = int(x("getwindowpid", window))
+                if pid != app.pid:
+                    x("windowactivate", "--sync", window)
+                    time.sleep(3)
+                    return type("Window", (), {"pid": pid, "poll": lambda self: None})()
+            time.sleep(0.2)
+        raise AssertionError("no second window")
+
+    own, broken, draft, secret = 356, 406, 429, 452
+    to_list("81-list")
+    click(80, draft)
+    time.sleep(1.5)
+    shot("82-draft-shows-its-chats")
+    write("In the draft")
+    click(370, 555)
+    x("type", "--delay", 35, "An unsent prompt")
+    to_list("83-draft-is-selected")
+    click(80, secret)
+    time.sleep(1)
+    shot("84-asks-for-the-code")
+    enter(code)
+    shot("85-the-prompt-came-along")
+    write("In the secret")
+    time.sleep(3)
+    to_list("86-secret-is-selected")
+    click(80, broken)
+    time.sleep(1.5)
+    shot("87-broken")
+    red = 24  # the line that says why no Folio is open
+    to_list("88-list-without-an-open-folio", red)
+    click(50, 284 + red)  # New Folio
+    x("type", "--delay", 35, "My Plans")
+    x("key", "Return")
+    time.sleep(1.5)
+    write("In the plans")
+    to_list("89-new-folio")
+    click(80, draft)
+    time.sleep(1.5)
+    to_list("90-back-in-the-draft")
+    x("mousemove", 100, own)
+    time.sleep(0.3)
+    click(192, own)  # ➡
+    app = other_window()
+    shot("91-second-window")
+    write("From a second window", 171)
+    x("key", "alt+F4")
+    time.sleep(1)
+    app = first
+    activate(first)
+    shelf.rename(shelf.with_name("aside"))
+    time.sleep(7)
+    shot("92-the-folder-is-gone")
+    shelf.with_name("aside").rename(shelf)
+    time.sleep(7)
+    click(192, 479)  # the menu of `gone`
+    time.sleep(0.4)
+    shot("93-menu")
+    click(250, 557)  # Remove from this list
+    time.sleep(1)
+    shot("94-back-and-removed")
+    x("key", "alt+F4")
+    assert first.wait(timeout=15) == 0
+
+    app = launch(home, folio.parent, "--realm=work")
+    try:
+        activate(app)
+        to_list("95-realm")
+        click(80, 330)  # plans
+        time.sleep(1.5)
+        write("In the Realm", 249)
+        to_list("96-realm-plans")
+        x("mousemove", 100, 307)
+        time.sleep(0.3)
+        click(192, 307)
+        started, app = app, other_window()
+        shot("97-realm-second-window")
+        args = Path(f"/proc/{app.pid}/cmdline").read_text().split("\0")
+        assert args[1:3] == ["--realm=work", f"--folio={shelf / 'first_draft.rno'}"], args
+        x("key", "alt+F4")
+        time.sleep(1)
+        app = started
+        activate(app)
+        x("key", "alt+F4")
+        assert app.wait(timeout=15) == 0
+    finally:
+        os.system(f"pkill -x -U {os.getuid()} inforno")
+
+
 assert x("getdisplaygeometry") == "800 600", "use a dedicated 800x600 Xvfb display"
 steps = {"one-click": one_click, "new-keys": new_keys, "saved-list": saved_list,
-         "chat-tree": chat_tree, "save-as": save_as, "two-windows": two_windows}.get(sys.argv[2])
+         "chat-tree": chat_tree, "save-as": save_as, "two-windows": two_windows, "folios": folios}.get(sys.argv[2])
 if steps:
     with launch(home, sys.argv[3] if sys.argv[2] == "save-as" else folio.parent) as app:
         try:

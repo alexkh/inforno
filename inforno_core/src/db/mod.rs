@@ -12,6 +12,7 @@ pub use inforno_folio::db::*;
 pub mod cache;
 pub mod migrate;
 pub mod protected;
+pub mod shelf;
 pub mod watch;
 
 /// Where Inforno creates new Folios unless told otherwise:

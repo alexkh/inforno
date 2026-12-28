@@ -24,7 +24,7 @@ Without make: `cargo run --release -p inforno`. `cargo run` sets `LD_LIBRARY_PAT
 ### Command-Line Options
 - `--la ru` or `--la en`: interface language (otherwise the saved one)
 - `--theme light` or `--theme dark`: overrides the saved theme
-- `--folio <path>`: open this Folio instead of the Home Folio. Can't be combined with a Realm
+- `--folio <path>`: open this Folio instead of the Home Folio. With `--realm <name>`, in that Realm if it lists the Folio. Otherwise `State::build` closes the Realm
 - `--realm <name>`, or the name as the only positional argument: open a Realm and its default Folio. Without either, no Realm opens
 
 A Folio opened on its own (`--folio`, Open, Home) closes the Realm. In a Realm, the Folio menu switches between the Folios listed in its `realm2.yml`. `State::build` closes the Realm for any Folio that isn't listed there with the duty `gui` (`RealmConfig::lists_folio`). The location must match exactly, with no symbolic link on the way. A Folio may be listed in several Realms, but one is the safer habit: what it reads in one Realm stays in its chats
@@ -232,6 +232,7 @@ Neither crate may depend on Realms, FUSE, vaultorno, tokio, ollama-rs or openrou
 - **Save Copy** (`FileOp::SaveCopy`): save a copy and stay in this Folio
 - Neither changes, moves or removes the old file (`save_folio.rs`). `protected::copy_plain` copies a plain Folio from disk to disk on a thread, through a temporary file beside the new one. Never `fs::rename` (it fails between drives) or `fs::copy` (it empties a file that is copied onto itself)
 - `watch.rs`: shows what another window wrote to the same plain Folio (`db::watch::Watch`, `ChatView::reload_changed`, which keeps unsaved text), and a banner when the file was replaced, moved or deleted
+- `folios_panel.rs`: the tab "Folios" of the side panel. The folders and recent Folios are in `<data_dir>/folio_list.json` (`db::shelf`), not in eframe's storage, which two windows overwrite. It only lists names: never open a Folio for it, and never mark encrypted ones
 - Names that Inforno makes up come from `inforno_folio::names`, never those a person types
 - Also `Clear` (Clear Folio), `Attach` (files for the prompt), `ExportChat` (Markdown), `ExportNotebook` (`.ron`), and `OpenEditor` / `OpenMerge` with their `...Right` variants for the right pane
 - `SavePlainCopy` and `SaveEncryptedCopy` (`protect.rs`). With an `.rne` open, `SaveEncryptedCopy` is "Save a copy with new keys". For an unlocked `.rne`, `SaveAs`, `SaveCopy` and `Clear` work on the in-memory Folio instead of the file
