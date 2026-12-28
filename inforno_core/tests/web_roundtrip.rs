@@ -163,6 +163,31 @@ fn browser_search() {
     assert!(std::process::Command::new("python3").arg(script).arg(dir.path()).status().unwrap().success());
 }
 
+#[test]
+#[ignore = "requires the web release build, Python Playwright and a browser"]
+fn browser_folders() {
+    use db::protected::{self, Protected};
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    let mut conn = db::connect_folio_db(&path("Notes.rno")).unwrap();
+    let mut chat = Chat { title: "Notes".into(), ..Default::default() };
+    db::mk_chat(&conn, &mut chat).unwrap();
+    let mut cell = ChatMsg { msg_role: MsgRole::Cell, content: "First".into(), ..Default::default() };
+    db::mk_msg(&conn, &mut cell).unwrap();
+    db::add_msg(&conn, chat.id, cell.id, &[chat.talkers[0].id]).unwrap();
+    let pending = protected::new_credentials().unwrap();
+    let code = pending.secrets.code.as_ref().unwrap().to_string();
+    fs::write(path("code.txt"), &code).unwrap();
+    Protected::create(&path("Secret.rne"), pending, &mut protected::memory_copy(&mut conn).unwrap()).unwrap();
+    drop(conn);
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../inforno_web/folder_test.py");
+    assert!(std::process::Command::new("python3").arg(script).arg(dir.path()).status().unwrap().success());
+    // What the browser wrote into the folder's encrypted file
+    let (written, _) = Protected::open(&path("from_browser.rne"), &code).unwrap();
+    assert_eq!(rows(&written, "SELECT content FROM rno_msg ORDER BY id"),
+               ["First", "Hidden"].map(|text| vec![Value::Text(text.into())]));
+}
+
 /// Chats for `tree_test.py`: three levels, many under one, long titles, and a
 /// model's answer in a sub-chat.
 fn tree_fixture(path: &Path) {

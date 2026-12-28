@@ -1,4 +1,8 @@
-import { openStore, list, load, select, write, visit, remove, recall, keep, forget } from "./storage.js";
+import {
+    openStore, list, load, select, write, visit, remove, recall, keep, forget,
+    rename, placed, drop, folders as storedFolders, addFolder, removeFolder,
+} from "./storage.js";
+import * as files from "./folders.js";
 import * as rne from "./rne.js";
 
 const el = id => document.getElementById(id);
@@ -31,6 +35,16 @@ const messages = {
     downgrade: ["Refused to replace an encrypted Folio with unencrypted data.", "Отказано: зашифрованный фолио нельзя заменить незашифрованными данными."],
     lockFailed: ["Could not save, so the Folio stays unlocked. Download a copy.", "Не удалось сохранить, поэтому фолио остаётся открытым. Скачайте копию."],
     clipboard: ["Copying failed. Select the text instead.", "Не удалось скопировать. Выделите текст вручную."],
+    filed: ["Saved in the folder", "Сохранено в папке"],
+    filing: ["Saving in the folder…", "Сохранение в папке…"],
+    permission: ["The folder isn't open. Changes stay in this browser for now.", "Папка не открыта. Изменения пока остаются в этом браузере."],
+    changed: ["The file was changed elsewhere. Save a copy to keep your edits.", "Файл изменён в другом месте. Сохраните свои правки в копии."],
+    gone: ["The file isn't in the folder any more. Save a copy to keep your edits.", "Файла больше нет в папке. Сохраните свои правки в копии."],
+    failed: ["Could not write the file. Your changes are in this browser.", "Не удалось записать файл. Изменения остаются в этом браузере."],
+    reread: ["This file was changed elsewhere. Unlock it again to see the new version.", "Этот файл изменён в другом месте. Разблокируйте его ещё раз, чтобы увидеть новую версию."],
+    taken: ["There is already a file of this name.", "Файл с таким именем уже есть."],
+    badName: ["A name can't have < > : \" / \\ | ? * or a dot at the start or end.", "В имени нельзя использовать < > : \" / \\ | ? * и точку в начале или в конце."],
+    folder: ["Could not open this folder.", "Не удалось открыть эту папку."],
     rememberFailed: ["Unlocked, but this device could not remember the code.", "Разблокировано, но устройство не смогло запомнить код."],
 };
 // The encryption worker reports short codes. Keep them apart from SQLite's.
@@ -41,6 +55,26 @@ const crypt = (op, args, transfer) =>
 function fresh(name, kind) {
     const id = crypto.getRandomValues(new Uint32Array(4)).join("-");
     return kind ? { id, name, revision: 0, kind } : { id, name, revision: 0 };
+}
+
+// One record for each file, so that two tabs notice each other, and a
+// remembered access code is found again.
+const placeId = (folder, file) => `place:${folder}/${file}`;
+const stem = file => file.replace(/\.rn[oe]$/i, "");
+const LIMIT = 64 * 1024 * 1024;
+const small = matchMedia("(max-width: 599px)");
+
+// Other tabs can see which Folios are open, so that none drops the browser's
+// copy of a Folio that another one is using.
+function holding() {
+    let end = () => {}, held = Promise.resolve();
+    const hold = id => {
+        end();
+        hold.ended = held; // when the one before is really free
+        const until = new Promise(done => { end = done; });
+        held = navigator.locks?.request("inforno open:" + id, { mode: "shared" }, () => until).catch(() => {});
+    };
+    return hold;
 }
 
 // No spaces in file names: each run of whitespace becomes one underscore.
@@ -55,7 +89,8 @@ function offer(bytes, name, type = "application/octet-stream") {
     setTimeout(() => URL.revokeObjectURL(link.href), 60000);
 }
 
-export async function startFolios(app, t) {
+/** `shown` is how a file's name appears in a list, as in the desktop app. */
+export async function startFolios(app, t, shown) {
     let db, meta = fresh(t("Quick tour", "Знакомство"));
     let state = "pending", problem, dirty = false, timer, tail = Promise.resolve();
     let generation = 0, downloaded = -1;
@@ -64,24 +99,37 @@ export async function startFolios(app, t) {
     const secure = () => meta.kind === "rne";
     const say = key => t(...messages[key]);
     const canRemember = Boolean(globalThis.crypto?.subtle);
+    // For a Folio from a folder: "ok", or why its file isn't up to date.
+    let folders = [], fileState = "ok", fileTimer;
+    const hold = holding();
+    const folderOf = ({ place }) => folders.find(f => f.id === place?.folder)?.handle;
+
+    function status() {
+        if (locked) return "locked";
+        if (state !== "saved" || !meta.place) return state;
+        if (fileState !== "ok") return fileState;
+        return meta.place.pending ? "filing" : "filed";
+    }
 
     function refresh() {
         el("current").textContent = meta.name;
         el("current").title = meta.name;
         el("badge").hidden = !secure();
-        el("status").textContent = say(locked ? "locked" : state);
-        el("status").dataset.state = locked ? "locked" : state;
-        el("copy").hidden = locked || (state !== "conflict" && state !== "storage");
+        const now = status();
+        el("status").textContent = say(now);
+        el("status").dataset.state = now;
+        el("copy").hidden = !["conflict", "storage", "changed", "gone"].includes(now);
+        el("reopen").hidden = !meta.place || fileState !== "permission";
         el("lock").hidden = !secure() || locked;
         el("download").textContent = secure() ? t("↓ Download .rne", "↓ Скачать .rne") : t("↓ Download .rno", "↓ Скачать .rno");
         el("download").disabled = locked;
-        el("rename").disabled = locked;
         el("plainActions").hidden = secure();
         el("secureActions").hidden = !secure();
         for (const button of el("secureActions").querySelectorAll("button")) button.disabled = locked;
         el("forget").hidden = !remembered;
         el("locked").hidden = !locked;
         el("lockedName").textContent = meta.name;
+        el("onlyHere").hidden = Boolean(meta.place);
         el("unlockRemembered").hidden = !remembered;
         el("app").inert = locked;
         el("credential").placeholder = t("e.g. 7KQ3XRMV9HW2PD", "например, 7KQ3XRMV9HW2PD");
@@ -114,13 +162,105 @@ export async function startFolios(app, t) {
             if (secure()) bytes = await crypt("save", [bytes], [bytes.buffer]);
             meta = await write(db, { ...meta, navigation: secure() ? "" : app.navigation() }, bytes);
             dirty = version !== generation;
-            state = dirty ? "pending" : downloaded === generation ? "downloaded" : "saved";
+            state = dirty ? "pending" : downloaded === generation && !meta.place ? "downloaded" : "saved";
+            fileLater();
         } catch (error) {
             state = error === "conflict" ? "conflict" : "storage";
             if (error !== "conflict" && error !== "storage" && typeof error === "string") report(error);
             if (error === "worker") setTimeout(resume);
         }
         refresh();
+    }
+
+    // The browser's copy is saved first. The file follows once typing stops, so
+    // that a sync program doesn't upload every word.
+    function fileLater() {
+        clearTimeout(fileTimer);
+        if (meta.place) fileTimer = setTimeout(() => queue(saveFile), 1500);
+    }
+
+    // What is written is the stored copy, which is complete and, for an
+    // encrypted Folio, encrypted already.
+    async function saveFile() {
+        if (!meta.place?.pending || !db) return;
+        const folder = folderOf(meta);
+        try {
+            if (!folder) throw "gone";
+            const record = await load(db, meta.id);
+            if (record.meta.revision !== meta.revision) return; // another tab saved it
+            const stamp = await files.save(folder, record.meta.place, record.bytes);
+            meta = { ...meta, place: (await placed(db, meta, stamp))?.place ?? meta.place };
+            fileState = "ok";
+        } catch (error) {
+            fileState = ["permission", "changed", "gone"].includes(error) ? error : "failed";
+        }
+        refresh();
+    }
+
+    // Read a file and keep a copy in this browser. A copy that still matches the
+    // file is used as it is: a new one would look like a change to other tabs.
+    // So is one with changes that never reached the file. `saveFile` finds out
+    // whether the file has changed too.
+    async function readFile(folder, file) {
+        const stored = await load(db, placeId(folder.id, file)).catch(() => undefined);
+        const old = stored?.meta;
+        if (old?.place.pending || old && await files.unchanged(folder.handle, old.place)) return stored;
+        const { bytes, stamp } = await files.read(folder.handle, file, LIMIT);
+        const secret = rne.isEncrypted(bytes);
+        if (!secret && /\.rne$/i.test(file)) throw "format";
+        const id = placeId(folder.id, file);
+        const next = {
+            id, name: shown(stem(file)), revision: old?.revision ?? 0, ...(secret ? { kind: "rne" } : {}),
+            navigation: secret ? "" : old?.navigation ?? "", place: { folder: folder.id, file, ...stamp, pending: false },
+        };
+        return { meta: await write(db, next, bytes, true), bytes };
+    }
+
+    async function openPlace(folder, file) {
+        try {
+            if (!await openRecord(await readFile(folder, file))) return;
+        } catch (error) {
+            await tidy(placeId(folder.id, file));
+            throw error;
+        }
+        await saveFile();
+    }
+
+    // A copy that is complete in its file isn't needed, unless a tab uses it.
+    async function tidy(id) {
+        if (!id.startsWith("place:") || !navigator.locks) return;
+        await hold.ended;
+        await navigator.locks.request("inforno open:" + id, { ifAvailable: true }, lock => lock && drop(db, id));
+    }
+
+    // Has another program changed the open file? If nothing was changed here,
+    // show the new version.
+    async function lookAtFile() {
+        if (!meta.place || !db || fileState === "changed") return;
+        const folder = folders.find(f => f.id === meta.place.folder);
+        try {
+            if (!folder) throw "gone";
+            const same = await files.unchanged(folder.handle, meta.place);
+            if (same || dirty || meta.place.pending) {
+                fileState = same ? "ok" : "changed";
+                if (same) await saveFile();
+                return refresh();
+            }
+            const navigation = secure() ? "" : app.navigation();
+            const record = await readFile(folder, meta.place.file);
+            fileState = "ok";
+            if (record.meta.kind === "rne") {
+                const wasOpen = !locked;
+                enterLocked(record.meta);
+                if (wasOpen) problem = "reread";
+                refresh();
+            } else {
+                await use(record.meta, () => app.restore(record.bytes, navigation), false, true);
+            }
+        } catch (error) {
+            fileState = ["permission", "gone"].includes(error) ? error : "failed";
+            refresh();
+        }
     }
 
     // The worker and its keys are gone, but the edits are still here. Open the
@@ -160,12 +300,12 @@ export async function startFolios(app, t) {
 
     // Switch documents. A pending encryption session becomes active only
     // after its Folio is installed. Returns false if nothing changed.
-    async function use(next, install, pending = false) {
+    async function use(next, install, pending = false, stay = false) {
         clearTimeout(timer);
         if (dirty) await save();
         if (dirty && state === "pending") await save();
+        if (!stay) await saveFile();
         if (dirty) {
-            el("library").open = false;
             if (downloaded !== generation || !confirm(t(
                 "This tab has unsaved changes. Leave only if you kept the downloaded copy.",
                 "В этой вкладке есть несохранённые изменения. Продолжайте, только если сохранили скачанную копию."
@@ -174,7 +314,10 @@ export async function startFolios(app, t) {
         // Synchronous validation and replacement. Failure keeps the old
         // connection, its identity and its revision together.
         install();
+        const before = meta.id;
         meta = next;
+        hold(meta.id);
+        fileState = "ok";
         locked = false;
         problem = undefined;
         generation++;
@@ -186,11 +329,12 @@ export async function startFolios(app, t) {
             rne.lock();
         }
         remembered = Boolean(secure() && db && await recall(db, meta.id).catch(() => undefined));
-        el("library").open = false;
+        if (!stay) showTab("chats");
         el("protect").open = false;
         refresh();
         if (dirty) await save();
         else await select(db, meta.id);
+        if (before !== meta.id) await tidy(before);
         return true;
     }
 
@@ -213,6 +357,7 @@ export async function startFolios(app, t) {
         rne.lock();
         app.blank();
         meta = { ...record, kind: "rne" };
+        hold(meta.id);
         locked = true;
         dirty = false;
         generation++;
@@ -226,6 +371,7 @@ export async function startFolios(app, t) {
         if (dirty) return report("lockFailed");
         enterLocked(meta);
         refresh();
+        await saveFile();
     }
 
     // Store the first save of a pending session, then make it active. On any
@@ -246,6 +392,7 @@ export async function startFolios(app, t) {
         dirty = version !== generation;
         state = dirty ? "pending" : "saved";
         if (dirty) timer = setTimeout(() => queue(save), 450);
+        fileLater();
         refresh();
     }
 
@@ -368,7 +515,11 @@ export async function startFolios(app, t) {
         el("recoveryBlock").hidden = !secrets.rnekey;
         el("protectNote").hidden = mode !== "create" && mode !== "convert";
         el("keepNote").textContent = t(...keepNotes[mode === "create" || mode === "convert" ? "create" : "replace"]);
-        el("dropRow").hidden = mode !== "convert";
+        el("dropRow").hidden = mode !== "convert" || Boolean(meta.place);
+        el("plainFile").hidden = mode !== "convert" || !meta.place;
+        el("plainFile").textContent = meta.place ? t(
+            `The encrypted copy is kept in this browser. The file ${meta.place.file} stays in the folder, and anyone can read it there until you delete it.`,
+            `Зашифрованная копия хранится в этом браузере. Файл ${meta.place.file} остаётся в папке, и любой может прочитать его там, пока вы его не удалите.`) : "";
         el("dropPlain").checked = false;
         el("stored").checked = false;
         el("storedLabel").textContent = t(...storedLabels[mode === "convert" ? "create" : mode]);
@@ -442,6 +593,7 @@ export async function startFolios(app, t) {
         if (secure() || locked) return;
         clearTimeout(timer);
         if (dirty) await save();
+        await saveFile();
         if (!db) db = await openStore();
         const secrets = await crypt("create");
         const plain = meta;
@@ -449,7 +601,10 @@ export async function startFolios(app, t) {
             // Same connection, new identity. The plain record stays unless asked.
             await storePending(fresh(plain.name, "rne"));
             remembered = false;
+            hold(meta.id);
+            fileState = "ok";
             if (dropPlain && plain.revision) await remove(db, plain.id).catch(report);
+            else await tidy(plain.id);
             refresh();
         });
         if (!done) await rne.call("discard").catch(() => {});
@@ -489,59 +644,216 @@ export async function startFolios(app, t) {
             () => { remembered = true; refresh(); }, () => report("rememberFailed"));
     }
 
-    async function showList() {
-        const target = el("entries");
-        target.replaceChildren();
-        if (!db) return;
-        const rows = await list(db);
-        for (const row of rows) {
-            const button = document.createElement("button");
-            button.className = "entry";
-            button.disabled = row.id === meta.id;
-            const name = document.createElement("b");
-            name.textContent = (row.kind === "rne" ? "🔒 " : "") + row.name;
-            const time = document.createElement("small");
-            time.textContent = new Date(row.modified).toLocaleString(document.documentElement.lang);
-            button.append(name, time);
-            button.onclick = () => queue(async () => {
-                const record = await load(db, row.id);
-                if (row.kind === "rne" || rne.isEncrypted(record.bytes)) {
-                    await use({ ...record.meta, kind: "rne" }, () => enterLocked(record.meta));
-                    locked = true;
-                    remembered = Boolean(await recall(db, row.id).catch(() => undefined));
-                    refresh();
-                } else {
-                    await use(record.meta, () => app.restore(record.bytes, record.meta.navigation));
-                }
-            });
-            const line = document.createElement("div");
-            line.className = "entry-row";
-            line.append(button);
-            if (row.id !== meta.id) {
-                const drop = document.createElement("button");
-                drop.className = "drop";
-                drop.textContent = t("Delete", "Удалить");
-                drop.title = t("Delete from this browser", "Удалить из этого браузера");
-                drop.onclick = () => {
-                    if (!confirm(t(
-                        `Delete “${row.name}” from this browser? Downloaded files are not affected.`,
-                        `Удалить «${row.name}» из этого браузера? Скачанные файлы не затрагиваются.`))) return;
-                    queue(async () => { await remove(db, row.id); await showList(); });
-                };
-                line.append(drop);
-            }
-            target.append(line);
+    // True if it was opened, or is waiting for its code.
+    async function openRecord(record) {
+        if (record.meta.kind !== "rne" && !rne.isEncrypted(record.bytes)) {
+            return use(record.meta, () => app.restore(record.bytes, record.meta.navigation));
         }
+        if (!await use({ ...record.meta, kind: "rne" }, () => enterLocked(record.meta))) return false;
+        locked = true;
+        remembered = Boolean(await recall(db, meta.id).catch(() => undefined));
+        refresh();
+        return true;
     }
 
-    el("library").ontoggle = () => {
-        if (el("library").open) queue(showList);
+    // --- The tabs "Chats" and "Folios" ---
+
+    function showTab(name) {
+        const on = name === "folios";
+        document.documentElement.classList.toggle("folios", on);
+        el("library").hidden = !on;
+        el("chatsTab").setAttribute("aria-pressed", !on);
+        el("foliosTab").setAttribute("aria-pressed", on);
+        app.sidebar(!on);
+        if (on) {
+            drawn = "";
+            queue(showList);
+        } else {
+            options = undefined;
+        }
+    }
+    el("chatsTab").onclick = () => {
+        showTab("chats");
+        if (small.matches) app.open_chats();
     };
+    el("foliosTab").onclick = () => showTab("folios");
+
+    // The row whose "…" is open, and what the list showed last.
+    let options, drawn = "";
+
+    function make(tag, props = {}, ...children) {
+        const node = Object.assign(document.createElement(tag), props);
+        node.append(...children);
+        return node;
+    }
+
+    const again = () => { drawn = ""; return showList(); };
+
+    // No marks: not which ones are encrypted, nor which are damaged.
+    function row({ key, name, note, current, open, menu }) {
+        const button = make("button", { className: "entry" }, make("b", { textContent: name }));
+        if (note) button.append(make("small", { textContent: note }));
+        if (current) button.setAttribute("aria-current", "true");
+        button.onclick = current ? () => showTab("chats") : () => queue(open);
+        const box = make("div", { className: "entry-row" }, button, more(key, name));
+        return options === key ? [box, make("div", { className: "options" }, ...menu())] : [box];
+    }
+
+    function more(key, name) {
+        const button = make("button", { className: "more", textContent: "…", title: t("Options", "Опции") });
+        button.setAttribute("aria-label", button.title + ": " + name);
+        button.setAttribute("aria-expanded", options === key);
+        button.onclick = () => {
+            options = options === key ? undefined : key;
+            queue(again);
+        };
+        return button;
+    }
+
+    // A name and one button. `work` gets the name.
+    function nameForm(value, label, action, work) {
+        const field = make("input", { maxLength: 120, required: true, value, placeholder: label });
+        field.setAttribute("aria-label", label);
+        const form = make("form", { className: "inline" }, field, make("button", { textContent: action }));
+        form.onsubmit = event => {
+            event.preventDefault();
+            const name = field.value.trim();
+            if (name) queue(() => work(name));
+        };
+        return form;
+    }
+
+    function browserMenu(item) {
+        const menu = [nameForm(item.name, t("Folio name", "Название фолио"), t("Rename", "Переименовать"), async name => {
+            await rename(db, item.id, name);
+            if (item.id === meta.id) meta = { ...meta, name };
+            options = undefined;
+            refresh();
+            await again();
+        })];
+        if (item.id !== meta.id) {
+            const gone = make("button", { className: "drop", textContent: t("Delete", "Удалить") });
+            gone.onclick = () => queue(async () => {
+                await remove(db, item.id);
+                options = undefined;
+                await again();
+            });
+            menu.push(make("div", { className: "remark" }, gone, make("small", {
+                textContent: t("Only from this browser. Downloaded files stay. No Undo!", "Только из этого браузера. Скачанные файлы останутся. Нельзя отменить!"),
+            })));
+        }
+        return menu;
+    }
+
+    async function newInFolder(folder, name) {
+        if (/^\.|\.$|[<>:"/\\|?*\u0000-\u001f]/.test(name)) throw "badName";
+        const file = name.replace(/\.rno$/i, "") + ".rno";
+        const id = placeId(folder.id, file);
+        await drop(db, id);
+        if (await load(db, id).catch(() => undefined)) throw "taken"; // changes of a file that is gone
+        const stamp = await files.create(folder.handle, file);
+        await use({ id, name: shown(stem(file)), revision: 0, place: { folder: folder.id, file, ...stamp, pending: true } }, () => app.blank());
+        await saveFile();
+    }
+
+    function folderMenu(folder, isOpen) {
+        const menu = [];
+        if (isOpen) menu.push(nameForm("", t("Folio name", "Название фолио"), t("New Folio here", "Новый фолио здесь"), name => newInFolder(folder, name)));
+        const off = make("button", { className: "link", textContent: t("Remove from this list", "Убрать из списка") });
+        off.onclick = () => queue(async () => {
+            await save();
+            await saveFile();
+            await removeFolder(db, folder.id, meta.id);
+            folders = await storedFolders(db);
+            if (meta.place?.folder === folder.id) {
+                const { place, ...rest } = meta;
+                meta = rest;
+            }
+            options = undefined;
+            refresh();
+            await again();
+        });
+        menu.push(make("div", { className: "remark" }, off, make("small", { textContent: t("Deletes no files.", "Файлы не удаляются.") })));
+        return menu;
+    }
+
+    async function showList() {
+        if (!db || el("library").hidden) return;
+        folders = await storedFolders(db);
+        const rows = await list(db);
+        const found = await Promise.all(folders.map(f => files.list(f.handle).catch(error => error)));
+        const inBrowser = rows.filter(item => !folders.some(f => f.id === item.place?.folder));
+        // Drawn again only if something changed, or a name being typed is lost.
+        const now = JSON.stringify([rows, folders.map(f => [f.id, f.handle.name]), found, options, meta.id, document.documentElement.lang]);
+        if (now === drawn) return;
+        drawn = now;
+        el("entries").replaceChildren(...inBrowser.flatMap(item => row({
+            key: item.id, name: item.name, current: item.id === meta.id,
+            note: new Date(item.modified).toLocaleString(document.documentElement.lang),
+            open: async () => openRecord(await load(db, item.id)),
+            menu: () => browserMenu(item),
+        })));
+        el("folders").replaceChildren(...folders.flatMap((folder, i) => {
+            const names = found[i], isOpen = Array.isArray(names);
+            const name = folder.handle.name;
+            const head = make("div", { className: "entry-row" }, make("h3", { textContent: name }), more(folder.id, name));
+            const parts = [head];
+            // Changes that aren't in a file yet are listed even if it is gone.
+            const waiting = rows.filter(item => item.place?.folder === folder.id && item.place.pending).map(item => item.place.file);
+            const shownFiles = [...new Set([...(isOpen ? names : []), ...waiting])];
+            if (options === folder.id) parts.push(make("div", { className: "options" }, ...folderMenu(folder, isOpen)));
+            if (names === "permission") {
+                const button = make("button", { className: "reopen", textContent: t("Open the folder again", "Открыть папку снова") });
+                button.onclick = () => reopen(folder);
+                parts.push(button);
+            } else if (!isOpen) {
+                parts.push(make("p", { textContent: names === "gone" ? t("This folder isn't there now.", "Сейчас этой папки нет.") : say("folder") }));
+            } else if (!shownFiles.length) {
+                parts.push(make("p", { textContent: t("No Folios here yet.", "Здесь пока нет фолио.") }));
+            }
+            parts.push(...shownFiles.flatMap(file => {
+                const id = placeId(folder.id, file);
+                return row({
+                    key: id, name: shown(stem(file)), current: id === meta.id,
+                    note: waiting.includes(file) ? t("Has changes that aren't in the file yet", "Есть изменения, которых ещё нет в файле") : "",
+                    open: () => openPlace(folder, file),
+                    menu: () => [make("small", { textContent: `${name}/${file}` })],
+                });
+            }));
+            return [make("div", { className: "folder" }, ...parts)];
+        }));
+    }
+
+    // The browser only asks right after a click, so nothing comes before it.
+    function reopen(folder) {
+        const asked = files.ask(folder.handle);
+        queue(async () => {
+            if (await asked) await lookAtFile();
+            await again();
+        });
+    }
+    el("reopen").onclick = () => {
+        const folder = folders.find(f => f.id === meta.place?.folder);
+        if (folder) reopen(folder);
+    };
+    el("addFolder").hidden = !files.supported;
+    el("noFolders").hidden = files.supported;
+    el("addFolder").onclick = () => {
+        const picked = files.pick();
+        queue(async () => {
+            const handle = await picked;
+            if (!handle) return;
+            if (!db) db = await openStore();
+            for (const folder of await storedFolders(db)) if (await folder.handle.isSameEntry(handle)) return;
+            await addFolder(db, { id: fresh("").id, handle });
+            await again();
+        });
+    };
+
     el("dismiss").onclick = () => { problem = undefined; refresh(); };
     el("new").onsubmit = event => {
         event.preventDefault();
         const name = el("name").value.trim();
-        el("library").open = false;
         if (name && el("secure").checked) queue(() => createSecure(name));
         else if (name) queue(() => use(fresh(name), () => app.blank()));
         el("name").value = "";
@@ -552,7 +864,6 @@ export async function startFolios(app, t) {
         const file = el("file").files[0];
         if (!file) return;
         el("file").value = "";
-        el("library").open = false;
         const name = file.name.replace(/\.rn[oe]$/i, "") || "Folio";
         let bytes;
         try {
@@ -568,15 +879,6 @@ export async function startFolios(app, t) {
             await use(fresh(name), () => app.restore(bytes, ""));
         });
     };
-    el("rename").onclick = () => {
-        if (locked) return;
-        const name = prompt(t("Nickname for this Folio in this browser:", "Название фолио в этом браузере:"), meta.name)?.trim();
-        if (!name || name === meta.name) return;
-        meta = { ...meta, name: name.slice(0, 120) };
-        el("library").open = false;
-        refresh();
-        globalThis.folioChanged();
-    };
     el("copy").onclick = () => queue(async () => {
         if (secure()) {
             // Never restore an access code that another tab replaced.
@@ -587,20 +889,26 @@ export async function startFolios(app, t) {
                 });
             }
         }
+        // From a folder: the edits move into the copy, and the file stays as it is.
+        const moved = meta.place && state === "saved" && meta.id;
         meta = fresh(meta.name + t(" (copy)", " (копия)"), meta.kind);
+        hold(meta.id);
+        fileState = "ok";
         dirty = true;
         state = "pending";
         await save();
+        if (moved && !dirty) await remove(db, moved);
+        await again();
     });
     el("download").onclick = () => queue(async () => {
         if (locked) return;
         const version = generation;
         let bytes = app.snapshot();
         if (secure()) bytes = await crypt("save", [bytes], [bytes.buffer]);
-        offer(bytes, fileName(meta.name, secure() ? ".rne" : ".rno"));
+        offer(bytes, meta.place?.file ?? fileName(meta.name, secure() ? ".rne" : ".rno"));
         downloaded = version;
         if (state === "storage") state = "exported";
-        else if (!dirty) state = "downloaded";
+        else if (!dirty && !meta.place) state = "downloaded";
         refresh();
     });
     el("exportPlain").onclick = () => {
@@ -666,8 +974,18 @@ export async function startFolios(app, t) {
     }, 15000);
 
     document.addEventListener("visibilitychange", () => {
-        if (document.hidden && dirty) queue(save);
+        if (document.hidden) {
+            if (dirty) queue(save);
+            queue(saveFile);
+        } else {
+            queue(lookAtFile);
+        }
     });
+    setInterval(() => {
+        if (document.hidden) return;
+        if (meta.place && !dirty) queue(lookAtFile);
+        if (!el("library").hidden) queue(showList);
+    }, 5000);
     // A page restored from the back/forward cache must not show decrypted data.
     window.addEventListener("pageshow", event => {
         if (event.persisted && secure() && !locked) queue(lockNow);
@@ -681,6 +999,7 @@ export async function startFolios(app, t) {
 
     try {
         db = await openStore();
+        folders = await storedFolders(db);
         const last = await load(db);
         if (last && (last.meta.kind === "rne" || rne.isEncrypted(last.bytes))) {
             // An encrypted Folio always starts locked.
@@ -695,6 +1014,10 @@ export async function startFolios(app, t) {
         state = "storage";
         report(error);
     }
+    queue(lookAtFile);
     refresh();
-    return refresh;
+    return () => {
+        refresh();
+        if (!el("library").hidden) queue(showList);
+    };
 }

@@ -72,19 +72,23 @@ const encrypted = bytes =>
 // IndexedDB serializes overlapping read/write transactions across tabs.
 // Compare and advance the revision in the SAME transaction as the image.
 // A record marked encrypted only ever receives an encrypted container.
-export function write(db, meta, bytes) {
+// `meta.place` is there for a Folio from a folder: the file, how it looked
+// last, and whether this copy has changes that aren't in it yet. `read` says
+// that these bytes come from the file right now.
+export function write(db, meta, bytes, read = false) {
     return transaction(db, ["folios", "images", "state"], "readwrite", (store, abort) => {
         const rows = store("folios");
         const current = rows.get(meta.id);
         const next = { ...meta, revision: meta.revision + 1, modified: Date.now() };
         current.onsuccess = () => {
             if ((current.result?.revision ?? 0) !== meta.revision) return abort("conflict");
+            if (meta.place && !read) next.place = { ...meta.place, ...current.result?.place, pending: true };
             const secure = meta.kind === "rne" || current.result?.kind === "rne";
             if (secure && (meta.kind !== "rne" || !encrypted(bytes))) return abort("downgrade");
             try {
                 rows.put(next);
                 store("images").put(bytes, meta.id);
-                if (!meta.revision) store("state").put(meta.id, "last");
+                if (!meta.revision && !read) store("state").put(meta.id, "last");
             } catch (error) {
                 abort(error);
             }
@@ -102,6 +106,91 @@ export function visit(db, meta, navigation) {
         current.onsuccess = () => {
             const row = current.result;
             if (row?.revision === meta.revision && row.kind !== "rne") rows.put({ ...row, navigation });
+        };
+    });
+}
+
+// The copy with this revision is in the file now. Returns the record as it is.
+export function placed(db, meta, stamp) {
+    return transaction(db, ["folios"], "readwrite", store => {
+        const rows = store("folios");
+        const current = rows.get(meta.id);
+        let row;
+        current.onsuccess = () => {
+            row = current.result;
+            if (!row?.place) return;
+            row.place = { ...row.place, ...stamp, pending: row.revision !== meta.revision };
+            rows.put(row);
+        };
+        return () => row;
+    });
+}
+
+// Only the name in this browser changes, not the Folio.
+export function rename(db, id, name) {
+    return transaction(db, ["folios"], "readwrite", store => {
+        const rows = store("folios");
+        const current = rows.get(id);
+        current.onsuccess = () => {
+            if (current.result) rows.put({ ...current.result, name });
+        };
+    });
+}
+
+// Drop the copy of a Folio that is complete in its folder. A credential that
+// was remembered for it stays.
+export function drop(db, id) {
+    return transaction(db, ["folios", "images"], "readwrite", store => {
+        const current = store("folios").get(id);
+        current.onsuccess = () => {
+            if (!current.result?.place || current.result.place.pending) return;
+            store("folios").delete(id);
+            store("images").delete(id);
+        };
+    });
+}
+
+// The folders the user opened: `{ id, handle }`. The browser keeps a handle
+// here, but may ask for permission again.
+export function folders(db) {
+    return transaction(db, ["state"], "readonly", store => {
+        const rows = store("state").get("folders");
+        return () => rows.result ?? [];
+    });
+}
+
+export function addFolder(db, folder) {
+    return transaction(db, ["state"], "readwrite", store => {
+        const rows = store("state").get("folders");
+        rows.onsuccess = () => store("state").put([...rows.result ?? [], folder], "folders");
+    });
+}
+
+// Take a folder off the list. No file is touched. A copy with changes that
+// aren't in its file, and the open one, stay as ordinary Folios of this browser.
+export function removeFolder(db, id, open) {
+    return transaction(db, ["state", "folios", "images"], "readwrite", store => {
+        const rows = store("state").get("folders");
+        rows.onsuccess = () => store("state").put((rows.result ?? []).filter(f => f.id !== id), "folders");
+        const all = store("folios").getAll();
+        const kept = new Set();
+        all.onsuccess = () => {
+            for (const { place, ...row } of all.result) {
+                if (place?.folder !== id) continue;
+                if (place.pending || row.id === open) {
+                    kept.add("remember:" + row.id);
+                    store("folios").put(row);
+                } else {
+                    store("folios").delete(row.id);
+                    store("images").delete(row.id);
+                }
+            }
+            const keys = store("state").getAllKeys();
+            keys.onsuccess = () => {
+                for (const key of keys.result) {
+                    if (key.startsWith(`remember:place:${id}/`) && !kept.has(key)) store("state").delete(key);
+                }
+            };
         };
     });
 }

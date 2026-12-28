@@ -32,6 +32,12 @@ fn send(request: String, done: worker::Reply) {
     });
 }
 
+/// How a file's name, without its ending, appears in the list of Folios.
+#[wasm_bindgen]
+pub fn shown(name: &str) -> String {
+    inforno_folio::names::shown(name)
+}
+
 #[wasm_bindgen]
 pub struct Demo(eframe::WebRunner);
 
@@ -60,7 +66,7 @@ impl Demo {
             let (view, error) = ChatView::new(db::open_scratch_folio()?);
             let mut app = App {
                 view, host: Host { ru, error }, protected: Default::default(), tours: [None; 2], editing: None,
-                name: String::new(), under: None, deleting: false, moving: None, list_open: false, visited: None, fonts: Default::default(), ctx: ctx.clone(),
+                name: String::new(), under: None, deleting: false, moving: None, list_open: false, chats_shown: true, visited: None, fonts: Default::default(), ctx: ctx.clone(),
             };
             app.show_tour(ru)?;
             Ok(Box::new(app))
@@ -71,6 +77,24 @@ impl Demo {
     pub fn set_dark(&self, dark: bool) {
         if let Some(app) = self.0.app_mut::<App>() {
             app.ctx.set_theme(theme(dark));
+            app.ctx.request_repaint();
+        }
+    }
+
+    /// Whether the chats are shown beside the notes. The page's list of Folios
+    /// takes their place.
+    pub fn sidebar(&self, chats: bool) {
+        if let Some(mut app) = self.0.app_mut::<App>() {
+            app.chats_shown = chats;
+            app.list_open = false;
+            app.ctx.request_repaint();
+        }
+    }
+
+    /// The tab "Chats" on a small screen.
+    pub fn open_chats(&self) {
+        if let Some(mut app) = self.0.app_mut::<App>() {
+            app.list_open = true;
             app.ctx.request_repaint();
         }
     }
@@ -145,6 +169,7 @@ struct App {
     moving: Option<MoveChat>,
     /// On a small screen: whether the chat list is open over the notes.
     list_open: bool,
+    chats_shown: bool,
     /// The saved chat that was open last, as the page was told.
     visited: Option<i64>,
     fonts: [Option<std::sync::Arc<egui::FontData>>; 2],
@@ -238,8 +263,6 @@ impl App {
     fn sidebar(&mut self, ui: &mut egui::Ui) -> rusqlite::Result<()> {
         let t = |en, ru| self.host.text(en, ru);
         ui.add_space(10.0);
-        ui.heading(t("Chats", "Чаты"));
-        ui.add_space(5.0);
         // While a chat is being moved, the places it can go replace the list.
         if let Some(moving) = &mut self.moving {
             let id = moving.id;
@@ -359,14 +382,13 @@ impl App {
         }
     }
 
-    /// On a small screen the notes get the whole width. A button opens the
-    /// chat list over them. It closes when a chat or a search is opened, or
+    /// On a small screen the notes get the whole width. The page's tab "Chats"
+    /// opens the chat list over them. It closes when a chat or a search is opened, or
     /// with a tap beside it.
     fn small_screen(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::top("chats_bar").show(ui, |ui| {
-            if ui.button(self.host.text("☰ Chats", "☰ Чаты")).clicked() { self.list_open = true; }
-            if !self.list_open { self.error(ui); }
-        });
+        if self.host.error.is_some() && !self.list_open {
+            egui::Panel::top("error").show(ui, |ui| self.error(ui));
+        }
         if !self.list_open { return; }
         let area = ui.max_rect().union(ui.ctx().content_rect());
         let width = (area.width() - 48.0).min(320.0);
@@ -392,7 +414,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let before = self.view.db_conn.total_changes();
         self.view.update_tile_labels();
-        if ui.available_width() < SMALL_SCREEN {
+        if ui.available_width() < SMALL_SCREEN || !self.chats_shown {
             self.small_screen(ui);
         } else {
             self.list_open = false;

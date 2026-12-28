@@ -17,11 +17,13 @@ import search_test
 from search_test import encryption, errors, folder, open_page, picture, ready, same, shots, unlock
 
 # The chat list: its rows, the triangle of a top-level chat, and the "…" button.
-ROW, STEP, TRIANGLE, INDENT, MENU = 242, 34, 19, 12, 193
+# On a phone the bars are higher.
+ROW, STEP, TRIANGLE, INDENT, MENU = 210, 34, 19, 12, 193
+PHONE = 36
 # A chat's name and actions, below the last row.
 FIELD, APPLY, NEW, MOVE, DELETE, CONFIRM = 65, 95, 125, 155, 185, 69
 # The places in "Move to…": the top level, then every chat.
-TOP = 217
+TOP = 185
 
 
 def row(n):
@@ -246,19 +248,21 @@ def phone(browser, url):
     page.wait_for_timeout(500)
     closed = picture(page)
     shot(page, "30-phone")
-    tap(40, 121)
+    page.tap("#chatsTab")
+    page.wait_for_timeout(500)
     shot(page, "31-phone-list")
     tap(340, 400)
     assert same(picture(page), closed), "a tap beside the list closes it"
 
     # Down to the deepest long title, then a chat below it.
-    tap(40, 121)
+    page.tap("#chatsTab")
+    page.wait_for_timeout(500)
     for depth in range(4):
-        tap(TRIANGLE + depth * INDENT, row(2 + depth))
+        tap(TRIANGLE + depth * INDENT, row(2 + depth) + PHONE)
     shot(page, "32-phone-deep")
-    tap(287, row(3))
+    tap(287, row(3) + PHONE)
     shot(page, "33-phone-actions")
-    tap(60, 519)
+    tap(60, 523)
     page.keyboard.insert_text("Привет")
     page.wait_for_timeout(200)
     shot(page, "34-phone-new")
@@ -270,10 +274,11 @@ def phone(browser, url):
     assert page.evaluate("() => document.documentElement.scrollWidth <= innerWidth")
 
     # A search closes the list as well.
-    tap(40, 121)
-    tap(85, 163)
+    page.tap("#chatsTab")
+    page.wait_for_timeout(500)
+    tap(*search_test.PHONE_FIELD)
     page.keyboard.insert_text("hotel")
-    tap(281, 163)
+    tap(*search_test.PHONE_BUTTON)
     shot(page, "36-phone-search")
     context.close()
 

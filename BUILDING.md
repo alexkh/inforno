@@ -356,7 +356,8 @@ cargo build --release --locked -p inforno
   for engine in chromium firefox; do
     export INFORNO_BROWSER="$engine" SCREENSHOTS="$PWD/target/screenshots/$engine"
     python3 inforno_web/smoke.py
-    cargo test --release --locked -p inforno_core --test web_roundtrip -- --include-ignored --test-threads=1
+    skip=; [ "$engine" = firefox ] && skip="--skip browser_folders"
+    cargo test --release --locked -p inforno_core --test web_roundtrip -- --include-ignored --test-threads=1 $skip
   done
 )
 ~~~
@@ -399,6 +400,14 @@ The chat tree test clicks at fixed places too, but reads the result from the
 stored Folio. It unfolds, moves and deletes branches, opens a sub-chat, reloads
 the page, tries read-only history, locks an encrypted Folio, and uses the list on
 a 360 px screen.
+
+`browser_folders` opens a folder with plain, encrypted and damaged Folios. The
+browser's own folder dialog can't be used by a test, so a private folder of the
+browser stands in for the real one, with the same file functions. The test refuses
+and gives back the permission, fills the disk, changes and deletes files as another
+program would, and uses several tabs at once. Firefox can't open folders, so skip
+this test there. Try the real dialog by hand, and the question that the browser
+asks after a restart.
 
 The native tests pause an isolated writer after sync and before rename.
 They test a killed process, concurrent edits, Save As and cleanup while a

@@ -60,7 +60,7 @@ RC1, see below.
      never changed. See
      [the convention](inforno_rni/FORMAT_RNI.md#75-file-names).
    - Folders appear as groups. Several folders can be added. The full location
-     is one click away (done on the Desktop, in the tab "Folios" beside "Chats").
+     is one click away (done, in the tab "Folios" beside "Chats").
    - Desktop shows Home, its own folder, the added ones and recent Folios, or in a
      Realm the Folios from `realm2.yml`. The list never gives a permission, never
      opens a file to look inside, and shows no difference between plain,
@@ -73,7 +73,10 @@ RC1, see below.
      If another program replaces, moves or deletes the file, a remark says so
      (done).
    - The Web can open a folder in Chrome and Edge. Firefox and Safari don't
-     allow it.
+     allow it. Changes go into the files themselves. The browser keeps a copy
+     until the file is written, and a file changed elsewhere is never
+     overwritten. A browser tells a page only a folder's name, not where it is
+     (done).
    - **Search in several Folios.** Search starts with the open Folio, and one
      button in the results extends it to the others in this panel, without an
      index. In a Realm these are only the Folios from `realm2.yml`. Folios that

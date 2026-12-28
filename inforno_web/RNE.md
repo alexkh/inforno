@@ -75,9 +75,16 @@ browser and on any domain.
   Folio. The credentials dialog says so and suggests downloading the
   `.rne` after changes. After a new access code or recovery key, it says
   that earlier downloads don't open with the new one. The locked screen
-  says that the copy lives in this browser. The credentials text file
+  says that the copy lives in this browser, unless the Folio is a file in
+  an opened folder. The credentials text file
   says that it holds keys, not notes. The app never claims that a
   download was kept or is current.
+- An `.rne` file in an opened folder is saved into that file, and only as a
+  complete container. The browser's copy is just as encrypted, and goes once
+  the file is written and another Folio is opened. A remembered credential
+  stays. If the file changes elsewhere, the Folio locks and shows the new
+  version, or keeps your edits for a copy if there are any. New encrypted
+  Folios are made in the browser. Download them into the folder.
 
 ## Desktop
 

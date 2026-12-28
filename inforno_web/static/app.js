@@ -1,5 +1,5 @@
 import { startFolios } from "./folios.js";
-import init, { Demo } from "./inforno_web.js";
+import init, { Demo, shown } from "./inforno_web.js";
 
 const byId = id => document.getElementById(id);
 const loader = byId("loading");
@@ -40,7 +40,7 @@ window.addEventListener("storage", event => {
 const compact = matchMedia("(max-width: 860px)");
 const menu = byId("menu");
 const panel = byId("menuPanel");
-const movable = ["library", "download", "lock", "protect", "langs", "appearance", "fonts", "privacy", "desktop"].map(byId);
+const movable = ["download", "lock", "protect", "langs", "appearance", "fonts", "privacy", "desktop"].map(byId);
 const homes = movable.map(item => {
     const mark = document.createComment("");
     item.before(mark);
@@ -68,10 +68,10 @@ panel.addEventListener("keydown", event => {
     menu.focus();
 });
 // An action closes the list once its own handler and any form submission
-// have run. Language buttons and deleting a browser copy keep it open.
+// have run. Language buttons keep it open.
 panel.addEventListener("click", event => {
     const target = event.target.closest("button, a");
-    if (!target || target.closest("#langs") || target.classList.contains("drop")) return;
+    if (!target || target.closest("#langs")) return;
     setTimeout(() => {
         const lost = panel.contains(document.activeElement) || document.activeElement === document.body;
         showMenu(false);
@@ -208,7 +208,7 @@ try {
     await init({ module_or_path: module });
     app = await Demo.start(byId("app"), russian, isDark());
     applyTheme(); // The OS or another tab may have changed during startup.
-    refresh = await startFolios(app, t);
+    refresh = await startFolios(app, t, shown);
     for (const item of document.querySelectorAll("[inert]")) item.inert = false;
     refresh();
     loader.remove();

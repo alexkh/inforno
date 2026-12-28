@@ -27,11 +27,10 @@ def compact(browser, url, name):
     assert page.is_visible("#menu") and page.get_attribute("#menu", "aria-label") == "Меню"
     assert page.is_hidden("#download") and page.is_hidden("#menuPanel")
     page.click("#menu")
-    for item in ["library", "download", "protect", "langs", "fonts", "privacy", "desktop"]:
+    for item in ["download", "protect", "langs", "fonts", "privacy", "desktop"]:
         assert page.is_visible(f"#menuPanel > #{item}"), item
     assert page.is_hidden("#menuPanel > #lock")
     page.click("#privacy summary")
-    page.click("#library summary")
     assert page.evaluate("""() => {
         const list = document.getElementById("menuPanel");
         const box = list.getBoundingClientRect();

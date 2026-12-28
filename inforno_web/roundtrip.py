@@ -65,7 +65,7 @@ def run(browser, url):
     other.click("#copy")
     ready(other)
     download(other, output.with_name("copy.rno"), "My copy")
-    other.click("#library summary")
+    other.click("#foliosTab")
     other.locator(".entry").get_by_text("Notebook", exact=True).first.click(timeout=4000)
     ready(other)
     download(other, output.with_name("unchanged.rno"), "Revised")

@@ -410,7 +410,7 @@ def run(browser, url):
 
     download(page, folder / "kept.rne")
     # Create an encrypted Folio in the browser and keep its credentials file.
-    page.click("#library summary")
+    page.click("#foliosTab")
     page.fill("#name", "Browser")
     page.check("#secure")
     page.click("#new button")
@@ -464,10 +464,11 @@ def run(browser, url):
     ready(page)
     download(page, folder / "plain-again.rno")
     assert sqlite_cells(folder / "plain-again.rno") == ["Plain edit"]
-    page.click("#library summary")
+    page.click("#foliosTab")
     page.wait_for_selector(".entry b:has-text('Desktop (copy)')")
     shot(page, "10-library")
-    page.locator(".entry b").filter(has_text=re.compile("^🔒 Desktop$")).click()
+    assert "🔒" not in page.inner_text("#library"), "the list shows which Folios are encrypted"
+    page.locator(".entry b").filter(has_text=re.compile("^Desktop$")).click()
     ready(page, "locked")
     page.click("#unlock")
     unlock(page, third)
@@ -480,7 +481,7 @@ def run(browser, url):
 
     # Russian interface. Cancelling a new Folio keeps the current one.
     page.click("#ru")
-    page.click("#library summary")
+    page.click("#foliosTab")
     page.fill("#name", "Проверка")
     page.check("#secure")
     page.click("#new button")
@@ -513,8 +514,7 @@ def compact(browser, url):
     no_sideways = "() => document.documentElement.scrollWidth <= innerWidth"
     assert page.evaluate(no_sideways)
     assert page.is_visible("#menu") and not page.is_visible("#download")
-    page.click("#menu")
-    page.click("#library summary")
+    page.click("#foliosTab")
     page.fill("#name", "Phone notes")
     page.check("#secure")
     page.click("#new button")
@@ -570,7 +570,7 @@ def compact(browser, url):
     # Wider again: the controls return to their bars.
     page.set_viewport_size({"width": 1320, "height": 900})
     page.wait_for_selector("html:not(.compact)", state="attached")
-    assert page.evaluate("""() => ["download", "lock", "library", "protect"].every(id =>
+    assert page.evaluate("""() => ["download", "lock", "protect"].every(id =>
         document.getElementById(id).parentElement.tagName === "NAV") &&
         document.getElementById("langs").parentElement.tagName === "HEADER" """)
     assert page.is_hidden("#menu") and page.is_visible("#download")

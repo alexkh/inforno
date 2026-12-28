@@ -58,25 +58,46 @@ input, select { color: var(--text); background: var(--field) }
 #menuPanel > #appearance { display: flex; justify-content: space-between }
 #menuPanel #theme { padding: 7px 10px }
 :focus-visible { outline: 2px solid var(--link); outline-offset: 2px }
-canvas { width: 100vw; height: calc(100vh - 106px); display: block; outline: none }
+:root { --bars: 106px }
+canvas { width: 100vw; height: calc(100vh - var(--bars)); display: block; outline: none }
 #loading { position: fixed; inset: 48% 0 auto; text-align: center; font-size: 20px; pointer-events: none }
 nav { display: flex; align-items: center; gap: 14px; height: 48px; padding: 0 16px; background: var(--panel); border-bottom: 1px solid var(--line) }
-nav summary, #open { color: var(--text); font-weight: 600; background: var(--button); padding: 7px 13px }
-nav summary:hover, nav button:hover, #open:hover, #lock:hover { background: var(--hover) }
+nav summary, #openers button { color: var(--text); font-weight: 600; background: var(--button); padding: 7px 13px }
+nav summary:hover, nav button:hover, #openers button:hover, #lock:hover { background: var(--hover) }
 nav section { left: 0; right: auto; top: 41px; width: 340px; max-height: calc(100vh - 120px); overflow: auto }
-#new { display: flex; gap: 6px; margin: 14px 0 20px }
+#tabs { display: flex; gap: 4px }
+#tabs button { font-weight: 600; padding: 7px 13px }
+/* The tab "Folios". The notes keep the rest of the width. */
+#library { position: fixed; top: var(--bars); left: 0; bottom: 0; width: 300px; z-index: 6; overflow: auto; overscroll-behavior: contain; padding: 14px 16px; background: var(--panel); border-right: 1px solid var(--line); line-height: 1.5 }
+.folios canvas { width: calc(100vw - 300px); margin-left: 300px }
+.folios #locked { left: 300px }
+#openers { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 18px }
+#library p { color: var(--muted); font-size: 12px; margin: 6px 0 }
+#library h3 { margin: 0; font-size: 14px }
+.folder { margin-top: 16px }
+.entry-row h3 { flex: 1; min-width: 0; padding: 6px 0; overflow-wrap: anywhere }
+.more { min-width: 36px; color: var(--muted) }
+.options { display: grid; gap: 6px; margin: 2px 0 8px; padding: 8px 10px; background: var(--inset); border-radius: 6px; overflow-wrap: anywhere }
+.options small { color: var(--muted) }
+.remark { display: flex; align-items: center; gap: 6px }
+.remark button { flex: none }
+.inline { display: flex; flex-wrap: wrap; gap: 6px }
+.inline input { min-width: 0; flex: 1 1 120px; border-radius: 5px; border: 1px solid var(--edge); padding: 7px; font: inherit }
+.inline button, .reopen { background: var(--primary); color: var(--on-primary); padding: 7px 12px }
+.inline button:hover, .reopen:hover { background: var(--primary-hover) }
+#new { display: flex; gap: 6px; margin: 0 0 4px }
 #name { min-width: 0; flex: 1; border-radius: 5px; border: 1px solid var(--edge); padding: 9px; font: inherit }
 #download, #copy, #new button { background: var(--primary); padding: 7px 12px; color: var(--on-primary); white-space: nowrap }
 #download:hover, #copy:hover, #new button:hover { background: var(--primary-hover) }
 #current { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 28vw }
 #status { margin-right: auto; font-size: 13px; color: var(--muted) }
 #status[data-state=conflict], #status[data-state=storage] { color: var(--error) }
-#entries { max-height: 34vh; overflow: auto }
 .entry { width: 100%; display: grid; text-align: left; padding: 8px; gap: 2px; overflow-wrap: anywhere }
-.entry:disabled { background: var(--selected); opacity: 1; cursor: default }
+.entry[aria-current] { background: var(--selected) }
+.entry b { font-weight: 500 }
 .entry small, nav p { color: var(--muted); font-size: 12px }
+.entry[aria-current] small { color: var(--text) }
 nav p { margin-bottom: 0 }
-nav h3 { margin: 0 0 6px; font-size: 14px }
 #error { position: fixed; top: 115px; left: 50%; transform: translateX(-50%); z-index: 12; border-radius: 7px; background: var(--error-bg); color: var(--error); padding: 12px; box-shadow: 0 3px 10px #0002 }
 #error button { margin-left: 10px; border: 1px solid }
 #badge { color: var(--link); font-size: 13px; font-weight: 600; white-space: nowrap }
@@ -85,11 +106,11 @@ nav h3 { margin: 0 0 6px; font-size: 14px }
 .option { align-items: center; font-size: 13px }
 .option select { margin-left: auto; font: inherit }
 .wide { display: block; width: 100%; text-align: left; color: var(--link) }
-.link { color: var(--link); padding: 4px 0; margin-top: 8px }
+.link { color: var(--link); padding: 4px 0 }
 .entry-row { display: flex; align-items: stretch; gap: 4px }
 .entry-row .entry { flex: 1 }
 .drop { color: var(--error); font-size: 12px }
-#locked { position: fixed; inset: 106px 0 0; z-index: 5; display: grid; place-content: center; justify-items: center; gap: 4px; background: var(--panel); text-align: center }
+#locked { position: fixed; inset: var(--bars) 0 0; z-index: 5; display: grid; place-content: center; justify-items: center; gap: 4px; background: var(--panel); text-align: center }
 #locked[hidden] { display: none }
 #locked h2 { margin: 0 }
 #locked p { margin: 4px 0; color: var(--muted); overflow-wrap: anywhere; max-width: 80vw }
@@ -114,7 +135,7 @@ code.secret.hidden { color: var(--muted); letter-spacing: 3px; user-select: none
 #codeValue { font-size: 20px; letter-spacing: 2px }
 #protect section { left: auto; right: 0 }
 .actions { align-items: center } .actions .primary { margin-top: 0 }
-dialog button:not(.primary):hover, .drop:hover, .wide:hover, .link:hover { background: var(--button) }
+dialog button:not(.primary):hover, .drop:hover, .more:hover, .wide:hover, .link:hover { background: var(--button) }
 /* Small screens: the bar keeps the Folio, its status and Save a copy.
    Everything else is in one scrollable list under the menu button. */
 #menu { display: none; font-size: 22px; line-height: 1; padding: 6px 10px }
@@ -131,16 +152,26 @@ dialog button:not(.primary):hover, .drop:hover, .wide:hover, .link:hover { backg
 #menuPanel > details { padding: 0 }
 #menuPanel summary { padding: 13px 18px; border-radius: 0; color: var(--link); font-weight: 600; background: none }
 #menuPanel section { position: static; width: auto; max-height: none; overflow: visible; padding: 0 18px 14px; border-radius: 0; box-shadow: none }
-#menuPanel #entries { max-height: none }
 #menuPanel p { color: var(--muted); font-size: 12px; margin-bottom: 0 }
-#menuPanel h3 { margin: 0 0 6px; font-size: 14px }
 #menuPanel a, #menuPanel > #lock { color: var(--link); font-weight: 600; background: none }
 #menuPanel > #download { width: calc(100% - 36px); margin: 12px 18px; padding: 11px 14px; border: 0; border-radius: 6px; text-align: center }
 #menuPanel > #langs { display: flex; gap: 8px; padding: 10px 18px }
 #menuPanel #langs button { border: 1px solid var(--edge); color: var(--link); padding: 6px 16px }
 #menuPanel #langs button[aria-pressed=true] { background: var(--selected); color: var(--text) }
 #menuPanel > button:hover, #menuPanel summary:hover, #menuPanel section button:hover, #menuPanel #langs button:hover { background: var(--button) }
-#menuPanel > #download:hover, #menuPanel #new button:hover { background: var(--primary-hover) }
+#menuPanel > #download:hover { background: var(--primary-hover) }
 #menuPanel > #lock:hover { background: var(--button) }
 #menuPanel :focus-visible { outline: 2px solid var(--link); outline-offset: -2px }
 #menu:focus-visible { outline: 2px solid var(--link); outline-offset: -2px }
+/* A phone: the tabs get a line of their own. "Chats" opens the chat list, and
+   "Folios" covers the notes. */
+@media (max-width: 599px) {
+    :root { --bars: 142px }
+    nav { flex-wrap: wrap; height: 84px; align-content: center; row-gap: 2px }
+    #tabs { flex: 1 0 100% }
+    #tabs button { flex: 1 }
+    .compact #current { max-width: 50vw }
+    #library { width: auto; right: 0; border-right: 0 }
+    .folios canvas { width: 100vw; margin-left: 0 }
+    .folios #locked { left: 0 }
+}

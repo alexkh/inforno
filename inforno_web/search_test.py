@@ -19,9 +19,9 @@ shots = Path(os.environ["SCREENSHOTS"]) if os.getenv("SCREENSHOTS") else None
 code = (folder / "code.txt").read_text()
 errors, encryption = [], []
 # Fixed places on the canvas. FIRST is the first result on a wide screen. On a
-# phone, CHATS opens the list with the search field.
-FIELD, BUTTON, FIRST = (85, 163), (186, 163), (255, 194)
-CHATS, PHONE_BUTTON = (40, 121), (281, 163)
+# phone, the tab "Chats" opens the list with the search field.
+FIELD, BUTTON, FIRST = (85, 131), (186, 131), (255, 194)
+PHONE_FIELD, PHONE_BUTTON = (85, 167), (281, 167)
 
 PIXELS = """async png => {
     const bytes = Uint8Array.from(atob(png), c => c.charCodeAt(0));
@@ -224,9 +224,9 @@ def phone(browser, url):
     page.wait_for_selector("#current:text-is('Search')")
     ready(page)
     marks(page, "40-phone")
-    page.touchscreen.tap(*CHATS)
+    page.tap("#chatsTab")
     page.wait_for_timeout(500)
-    page.touchscreen.tap(*FIELD)
+    page.touchscreen.tap(*PHONE_FIELD)
     page.wait_for_timeout(200)
     page.keyboard.insert_text("привет ")  # the space a phone adds
     page.touchscreen.tap(*PHONE_BUTTON)

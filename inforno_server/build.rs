@@ -17,6 +17,7 @@ const NAMES: &[&str] = &[
     "app.js",
     "app.css",
     "inforno_web.svg",
+    "folders.js",
     "folios.js",
     "storage.js",
     "worker.js",
