@@ -69,9 +69,11 @@ class Container:
         lines = struct.pack("<H", len(members))
         for m in members:
             name = m["name"].encode()
-            lines += m["id"] + struct.pack("<BBHqII", m["role"], 2 if m["left"] else 1, 0, m["end"], m["joined"], m["left"])
+            lines += m["id"] + struct.pack("<BBHII", m["role"], 2 if m["left"] else 1, 0, m["joined"], m["left"])
             lines += bytes(self.signer(m["secret"]).verify_key) + struct.pack("<H", len(name)) + name
-        signature = self.signer(root["secret"]).sign(b"RNI1/access" + self.F + H(P) + lines).signature
+        signed = b"RNI1/access" + self.F + H(P) + lines
+        self.list = H(signed)
+        signature = self.signer(root["secret"]).sign(signed).signature
         lines = box(self.K(data, b"RNI1/list"), b"RNI1/list" + self.F + P8, lines + signature)
         return P + struct.pack("<I", len(lines)) + lines
 
@@ -93,8 +95,8 @@ class Container:
         return self.F + struct.pack("<IIQ", len(access), len(saves), len(contents)) + bytes(8) + access + saves + contents
 
 
-def member(role, name, joined, left=0, end=0):
-    return dict(id=fixed("member", 16), role=role, name=name, joined=joined, left=left, end=end, secret=fixed("secret", 32))
+def member(role, name, joined, left=0):
+    return dict(id=fixed("member", 16), role=role, name=name, joined=joined, left=left, secret=fixed("secret", 32))
 
 
 def show(name, data):
@@ -126,10 +128,10 @@ show("one_locator", c.K(x, b"RNI1/locator"))
 show("one_tag", c.tag(root["secret"]))
 show("one_public", bytes(c.signer(root["secret"]).verify_key))
 
-# A collection with everything: an editor with an end date, a reader, a former
-# editor whose save is still there, an unknown kind of slot, no compression.
+# A collection with everything: an editor, a reader, a former editor whose save
+# is still there, an unknown kind of slot, no compression, and wrong clocks.
 c = Container(2)
-root, boris, vera = member(1, "Alex", 1), member(2, "Борис", 1, end=TIME + 1000), member(3, "Vera", 2)
+root, boris, vera = member(1, "Alex", 1), member(2, "Борис", 1), member(3, "Vera", 2)
 eva = member(2, "Eva", 1, left=2)
 recovery = fixed("recovery", 32)
 slots = [c.slot(1, c.stretch(code), m["secret"]) for m, code in [(root, "RRRRRRRRRRRRRR"), (boris, "BBBBBBBBBBBBBB"), (vera, "VVVVVVVVVVVVVV")]]
@@ -138,11 +140,12 @@ slots = [slots[0], c.slot(2, recovery, root["secret"]), slots[1], unknown, slots
 data, nonce = fixed("data key", 32), fixed("contents", 32)
 access = c.access(2, slots, [root, boris, vera, eva], data, fixed("editors", 32))
 contents = c.contents(data, nonce, image)
-first = c.record(3, eva, TIME, 1, 1, b"an earlier access block", None, b"earlier contents", fixed("contents", 32), 4096)
-second = c.record(4, root, TIME + 10, 2, 1, access, first, b"other contents", fixed("contents", 32), 4096)
-third = c.record(9, boris, TIME + 1000, 2, 0, access, second, contents, nonce, len(image))
+first = c.record(3, eva, TIME + 9 * 31_536_000, 1, 1, b"an earlier access block", None, b"earlier contents", fixed("contents", 32), 4096)
+second = c.record(4, root, TIME, 2, 1, access, first, b"other contents", fixed("contents", 32), 4096)
+third = c.record(9, boris, -1, 2, 0, access, second, contents, nonce, len(image))
 show("many", c.file(data, access, [first, second, third], contents))
 show("many_recovery", recovery)
+show("many_list", c.list)
 
 # Only the fingerprint of sealed contents at the edges of a block.
 F = b"RNI\0" + bytes([1, 1, 1, 1]) + bytes(range(32))

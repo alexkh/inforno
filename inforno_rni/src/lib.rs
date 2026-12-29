@@ -1,6 +1,6 @@
 //! The codec of encrypted `.rni` containers, sections 3 to 5 of
-//! FORMAT_RNI.md. No files, no network and no clock: the caller brings bytes
-//! and the time. Check a decrypted Folio with `inforno_folio::image::decode`
+//! FORMAT_RNI.md, and the comparison of section 6. No files, no network and no
+//! clock: the caller brings bytes, and the time as a note. Check a decrypted Folio with `inforno_folio::image::decode`
 //! before use.
 use zeroize::Zeroizing;
 
@@ -8,17 +8,16 @@ pub mod credential;
 mod contents;
 mod crypto;
 mod layout;
+mod seen;
 
 pub use layout::{Kind, MAX_RECORDS, Member, Overview, Record, Role, inspect};
+pub use seen::{Compared, Seen};
 use crypto::{derive, fresh, fresh_key, hash, public_key, seal, sign, stretch, unseal, unseal_with_nonce, verify};
 use layout::{Access, MAX_ACCESS, MAX_NAME, RECORD, SAVES, SIGNATURE, START, Slot, Start, array};
 
 pub type Key = Zeroizing<[u8; 32]>;
 type Bytes = Zeroizing<Vec<u8>>;
 type Result<T> = std::result::Result<T, Error>;
-
-/// Clocks may differ by this much, in seconds.
-const CLOCK: i64 = 24 * 60 * 60;
 
 #[derive(Debug, Clone, Copy, thiserror::Error, PartialEq, Eq)]
 pub enum Error {
@@ -36,10 +35,8 @@ pub enum Error {
     Damaged,
     #[error("saved by someone who may not save")]
     Author,
-    #[error("saved after the author's end date")]
-    Late,
-    #[error("saved in the future, so a clock is wrong")]
-    Future,
+    #[error("readers can't save")]
+    ReadOnly,
     #[error("invalid Zstandard frame or compression failure")]
     Compression,
     #[error("not a SQLite image")]
@@ -68,6 +65,8 @@ pub struct Session {
     /// The access block as it is in the file.
     access: Vec<u8>,
     list_number: u32,
+    /// Fingerprint of what root signed.
+    list: [u8; 32],
     me: [u8; 16],
     members: Vec<Member>,
     records: Vec<Record>,
@@ -76,7 +75,7 @@ pub struct Session {
 }
 
 /// A container that is in no file yet. Its codes become valid when the bytes
-/// from `save` are stored, so dropping it changes nothing.
+/// from `save` are stored, so dropping it before changes nothing.
 pub struct Prepared(Session);
 
 /// One active member with everything that only root knows.
@@ -124,8 +123,9 @@ fn seal_slot(unlock: Unlock<'_>, secret: &Key, start: &Start) -> Result<Vec<u8>>
     Ok(slot)
 }
 
-/// An access block for these active members, root first, and its new data key.
-fn seal_access(start: &Start, list_number: u32, holders: &[Holder]) -> Result<(Vec<u8>, Key)> {
+/// An access block for these active members, root first, its new data key, and
+/// the fingerprint of what root signed.
+fn seal_access(start: &Start, list_number: u32, holders: &[Holder]) -> Result<(Vec<u8>, Key, [u8; 32])> {
     let (data_key, editors_key) = (fresh_key()?, fresh_key()?);
     let root = &holders[0];
     let mut block = list_number.to_le_bytes().to_vec();
@@ -162,7 +162,9 @@ fn seal_access(start: &Start, list_number: u32, holders: &[Holder]) -> Result<(V
 
     let members: Vec<_> = holders.iter().map(|h| h.member.clone()).collect();
     let mut list = layout::write_list(&members);
-    let signature = sign(&root.secret, start, &[b"RNI1/access", &start.0, &hash(&[&block]), &list]);
+    let signed = hash(&[&block]);
+    let message: [&[u8]; 4] = [b"RNI1/access", &start.0, &signed, &list];
+    let (fingerprint, signature) = (hash(&message), sign(&root.secret, start, &message));
     list.extend_from_slice(&signature);
     let list = crypto::seal_with_nonce(
         &derive(&data_key, start, &[b"RNI1/list"]), &[b"RNI1/list", &start.0, &head], &list)?;
@@ -171,11 +173,16 @@ fn seal_access(start: &Start, list_number: u32, holders: &[Holder]) -> Result<(V
     if block.len() > MAX_ACCESS {
         return Err(Error::Size);
     }
-    Ok((block, data_key))
+    Ok((block, data_key, fingerprint))
 }
 
-/// Step 7 of opening. Every record is checked, not only the newest.
-fn check_records(records: &[Record], members: &[Member], start: &Start, now: i64) -> Result<()> {
+/// Step 6 of opening. Every record is checked, not only the newest.
+fn check_records(records: &[Record], members: &[Member], start: &Start) -> Result<()> {
+    // A reader can seal this block, but not sign. So a shorter list must begin
+    // with the very first save, or a reader could cut off the oldest.
+    if records.len() < MAX_RECORDS && records.first().is_none_or(|first| first.previous() != [0; 32]) {
+        return Err(Error::Damaged);
+    }
     let mut before: Option<&Record> = None;
     for record in records {
         let author = members.iter().find(|m| m.id == record.author()).ok_or(Error::Author)?;
@@ -192,16 +199,9 @@ fn check_records(records: &[Record], members: &[Member], start: &Start, now: i64
         if before.is_some_and(|before| {
             record.previous() != hash(&[&before.0])
                 || record.number() <= before.number()
-                || record.time() < before.time()
                 || record.list_number() < before.list_number()
         }) {
             return Err(Error::Damaged);
-        }
-        if author.end.is_some_and(|end| record.time() > end) {
-            return Err(Error::Late);
-        }
-        if record.time() > now.saturating_add(CLOCK) {
-            return Err(Error::Future);
         }
         before = Some(record);
     }
@@ -222,20 +222,20 @@ impl Session {
         let member = Member {
             id: fresh()?,
             role: Role::Root,
-            end: None,
             joined: 1,
             left: None,
             name: name.to_owned(),
             key: public_key(&secret, &start),
         };
         let holder = Holder { member: member.clone(), secret: secret.clone(), slots };
-        let (access, data_key) = seal_access(&start, 1, &[holder])?;
+        let (access, data_key, list) = seal_access(&start, 1, &[holder])?;
         let session = Self {
             start,
             secret,
             data_key,
             access,
             list_number: 1,
+            list,
             me: member.id,
             members: vec![member],
             records: Vec::new(),
@@ -244,10 +244,9 @@ impl Session {
         Ok((Prepared(session), recovery))
     }
 
-    /// Open a container, in the order of section 4. `now` is the time in Unix
-    /// seconds. An image longer than `max_image` is refused, before any memory
-    /// is reserved for it.
-    pub fn open(file: &[u8], unlock: Unlock<'_>, now: i64, max_image: usize) -> Result<(Self, Bytes)> {
+    /// Open a container, in the order of section 4. An image longer than
+    /// `max_image` is refused, before any memory is reserved for it.
+    pub fn open(file: &[u8], unlock: Unlock<'_>, max_image: usize) -> Result<(Self, Bytes)> {
         // Steps 1 and 2: the cheap checks.
         let overview = inspect(file, file.len() as u64)?;
         let start = Start(array(&file[..layout::FIXED]));
@@ -264,12 +263,12 @@ impl Session {
             &[b"RNI1/slot", &start.0, &slot.0[..56]],
             &slot.0[80..],
         )?;
-        Self::open_as(file, &overview, &access, start, Zeroizing::new(array(&secret)), now, max_image)
+        Self::open_as(file, &overview, &access, start, Zeroizing::new(array(&secret)), max_image)
     }
 
-    /// Steps 5 to 10, for whoever has this member secret.
+    /// Steps 5 to 9, for whoever has this member secret.
     fn open_as(
-        file: &[u8], overview: &Overview, access: &Access<'_>, start: Start, secret: Key, now: i64, max_image: usize,
+        file: &[u8], overview: &Overview, access: &Access<'_>, start: Start, secret: Key, max_image: usize,
     ) -> Result<(Self, Bytes)> {
         let tag = member_tag(&secret, &start);
         let entry = access.entries.iter().find(|entry| entry[..16] == tag).ok_or(Error::Locked)?;
@@ -285,7 +284,9 @@ impl Session {
         let list = unseal_with_nonce(
             &derive(&data_key, &start, &[b"RNI1/list"]), &[b"RNI1/list", &start.0, access.head], access.list)?;
         let (list, signature) = list.split_last_chunk::<SIGNATURE>().ok_or(Error::Damaged)?;
-        verify(&root_key, &[b"RNI1/access", &start.0, &hash(&[access.signed]), list], signature)?;
+        let signed = hash(&[access.signed]);
+        let message: [&[u8]; 4] = [b"RNI1/access", &start.0, &signed, list];
+        verify(&root_key, &message, signature)?;
         let members = layout::read_list(list, access.list_number, access.entries.len())?;
         let active = |m: &&Member| m.left.is_none();
         let root = members.iter().filter(active).find(|m| m.role == Role::Root);
@@ -304,9 +305,9 @@ impl Session {
         if usize::from(u16::from_le_bytes(*count)) != records.len() {
             return Err(Error::Damaged);
         }
-        check_records(&records, &members, &start, now)?;
+        check_records(&records, &members, &start)?;
 
-        // Step 8. `inspect` made sure that there is a record.
+        // Step 7. `inspect` made sure that there is a record.
         let newest = records.last().ok_or(Error::Damaged)?;
         if newest.list_number() != access.list_number
             || newest.access() != fingerprint
@@ -323,12 +324,83 @@ impl Session {
             data_key,
             access: access_bytes.to_vec(),
             list_number: access.list_number,
+            list: hash(&message),
             me,
             members,
             records,
             id: fresh()?,
         };
         Ok((session, image))
+    }
+
+    /// The bytes of the next file, with `now` in Unix seconds as a note in the
+    /// list of saves. The caller makes sure that nobody else saved meanwhile.
+    /// If storing the bytes fails, just save again. An error changes nothing.
+    pub fn save(&mut self, image: &[u8], now: i64) -> Result<Vec<u8>> {
+        if self.me().role == Role::Reader {
+            return Err(Error::ReadOnly);
+        }
+        is_sqlite(image)?;
+        // One record per sitting: autosave replaces its own last record.
+        let mut records = self.records.clone();
+        let (number, previous) = match records.last() {
+            None => (1, [0; 32]),
+            Some(last) => {
+                let number = last.number().checked_add(1).ok_or(Error::Size)?;
+                if last.session() == self.id && last.author() == self.me {
+                    let previous = last.previous();
+                    records.pop();
+                    (number, previous)
+                } else {
+                    (number, hash(&[&last.0]))
+                }
+            }
+        };
+        if records.len() == MAX_RECORDS {
+            records.remove(0);
+        }
+
+        let access = START + self.access.len();
+        let saves = SAVES + RECORD * (records.len() + 1);
+        let mut file = Vec::with_capacity(access + saves + image.len() / 4);
+        file.extend_from_slice(&self.start.0);
+        file.resize(START, 0);
+        file.extend_from_slice(&self.access);
+        file.resize(access + saves, 0);
+        let nonce: [u8; 32] = fresh()?;
+        contents::write(&self.data_key, &self.start, &nonce, image, &mut file)?;
+        let (head, sealed) = file.split_at_mut(access + saves);
+
+        let fingerprint = hash(&[&self.access]);
+        let mut record = [0; RECORD];
+        record[..8].copy_from_slice(&number.to_le_bytes());
+        record[8..24].copy_from_slice(&self.id);
+        record[24..40].copy_from_slice(&self.me);
+        record[40..48].copy_from_slice(&now.to_le_bytes());
+        record[48..52].copy_from_slice(&self.list_number.to_le_bytes());
+        record[52] = contents::ZSTANDARD;
+        record[56..88].copy_from_slice(&fingerprint);
+        record[88..120].copy_from_slice(&previous);
+        record[120..152].copy_from_slice(&hash(&[sealed]));
+        record[152..184].copy_from_slice(&nonce);
+        record[184..192].copy_from_slice(&(image.len() as u64).to_le_bytes());
+        let signature = sign(&self.secret, &self.start, &[b"RNI1/save", &self.start.0, &record[..RECORD - SIGNATURE]]);
+        record[RECORD - SIGNATURE..].copy_from_slice(&signature);
+        records.push(Record(record));
+
+        let mut plain = (records.len() as u16).to_le_bytes().to_vec();
+        records.iter().for_each(|record| plain.extend_from_slice(&record.0));
+        let sealed_saves = crypto::seal_with_nonce(
+            &derive(&self.data_key, &self.start, &[b"RNI1/saves"]),
+            &[b"RNI1/saves", &self.start.0, &fingerprint],
+            &plain,
+        )?;
+        head[40..44].copy_from_slice(&(self.access.len() as u32).to_le_bytes());
+        head[44..48].copy_from_slice(&(saves as u32).to_le_bytes());
+        head[48..56].copy_from_slice(&(sealed.len() as u64).to_le_bytes());
+        head[access..].copy_from_slice(&sealed_saves);
+        self.records = records;
+        Ok(file)
     }
 
     pub fn container_id(&self) -> [u8; 16] {
@@ -357,58 +429,14 @@ impl Session {
 }
 
 impl Prepared {
-    /// The first file of this container and its session. Fails or succeeds
-    /// without changing `self`, so it can be tried again.
-    pub fn save(&self, image: &[u8], now: i64) -> Result<(Session, Vec<u8>)> {
-        is_sqlite(image)?;
-        let Session { start, secret, data_key, access, .. } = &self.0;
-        let saves = SAVES + RECORD;
-        let mut file = Vec::with_capacity(START + access.len() + saves + image.len() / 4);
-        file.extend_from_slice(&start.0);
-        file.resize(START, 0);
-        file.extend_from_slice(access);
-        file.resize(START + access.len() + saves, 0);
-        let nonce: [u8; 32] = fresh()?;
-        contents::write(data_key, start, &nonce, image, &mut file)?;
-        let (head, sealed) = file.split_at_mut(START + access.len() + saves);
+    /// The bytes of the file. If storing them fails, call it again.
+    pub fn save(&mut self, image: &[u8], now: i64) -> Result<Vec<u8>> {
+        self.0.save(image, now)
+    }
 
-        let fingerprint = hash(&[access]);
-        let mut record = [0; RECORD];
-        record[..8].copy_from_slice(&1u64.to_le_bytes());
-        record[8..24].copy_from_slice(&self.0.id);
-        record[24..40].copy_from_slice(&self.0.me);
-        record[40..48].copy_from_slice(&now.to_le_bytes());
-        record[48..52].copy_from_slice(&self.0.list_number.to_le_bytes());
-        record[52] = contents::ZSTANDARD;
-        record[56..88].copy_from_slice(&fingerprint);
-        record[120..152].copy_from_slice(&hash(&[sealed]));
-        record[152..184].copy_from_slice(&nonce);
-        record[184..192].copy_from_slice(&(image.len() as u64).to_le_bytes());
-        let signature = sign(secret, start, &[b"RNI1/save", &start.0, &record[..RECORD - SIGNATURE]]);
-        record[RECORD - SIGNATURE..].copy_from_slice(&signature);
-
-        let sealed_saves = crypto::seal_with_nonce(
-            &derive(data_key, start, &[b"RNI1/saves"]),
-            &[b"RNI1/saves", &start.0, &fingerprint],
-            &[&1u16.to_le_bytes()[..], &record].concat(),
-        )?;
-        head[40..44].copy_from_slice(&(access.len() as u32).to_le_bytes());
-        head[44..48].copy_from_slice(&(saves as u32).to_le_bytes());
-        head[48..56].copy_from_slice(&(sealed.len() as u64).to_le_bytes());
-        head[START + access.len()..].copy_from_slice(&sealed_saves);
-
-        let session = Session {
-            start: *start,
-            secret: secret.clone(),
-            data_key: data_key.clone(),
-            access: access.clone(),
-            list_number: self.0.list_number,
-            me: self.0.me,
-            members: self.0.members.clone(),
-            records: vec![Record(record)],
-            id: self.0.id,
-        };
-        Ok((session, file))
+    /// The session, once the file is stored.
+    pub fn stored(self) -> Session {
+        self.0
     }
 }
 

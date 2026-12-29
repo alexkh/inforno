@@ -201,8 +201,6 @@ pub enum Role {
 pub struct Member {
     pub id: [u8; 16],
     pub role: Role,
-    /// Saves after this time are refused. Unix seconds.
-    pub end: Option<i64>,
     /// The list number at which they joined.
     pub joined: u32,
     /// The list number at which they left, `None` while active.
@@ -226,7 +224,6 @@ pub(crate) fn write_list(members: &[Member]) -> Vec<u8> {
     for m in members {
         out.extend_from_slice(&m.id);
         out.extend_from_slice(&[m.role as u8, if m.left.is_some() { 2 } else { 1 }, 0, 0]);
-        out.extend_from_slice(&m.end.unwrap_or(0).to_le_bytes());
         out.extend_from_slice(&m.joined.to_le_bytes());
         out.extend_from_slice(&m.left.unwrap_or(0).to_le_bytes());
         out.extend_from_slice(&m.key);
@@ -242,7 +239,7 @@ pub(crate) fn read_list(bytes: &[u8], list_number: u32, active: usize) -> Result
     let rest = &mut &*bytes;
     let mut members: Vec<Member> = Vec::new();
     for _ in 0..take_u16(rest)? {
-        let line = take(rest, 68)?;
+        let line = take(rest, 60)?;
         let role = match line[16] {
             1 => Role::Root,
             2 => Role::Editor,
@@ -250,27 +247,24 @@ pub(crate) fn read_list(bytes: &[u8], list_number: u32, active: usize) -> Result
             _ => return Err(Error::Damaged),
         };
         let number = |at: usize| u32::from_le_bytes(array(&line[at..at + 4]));
-        let (joined, left) = (number(28), number(32));
+        let (joined, left) = (number(20), number(24));
         let left = match (line[17], left) {
             (1, 0) => None,
             (2, left) if joined < left && left <= list_number => Some(left),
             _ => return Err(Error::Damaged),
         };
-        let end = Some(i64::from_le_bytes(array(&line[20..28]))).filter(|end| *end != 0);
         let length = take_u16(rest)?;
         if line[18..20] != [0, 0] || !(1..=list_number).contains(&joined) || length > MAX_NAME {
             return Err(Error::Damaged);
         }
         let name = std::str::from_utf8(take(rest, length)?).map_err(|_| Error::Damaged)?.to_owned();
-        members.push(Member { id: array(&line[..16]), role, end, joined, left, name, key: array(&line[36..68]) });
+        members.push(Member { id: array(&line[..16]), role, joined, left, name, key: array(&line[28..60]) });
     }
     let current = || members.iter().filter(|m| m.left.is_none());
-    let mut roots = current().filter(|m| m.role == Role::Root);
-    let one_root = matches!((roots.next(), roots.next()), (Some(root), None) if root.end.is_none());
     let mut ids: Vec<_> = members.iter().map(|m| m.id).collect();
     ids.sort_unstable();
     if !rest.is_empty()
-        || !one_root
+        || current().filter(|m| m.role == Role::Root).count() != 1
         || current().count() != active
         || members.len() - active > MAX_FORMER
         || ids.windows(2).any(|two| two[0] == two[1])
@@ -297,7 +291,8 @@ impl Record {
     pub fn author(&self) -> [u8; 16] {
         array(&self.0[24..40])
     }
-    /// Unix seconds, by the clock of whoever saved.
+    /// Unix seconds, by the clock of whoever saved. Only a note: a clock may be
+    /// wrong, so nothing is decided by it.
     pub fn time(&self) -> i64 {
         i64::from_le_bytes(array(&self.0[40..48]))
     }

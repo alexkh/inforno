@@ -136,7 +136,7 @@ impl Image {
     }
 }
 
-/// Step 9 of opening. `sealed` is the whole contents, whose length `inspect`
+/// Step 8 of opening. `sealed` is the whole contents, whose length `inspect`
 /// has checked, and `size` the length of the image.
 pub(crate) fn read(
     data_key: &Key, start: &Start, nonce: &[u8; 32], compression: u8, size: usize, sealed: &[u8],

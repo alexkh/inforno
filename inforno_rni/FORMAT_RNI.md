@@ -1,8 +1,8 @@
 # The .rni container
 
-Alex has approved this design. Stage B writes the codec, in this folder. Part 1
-creates a container with one member, and opens every container described here.
-No app uses it yet. Someone outside the project reviews the format before RC1,
+Alex has approved this design. Stage B writes the codec, in this folder. So far it
+creates a container with one member, opens and saves every container described
+here, and compares a file with what a device remembers. No app uses it yet. Someone outside the project reviews the format before RC1,
 and that may still change details. Until stage C, the apps use `.rne`, described
 in `inforno_rne/FORMAT.md`.
 
@@ -52,7 +52,7 @@ made it, and the member list is signed by root.
 | **The cloud provider** | The same as above | Also see the file name, when it changes, and who uploads it. Delete it, or put back an old version |
 | **A reader** | Save anything others accept, open the secrets of editors | Read and copy everything else. Pass on their code |
 | **A removed member** | Open anything saved after the removal, or change the newer version unnoticed | Keep and read every version they had. See the limit below |
-| **An editor who lies** | Add or remove members, sign as someone else | Change or delete any text, and write wrong text under their own name |
+| **An editor who lies** | Add or remove members, sign as someone else | Change or delete any text, and write wrong text under their own name. Begin the list of saves anew, which only a device notices that knows an earlier save |
 | **Root who lies** | – | Everything. Root knows all member secrets and could even sign as another member. A signature is proof between members, not proof against root |
 | **Someone with a stolen laptop** | Open Folios that ask for a code | Open those with one-click unlock, once logged in. Read whatever is unlocked at that moment |
 | **Someone who saw root's code** | – | With any old copy, open every later version too. Only new keys help (section 5.4) |
@@ -199,14 +199,13 @@ everything before the signature. Each entry:
 | Role: 1 root, 2 editor, 3 reader | 1 |
 | Status: 1 active, 2 former | 1 |
 | Zero | 2 |
-| End date in Unix seconds, signed, 0 = none | 8 |
 | List number at which they joined | 4 |
 | List number at which they left, 0 = active | 4 |
 | Public signing key | 32 |
 | Length of the name, and the name in UTF-8 (at most 200 bytes) | 2 + n |
 
-- Exactly one active entry is root, and root has no end date. Its public signing
-  key is the one that all entries of the access block name.
+- Exactly one active entry is root. Its public signing key is the one that all
+  entries of the access block name.
 - As many entries are active as the access block has. No member ID comes twice.
 - Members joined and left at list numbers from 1 to the present one, and left
   later than they joined. The bytes after the last entry are root's signature.
@@ -224,9 +223,8 @@ everything before the signature. Each entry:
 | Records in the saves block | 512 | 512 |
 | Contents | 64-bit length | No fixed limit |
 
-Measured with a model: the access block is 660 bytes for one person, 4.4 KiB
-for 10 members and 27 KiB for 64. That is about 0.4 KiB per member, not 3 KiB
-as estimated earlier.
+The access block has 652 bytes for one person, 4.2 KiB for 10 members and 26 KiB
+for 64, with short names. That is about 0.4 KiB per member.
 
 ### 3.4 Saves block
 
@@ -239,7 +237,7 @@ records from the oldest to the newest. One record has 256 bytes:
 | 0..8 | Save number, higher than in every earlier record |
 | 8..24 | Random session ID, new each time a Folio is opened |
 | 24..40 | Member ID of whoever saved |
-| 40..48 | Time in Unix seconds, signed, never earlier than the record before |
+| 40..48 | Time in Unix seconds, signed, by the clock of whoever saved. Only a note |
 | 48..52 | List number at that moment |
 | 52 | Compression: 0 none, 1 Zstandard |
 | 53..56 | Zero |
@@ -251,10 +249,19 @@ records from the oldest to the newest. One record has 256 bytes:
 | 192..256 | Signature over `"RNI1/save" ‖ F ‖ record[0..192]` |
 
 **One record per session.** Autosave runs seconds after a change. If the newest
-record comes from the same session, a save replaces it, with a higher save
-number and the same "record before". So the list grows by one per sitting and
+record comes from the same session and the same member, a save replaces it, with
+a higher save number and the same "record before". So the list grows by one per sitting and
 not by one per autosave. After 512 records the oldest is dropped. The full
 block takes 128 KiB, which is the most it can add to a save.
+
+**Nobody can cut off the beginning.** If there are fewer than 512 records, the first
+must be the very first save, with 32 zero bytes as its "record before". Otherwise a
+reader, who can seal this block but not sign, could remove the oldest records.
+
+**Time decides nothing.** Clocks can be wrong by years, so no file is refused
+because of a time, and none ever expires. The order comes from the save numbers and
+the "record before". If storing a save fails, the next one takes a new number, so the
+numbers may have gaps.
 
 Compression 0 may be read, but Inforno always writes 1. From one record to the
 next, the list number never falls.
@@ -319,16 +326,16 @@ The order matters. Everything slow or large comes after the cheap checks.
 4. Find the slot by its locator. None: "wrong code, or no longer a member".
 5. Unseal the member secret, then the entry, then the member list. Check root's
    signature with the public key from the entry. The member must be active.
-6. Compare with what the device remembers (section 6).
-7. Unseal the saves block. For each record check the signature, the order, the
-   link to the record before, that the author was root or an editor at that
-   list number, that the time isn't after their end date, and that it isn't
-   more than a day in the future.
-8. The newest record must name this access block and this list number, and its
+6. Unseal the saves block. For each record check the signature, the order, the
+   link to the record before, and that the author was root or an editor at that
+   list number. A list of fewer than 512 must begin with the first save.
+7. The newest record must name this access block and this list number, and its
    fingerprint must match the contents.
-9. Unseal the blocks. Decompress with memory growing as real data arrives,
+8. Unseal the blocks. Decompress with memory growing as real data arrives,
    never beyond N. Require one ordinary Zstandard frame without a dictionary.
-10. Check the SQLite marker and call `inforno_folio::image::decode`.
+9. Check the SQLite marker and call `inforno_folio::image::decode`.
+10. Compare with what the device remembers (section 6). This never prevents
+    reading, and it needs the records, so it comes last.
 
 Measured here on two cores: Argon2id 0.15 s, checking 512 signatures 21 ms,
 fingerprint of 64 MiB 0.10 s, encrypting 64 MiB in blocks 0.06 s. The browser
@@ -354,7 +361,7 @@ complete encrypted file.
 
 ### 5.1 Add a member
 
-1. Root enters a name, a role and perhaps an end date.
+1. Root enters a name and a role.
 2. Inforno creates the member ID, member secret and access code, and runs
    Argon2id once. The code is shown, not yet valid.
 3. "Done" writes the file. Only then does the code work.
@@ -402,11 +409,6 @@ works the same way.
 | **Root changes members on two devices at once,** through a sync service | Two files with the same list number but different lists. Whichever device has seen one refuses the other. Root is shown both. Suggested result: whoever was removed in either stays removed, whoever was added in either is added. Number = higher one plus 1 |
 | **A removed member still has the Folio open** | Their save finds a changed file and stops, as today. The new file doesn't open for them. They read: "Your access to this Folio has ended. Your unsaved text is still here." They can save a plain copy |
 | **Another member has it open** | Their session takes the new access block from the newer file, after checking root's signature, and gets the new data key. It never writes an older list. This replaces `adopt_slots` and `replaced` |
-| **An end date passes** | Later saves by this member are refused by all others. They can still read until root's Inforno next saves: it then removes them and says so in a notice |
-
-An end date is strict for saving and only a request for reading, until root's
-program has made a new data key. A late save can't be backdated once anyone
-else has saved after the end date, because times never go backwards.
 
 ## 6 What a device remembers
 
@@ -414,15 +416,27 @@ For each container ID: the highest list number and its fingerprint, the newest
 record it has seen, and the file name. No key and no code. On Desktop this is a
 small file in Inforno's data folder, on the Web an IndexedDB record.
 
+The fingerprint of the list is `H("RNI1/access" ‖ F ‖ H(P) ‖ list)`, over exactly
+what root signs. `H(access block)` won't do: an editor can seal the same list again,
+and then an unchanged list would look like another one.
+
+A record counts as known in two cases: the file has the same record, or it has a
+later one of the same sitting. That is one with a higher save number and the same
+session ID, member ID and "record before". Autosave makes these. The member ID
+matters, or an editor could make someone else's save disappear by claiming their
+session.
+
 | The file has… | Inforno… |
 |---|---|
 | the same or a newer list, and the known record | opens normally |
 | an older list, or a different one with the same number | refuses to save into it: "This file has an older member list than you have already seen." Reading is allowed, in case it is needed |
-| the same list, but the newest known save is missing | opens it read-only and says since when versions differ. "Continue from this version" is offered, because restoring a backup is normal |
-| a known record that is older than its 512 records | compares only the numbers |
+| the same or a newer list, but the newest known save is missing | opens it read-only and says since when versions differ. "Continue from this version" is offered, because restoring a backup is normal |
+| 512 records, all with higher numbers than the known one | opens normally. The known one may have been dropped, and nobody can tell |
+| another container ID | has nothing to compare, for example after new keys |
 
 **It can** notice an old or forged version on a device that has seen the newer
-one. **It can't** help on a new device, after the browser data was cleared, or
+one. The state of a file is remembered only once it is stored, and never from a
+file with an older list. **It can't** help on a new device, after the browser data was cleared, or
 if every device was offline during the removal.
 
 ### The record of saved codes needs a new version
@@ -653,7 +667,6 @@ Who can access this file?
   Alex        root                             you
   Boris       editor                           [New code…] [Remove]
   Vera        reader                           [New code…] [Remove]
-  Eva         editor   until 31 March 2027     [New code…] [Remove]
 
   Remove works from the next save on. They keep the versions they have.
   They also keep access to the shared folder. Remove them there too.
@@ -677,7 +690,6 @@ No confirmation popups. The remarks stand next to the buttons.
 | Root's code | I forgot my code | Я забыл(а) код |
 | Root's code | Someone may have seen my code | Мой код мог увидеть кто-то ещё |
 | Next to New keys | Everyone needs a new code. The old file still opens with the old ones, so delete it. | Всем понадобятся новые коды. Старый файл по-прежнему открывается старыми, поэтому удалите его. |
-| End date | Until… Saving stops on that day. Reading stops when root next saves. | До… Сохранение прекратится в этот день, чтение — после следующего сохранения главным участником. |
 | Error | Wrong code, or you are no longer a member of this Folio. | Неверный код, или у вас больше нет доступа к этому Фолианту. |
 | Error | Your access to this Folio has ended. Your unsaved text is still here. | Ваш доступ к этому Фолианту закончился. Несохранённый текст остался здесь. |
 | Error | This file has an older member list than you have already seen. Someone may have put back an old copy. | В этом файле более старый список участников, чем вы уже видели. Возможно, кто-то вернул старую копию. |
@@ -705,6 +717,7 @@ The Web uses the same texts with «фолио» instead of «Фолиант»: �
 | **Saving only changed blocks** | Dropped with you. The layout doesn't prevent it later: blocks are already separate |
 | **A plain format with its own small file system** | SQLite already does this |
 | **Passing on the root role** | The old root could always sign another list from an old copy. New keys are more honest |
+| **An end date for members** | Dropped with you. It stops saving but not reading, and it makes every file depend on clocks. "Remove" does more |
 
 ## 12 Tests
 
@@ -719,7 +732,6 @@ reader.
 | Removed member makes himself root | Refused |
 | Reader saves, or swaps contents under a genuine record | Refused |
 | Editor changes the member list; old list with new contents | Refused |
-| Saving after the end date, backdated too; a clock far ahead | Refused |
 | Two people save at once; root changes the list on two devices | Noticed |
 | 372 changed bits; 700 truncated files; a claimed size of 1 EiB | Refused. The truncated and oversized files before Argon2id ran |
 | One Argon2id run per unlock, none with the recovery key | Passed |
@@ -738,9 +750,14 @@ save is dropped together with `.rne`.
 | Two containers from Python: one member, and one with every kind of entry | Open with every code |
 | Every single bit of both, changed | Refused |
 | Both cut off at every length; claims of 1 EiB; wrong counts and lengths | Refused before Argon2id |
-| Saves by a reader, a former member, a stranger, or after the end date | Refused |
+| Saves by a reader, a former member or a stranger | Refused |
 | Records left out or in another order; other contents; a list not signed by root | Refused |
 | Two frames, a frame without an end, a dictionary, a window of 16 MiB | Refused |
+| Saves dated 1969, nine years ahead, and at the ends of the range | Open |
+| 520 sittings; the beginning cut off, below 512 and at 512 | Open; refused |
+| An old file put back; two people save at once | "Missing" on every device that saw the other version |
+| Autosave; the same list sealed again; a save dropped after 512 sittings | No false alarm |
+| An editor claims someone else's session to replace their save | "Missing" |
 
 ## 13 Stages
 
@@ -765,6 +782,10 @@ save is dropped together with `.rne`.
 4. The recovery key starts with `rnikey1`.
 5. File names that Inforno makes up follow 7.5.
 6. A plain Folio has no title and no ID.
+7. No end dates. Time is only a note, and no file ever expires.
+8. A list of fewer than 512 saves must begin with the first one (3.4).
+9. Devices accept a later save of the same sitting, and compare the part of the list
+   that root signs (section 6).
 
 **For an outside reviewer**
 
@@ -777,5 +798,5 @@ save is dropped together with `.rne`.
 4. Can a reader or removed editor combine genuine parts of different versions
    into a file that passes section 4?
 5. Is replacing the newest record within a session safe for the check in
-   section 6?
+   section 6, with the four conditions given there?
 6. Is there a better answer to the forged old copy without a server?

@@ -4,6 +4,7 @@ use std::{cell::Cell, collections::HashMap};
 
 mod damage;
 mod forged;
+mod saving;
 mod text;
 
 thread_local! {
@@ -12,7 +13,6 @@ thread_local! {
 }
 
 const TIME: i64 = 1_800_000_000;
-const NOW: i64 = TIME + 1000;
 const MAX: usize = 1 << 20;
 const CODE: &str = "AEUXM36KYSG899";
 const ROOT: &str = "RRRRRRRRRRRRRR";
@@ -37,18 +37,18 @@ fn start_of(file: &[u8]) -> Start {
 }
 
 fn code(file: &[u8], code: &str) -> Result<(Session, Bytes)> {
-    Session::open(file, Unlock::Code(code), NOW, MAX)
+    Session::open(file, Unlock::Code(code), MAX)
 }
 
 fn recovery(file: &[u8], key: &[u8]) -> Result<(Session, Bytes)> {
-    Session::open(file, Unlock::Recovery(key.try_into().unwrap()), NOW, MAX)
+    Session::open(file, Unlock::Recovery(key.try_into().unwrap()), MAX)
 }
 
 /// Open with a member secret, so without Argon2id.
 fn reopen(file: &[u8], as_member: &Session) -> Result<(Session, Bytes)> {
     let overview = inspect(file, file.len() as u64)?;
     let access = Access::walk(&file[START..START + overview.access])?;
-    Session::open_as(file, &overview, &access, start_of(file), as_member.secret.clone(), NOW, MAX)
+    Session::open_as(file, &overview, &access, start_of(file), as_member.secret.clone(), MAX)
 }
 
 fn error<T>(result: Result<T>) -> Error {
@@ -65,7 +65,7 @@ fn independent_vector_with_one_member() {
         assert_eq!(session.container_id(), file[8..24]);
         assert_eq!((session.list_number(), session.members().len(), session.saves().len()), (1, 1, 1));
         let me = session.me();
-        assert_eq!((me.name.as_str(), me.role, me.end, me.joined, me.left), ("Alex", Role::Root, None, 1, None));
+        assert_eq!((me.name.as_str(), me.role, me.joined, me.left), ("Alex", Role::Root, 1, None));
         let save = &session.saves()[0];
         assert_eq!((save.number(), save.time(), save.author(), save.size()), (1, TIME, me.id, 512));
         // The steps between, for whoever writes another reader.
@@ -93,15 +93,16 @@ fn independent_vector_with_many_members() {
         let (session, image) = opened.unwrap();
         assert_eq!(*image, v["image"]);
         assert_eq!((session.me().name.as_str(), session.me().role), (name, role));
-        let members: Vec<_> = session.members().iter().map(|m| (m.name.as_str(), m.role, m.end, m.joined, m.left)).collect();
+        let members: Vec<_> = session.members().iter().map(|m| (m.name.as_str(), m.role, m.joined, m.left)).collect();
         assert_eq!(members, [
-            ("Alex", Role::Root, None, 1, None),
-            ("Борис", Role::Editor, Some(TIME + 1000), 1, None),
-            ("Vera", Role::Reader, None, 2, None),
-            ("Eva", Role::Editor, None, 1, Some(2)),
+            ("Alex", Role::Root, 1, None),
+            ("Борис", Role::Editor, 1, None),
+            ("Vera", Role::Reader, 2, None),
+            ("Eva", Role::Editor, 1, Some(2)),
         ]);
         let saves: Vec<_> = session.saves().iter().map(|s| (s.number(), s.time(), s.list_number())).collect();
-        assert_eq!(saves, [(3, TIME, 1), (4, TIME + 10, 2), (9, TIME + 1000, 2)]);
+        assert_eq!(saves, [(3, TIME + 9 * 31_536_000, 1), (4, TIME, 2), (9, -1, 2)]);
+        assert_eq!(session.list, v["many_list"][..]);
     }
 }
 
@@ -109,15 +110,17 @@ fn independent_vector_with_many_members() {
 fn create_save_and_open() {
     let image = vector("image");
     let access = credential::access_code().unwrap();
-    let (prepared, key) = Session::create(Kind::Folio, "Alex", &access).unwrap();
-    let (session, file) = prepared.save(&image, TIME).unwrap();
+    let (mut prepared, key) = Session::create(Kind::Folio, "Alex", &access).unwrap();
+    let file = prepared.save(&image, TIME).unwrap();
     // Storing it may fail, so it can be made again. No nonce comes twice.
-    let (_, again) = prepared.save(&image, TIME).unwrap();
+    let again = prepared.save(&image, TIME).unwrap();
+    let session = prepared.stored();
     let access_end = START + session.access.len();
-    assert_eq!(session.access.len(), 660);
+    assert_eq!(session.access.len(), 652);
     assert_eq!(file[..access_end], again[..access_end]);
     assert_ne!(file[access_end..access_end + 24], again[access_end..access_end + 24]);
-    assert_ne!(session.saves()[0].nonce(), reopen(&again, &session).unwrap().0.saves()[0].nonce());
+    let numbers = [&file, &again].map(|file| reopen(file, &session).unwrap().0.saves()[0].number());
+    assert_eq!(numbers, [1, 2]);
     for file in [&file, &again] {
         for opened in [code(file, &access), recovery(file, &*key)] {
             let (opened, plain) = opened.unwrap();
@@ -126,10 +129,10 @@ fn create_save_and_open() {
             assert_ne!(opened.id, session.id);
         }
     }
-    assert_eq!(reopen(&file, &session).unwrap().0.saves(), session.saves());
+    assert_eq!(reopen(&again, &session).unwrap().0.saves(), session.saves());
     // Another container shares nothing with it.
-    let (other, other_key) = Session::create(Kind::Folio, "Alex", &access).unwrap();
-    let (_, other) = other.save(&image, TIME).unwrap();
+    let (mut other, other_key) = Session::create(Kind::Folio, "Alex", &access).unwrap();
+    let other = other.save(&image, TIME).unwrap();
     assert_ne!(file[8..24], other[8..24]);
     assert_ne!(file[24..40], other[24..40]);
     assert_eq!(error(recovery(&file, &*other_key)), Error::Locked);
@@ -159,9 +162,9 @@ fn refuse_what_cannot_be_written() {
         assert_eq!(error(Session::create(Kind::Folio, "Alex", code)), Error::Credential);
     }
     let longest = "я".repeat(100);
-    let (prepared, key) = Session::create(Kind::Collection, &longest, CODE).unwrap();
+    let (mut prepared, key) = Session::create(Kind::Collection, &longest, CODE).unwrap();
     assert_eq!(error(prepared.save(b"not a database", TIME)), Error::Image);
-    let (_, file) = prepared.save(&image, TIME).unwrap();
+    let file = prepared.save(&image, TIME).unwrap();
     assert_eq!(recovery(&file, &*key).unwrap().0.me().name, longest);
 }
 

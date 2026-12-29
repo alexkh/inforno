@@ -85,7 +85,7 @@ RC1, see below.
      secrets are. Nothing is unlocked for a search, even if this device remembers
      the code. The results stay when a result opens another Folio, except those
      from an encrypted one.
-5. **`.rni` in Desktop and Web.** First the codec (begun: it creates and opens
+5. **`.rni` in Desktop and Web.** First the codec (begun: it creates, opens and saves
    containers, and no app uses it yet), then opening and saving with
    one member, then managing members. `.rne` goes away without conversion.
 6. **Discreet display.** Remove locks and "encrypted" badges from lists, tabs and

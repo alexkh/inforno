@@ -16,7 +16,7 @@ fn forger() -> Forger {
 }
 
 /// A file with these records and contents, sealed with the real data key.
-fn build(by: &Session, records: &[Record], sealed: &[u8]) -> Vec<u8> {
+pub(super) fn build(by: &Session, records: &[Record], sealed: &[u8]) -> Vec<u8> {
     let mut plain = (records.len() as u16).to_le_bytes().to_vec();
     for record in records {
         plain.extend_from_slice(&record.0);
@@ -33,13 +33,13 @@ fn build(by: &Session, records: &[Record], sealed: &[u8]) -> Vec<u8> {
     [&by.start.0[..], &lengths, &by.access, &saves, sealed].concat()
 }
 
-fn contents_of(file: &[u8]) -> &[u8] {
+pub(super) fn contents_of(file: &[u8]) -> &[u8] {
     let overview = inspect(file, file.len() as u64).unwrap();
     &file[START + overview.access + overview.saves..]
 }
 
 /// Change bytes of a record and sign it as `by`.
-fn alter(record: &Record, by: &Session, changes: &[(usize, &[u8])]) -> Record {
+pub(super) fn alter(record: &Record, by: &Session, changes: &[(usize, &[u8])]) -> Record {
     let mut bytes = record.0;
     for (at, value) in changes {
         bytes[*at..at + value.len()].copy_from_slice(value);
@@ -60,11 +60,10 @@ impl Forger {
 }
 
 #[test]
-fn who_saves_and_when() {
+fn who_may_save() {
     let f = forger();
     let id = |s: &Session| s.me;
     let eva = f.alex.members[3].id;
-    let time = |t: i64| t.to_le_bytes();
     assert_eq!(f.newest(&f.boris, &[]), Ok(()));
     assert_eq!(f.newest(&f.alex, &[(24, &id(&f.alex))]), Ok(()));
     // A reader, in her own name and in another's.
@@ -74,14 +73,10 @@ fn who_saves_and_when() {
     assert_eq!(f.newest(&f.boris, &[(24, &id(&f.alex))]), Err(Error::Damaged));
     assert_eq!(f.newest(&f.boris, &[(24, &[9; 16])]), Err(Error::Author));
     assert_eq!(f.newest(&f.boris, &[(24, &eva)]), Err(Error::Author));
-    // Boris may save until TIME + 1000. Root has no end date.
-    assert_eq!(f.newest(&f.boris, &[(40, &time(TIME + 1001))]), Err(Error::Late));
-    assert_eq!(f.newest(&f.alex, &[(24, &id(&f.alex)), (40, &time(TIME + 1001))]), Ok(()));
-    // Never earlier than the save before, and at most a day ahead.
-    assert_eq!(f.newest(&f.boris, &[(40, &time(TIME + 10))]), Ok(()));
-    assert_eq!(f.newest(&f.boris, &[(40, &time(TIME + 9))]), Err(Error::Damaged));
-    assert_eq!(f.newest(&f.alex, &[(24, &id(&f.alex)), (40, &time(NOW + CLOCK))]), Ok(()));
-    assert_eq!(f.newest(&f.alex, &[(24, &id(&f.alex)), (40, &time(NOW + CLOCK + 1))]), Err(Error::Future));
+    // Whatever a clock says, the file opens.
+    for time in [i64::MIN, 0, TIME, i64::MAX] {
+        assert_eq!(f.newest(&f.boris, &[(40, &time.to_le_bytes())]), Ok(()));
+    }
 }
 
 #[test]
@@ -120,13 +115,16 @@ fn records_cannot_be_dropped_or_swapped() {
     assert_eq!(open(&pick(&[1, 0, 2])), Err(Error::Damaged));
     assert_eq!(open(&pick(&[0, 1, 2, 2])), Err(Error::Damaged));
     assert_eq!(open(&pick(&[0, 1])), Err(Error::Damaged));
+    // Without the oldest, everything left still fits together.
+    assert_eq!(open(&pick(&[1, 2])), Err(Error::Damaged));
+    assert_eq!(open(&pick(&[2])), Err(Error::Damaged));
     // A list number never goes back, even in a chain that fits together.
     let chain = |numbers: [u32; 3]| {
         let mut chain: Vec<Record> = Vec::new();
         for (n, list_number) in numbers.iter().enumerate() {
             let previous = chain.last().map_or([0; 32], |r| hash(&[&r.0]));
             chain.push(alter(&records[n], &f.alex, &[
-                (24, &f.alex.me), (40, &TIME.to_le_bytes()), (48, &list_number.to_le_bytes()), (88, &previous)]));
+                (24, &f.alex.me), (48, &list_number.to_le_bytes()), (88, &previous)]));
         }
         open(&chain)
     };
@@ -175,11 +173,11 @@ fn a_reader_gets_no_editors_key() {
     let holders = [Role::Root, Role::Editor, Role::Reader].map(|role| {
         let secret = fresh_key().unwrap();
         let key = public_key(&secret, &start);
-        let member = Member { id: fresh().unwrap(), role, end: None, joined: 1, left: None, name: String::new(), key };
+        let member = Member { id: fresh().unwrap(), role, joined: 1, left: None, name: String::new(), key };
         let slots = seal_slot(Unlock::Recovery(&secret), &secret, &start).unwrap();
         Holder { member, secret, slots }
     });
-    let (block, data_key) = seal_access(&start, 1, &holders).unwrap();
+    let (block, data_key, _) = seal_access(&start, 1, &holders).unwrap();
     let access = Access::walk(&block).unwrap();
     let keys = [0, 1, 2].map(|n| {
         let (entry, Holder { member, secret, .. }) = (&access.entries[n], &holders[n]);
@@ -224,7 +222,7 @@ fn only_root_signs_the_list() {
         assert_eq!(try_list(&wrong, &f.alex), Err(Error::Damaged));
     }
     // Boris as root of a list of his own. Vera trusts the key in her entry.
-    (members[0].role, members[1].role, members[1].end) = (Role::Editor, Role::Root, None);
+    (members[0].role, members[1].role) = (Role::Editor, Role::Root);
     assert_eq!(try_list(&members, &f.boris), Err(Error::Damaged));
 }
 
@@ -241,7 +239,6 @@ fn impossible_member_lists() {
     };
     bad(&|m| m[0].role = Role::Editor);
     bad(&|m| m[1].role = Role::Root);
-    bad(&|m| m[0].end = Some(TIME));
     bad(&|m| m[1].id = m[3].id);
     bad(&|m| m[1].joined = 0);
     bad(&|m| m[1].joined = 3);
@@ -262,7 +259,7 @@ fn impossible_member_lists() {
         layout::read_list(&bytes, 2, 3)
     };
     // Role, status, reserved bytes, and a name that isn't UTF-8.
-    for (at, value) in [(18, 0), (18, 4), (19, 0), (19, 3), (20, 1), (21, 1), (72, 255)] {
+    for (at, value) in [(18, 0), (18, 4), (19, 0), (19, 3), (20, 1), (21, 1), (64, 255)] {
         assert_eq!(with(at, value), Err(Error::Damaged), "{at}");
     }
     assert!(layout::read_list(&[&bytes[..], &[0]].concat(), 2, 3).is_err());

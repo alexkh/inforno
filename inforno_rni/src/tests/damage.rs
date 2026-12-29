@@ -174,6 +174,6 @@ fn lies_in_the_access_block_are_refused_before_argon2() {
 fn an_image_over_the_limit_is_refused() {
     let v = vectors();
     let key = v["one_recovery"][..].try_into().unwrap();
-    assert!(Session::open(&v["one"], Unlock::Recovery(&key), NOW, 512).is_ok());
-    assert_eq!(error(Session::open(&v["one"], Unlock::Recovery(&key), NOW, 511)), Error::Size);
+    assert!(Session::open(&v["one"], Unlock::Recovery(&key), 512).is_ok());
+    assert_eq!(error(Session::open(&v["one"], Unlock::Recovery(&key), 511)), Error::Size);
 }

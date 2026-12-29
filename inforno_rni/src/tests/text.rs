@@ -87,6 +87,6 @@ fn typed_text_opens_a_container() {
     let key: [u8; 32] = v["one_recovery"][..].try_into().unwrap();
     for text in ["aeux-m36k-ysg8-99".to_owned(), recovery_code(&key).to_string(), recovery_words(&key).to_string()] {
         let credential = parse(&text).unwrap();
-        assert_eq!(*Session::open(&v["one"], credential.unlock(), NOW, MAX).unwrap().1, v["image"]);
+        assert_eq!(*Session::open(&v["one"], credential.unlock(), MAX).unwrap().1, v["image"]);
     }
 }
