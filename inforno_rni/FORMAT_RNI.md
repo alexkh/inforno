@@ -1,8 +1,10 @@
-# The .rni container — design (stage A)
+# The .rni container
 
-Alex has approved this design. No code exists yet. Someone outside the project
-reviews it before RC1, and that may still change details. `FORMAT.md` still
-describes what the program does today.
+Alex has approved this design. Stage B writes the codec, in this folder. Part 1
+creates a container with one member, and opens every container described here.
+No app uses it yet. Someone outside the project reviews the format before RC1,
+and that may still change details. Until stage C, the apps use `.rne`, described
+in `inforno_rne/FORMAT.md`.
 
 **Contents:** 1 Overview · 2 What it protects · 3 Encrypted layout ·
 4 Opening · 5 Changing members · 6 What a device remembers · 7 Collections
@@ -46,7 +48,7 @@ made it, and the member list is signed by root.
 
 | Who | Can't | Can |
 |---|---|---|
-| **Someone with only the file** (a finder, a thief) | Read it, change it unnoticed, learn names or roles | See that it is encrypted, its size, the number of members, and which files are versions of the same container |
+| **Someone with only the file** (a finder, a thief) | Read it, change it unnoticed, learn names or roles, except which slots are root's | See that it is encrypted, its size, the number of members, and which files are versions of the same container. Root is the member with a recovery slot |
 | **The cloud provider** | The same as above | Also see the file name, when it changes, and who uploads it. Delete it, or put back an old version |
 | **A reader** | Save anything others accept, open the secrets of editors | Read and copy everything else. Pass on their code |
 | **A removed member** | Open anything saved after the removal, or change the newer version unnoticed | Keep and read every version they had. See the limit below |
@@ -86,7 +88,9 @@ comes from the operating system or the browser. If it is unavailable, stop.
 | Saves block | S | With every save |
 | Contents | C | With every save |
 
-The file is exactly `64 + A + S + C` bytes long.
+The file is exactly `64 + A + S + C` bytes long. A is at most 1 MiB. S is
+`42 + 256 × n`, for `n` records from 1 to 512. C is never zero, and every block in
+it has at least one byte besides its tag.
 
 ### Building blocks
 
@@ -100,6 +104,10 @@ The file is exactly `64 + A + S + C` bytes long.
 
 Labels are ASCII without a terminator. `F` below means the first 40 bytes of
 the file, and `‖` joins bytes.
+
+A strict check of a public key needs two steps. The library refuses small-order
+keys, but it accepts keys that aren't written in their canonical form. So write the
+decoded key again and compare the bytes.
 
 ### 3.1 Start (64 bytes)
 
@@ -156,10 +164,12 @@ starts with `rnikey1` instead of `rnekey1`.
 - **A slot doesn't change when others come or go.** It must therefore not say
   where the member stands in the list. An earlier version of this draft did,
   and every removal would have locked out the people who stayed.
-- **Unknown kinds are skipped,** using the length (at most 4096 and a multiple
+- **Unknown kinds are skipped,** using the length (24 to 4096 and a multiple
   of 8). So a hardware key, or a recovery key of which only the public half is
   known, can be added later without a new format version. Older programs keep
   opening the file with a code.
+- Bytes 8..24 are the member tag in every kind, because root must find all slots
+  of a member who leaves. Bytes 1..4 must be zero only in kinds 1 and 2.
 
 **Entry.** Leads from a member secret to the keys of this version.
 
@@ -175,7 +185,8 @@ else can swap it, because only root and the member can make that entry.
 
 **Root store.** Sealed with `K(root's member secret, "RNI1/store")`, associated
 data `"RNI1/store" ‖ F ‖ P8`. For each member except root: member ID (16) and
-member secret (32). It never holds a code or the recovery key.
+member secret (32). It never holds a code or the recovery key. So the sealed root
+store has exactly `40 + 48 × (entries − 1)` bytes.
 
 **Member list.** Sealed with `K(data key, "RNI1/list")`, associated data
 `"RNI1/list" ‖ F ‖ P8`. Inside: the number of entries (2), the entries, then
@@ -194,7 +205,11 @@ everything before the signature. Each entry:
 | Public signing key | 32 |
 | Length of the name, and the name in UTF-8 (at most 200 bytes) | 2 + n |
 
-- Exactly one active entry is root, and root has no end date.
+- Exactly one active entry is root, and root has no end date. Its public signing
+  key is the one that all entries of the access block name.
+- As many entries are active as the access block has. No member ID comes twice.
+- Members joined and left at list numbers from 1 to the present one, and left
+  later than they joined. The bytes after the last entry are root's signature.
 - Former members stay in the list as long as a save of theirs is in the saves
   block, so that it can still be checked. At most 1,024.
 - **Changing a role** ends the entry and starts a new one with a new member ID
@@ -241,6 +256,9 @@ number and the same "record before". So the list grows by one per sitting and
 not by one per autosave. After 512 records the oldest is dropped. The full
 block takes 128 KiB, which is the most it can add to a save.
 
+Compression 0 may be read, but Inforno always writes 1. From one record to the
+next, the list number never falls.
+
 This gives "who saved, and when", for the last 512 sittings.
 
 ### 3.5 Contents
@@ -254,9 +272,39 @@ STREAM construction that `age` uses:
   the last block and 0 for the others
 - no associated data
 
+If the bytes end exactly with a block, that block is the last one. No empty block
+follows. The frame may ask for a window of at most 8 MiB, or it could claim
+memory that the image doesn't need.
+
 Blocks remove the limit of 256 GiB that a single nonce would have, and nothing
 has to be handed on before it has been checked. The whole file is still written
 on each save.
+
+### 3.6 Codes as text
+
+These forms are not in the container. Every program must read them the same way.
+
+**The access code** has 14 characters out of these 32:
+`ABCDEFGHJKMNPQRSTUVWXYZ123456789`. I, L, O and 0 are missing. It comes from 70
+random bits, five for each character, the most significant bit first. When someone
+types it, ignore spaces and hyphens, read small letters as capitals, and I and L as
+1. Any other character or length is not an access code. Argon2id gets the 14
+characters in ASCII and nothing else.
+
+**The recovery key** is 32 random bytes. It has two spellings, and Inforno shows
+both. Either one unlocks.
+
+- Code: Bech32m (BIP-350) with the prefix `rnikey`, in small letters, 65 characters
+  in all. Accept capitals too, but no mix, and ignore spaces and hyphens. The bytes
+  `20 21 … 3f` are written
+  `rnikey1yqsjygeyy5nzw2pf9g4jctfw9ucrzv3nxs6nvdec8yark0pa8cls7nq00c`.
+- Words: the 24 English words of BIP-39 for these 32 bytes. They are only a
+  spelling, so never make a BIP-39 seed from them. Accept capitals and the first four
+  letters of each word.
+
+A text that starts with `rnikey` is a recovery key, and so are 24 words that fit.
+Everything else is an access code. A typing error is reported before
+Argon2id runs.
 
 ## 4 Opening
 
@@ -571,14 +619,15 @@ Folio or chat, for 90 days or forever.
 | **`sha2`** | `H` | 0.11.3 | MIT or Apache-2.0 | None found | Approved |
 | **`hkdf`** | `K` | 0.13.0 | MIT or Apache-2.0 | None found | Approved |
 
+- `ed25519-dalek` uses `curve25519-dalek`. Up to 5.0.0 it can calculate wrongly
+  with AVX-512 (RUSTSEC-2026-0620, November 2026). Inforno's builds don't switch
+  that on, and the lockfile has 5.1.1.
 - All three are maintained, and `cargo` offers these as current versions. The
   root lockfile already contains `sha2` 0.11, `hkdf` 0.13 and `ed25519-dalek`
   2.2 through other crates. For the Web lockfile they are new.
 - `ed25519-dalek` before 2.0 had a flaw (RUSTSEC-2022-0093) that could reveal a
   private key if someone passed the wrong public key. Since 2.0 that isn't
   possible in the normal interface. We always derive the public key ourselves.
-- 3.0.0 is a new major version. If you prefer the one that is already in the
-  lockfile, 2.2 does the same job but uses the older `sha2` 0.10.
 - **Size on the Web:** about 14 KB more download for the encryption module
   (compressed, measured with a small test module). With the option `fast` it
   would be 49 KB, so I'd leave that off.
@@ -681,11 +730,24 @@ Your second test can't hold for *every* member, only for devices that have seen
 the removal. I'd word it that way. The test that version 1 files still open and
 save is dropped together with `.rne`.
 
+**In the crate.** `tests/vector.py` is written from this document alone and makes
+`tests/vector.hex`. So far the crate has tests for:
+
+| Test | Result |
+|---|---|
+| Two containers from Python: one member, and one with every kind of entry | Open with every code |
+| Every single bit of both, changed | Refused |
+| Both cut off at every length; claims of 1 EiB; wrong counts and lengths | Refused before Argon2id |
+| Saves by a reader, a former member, a stranger, or after the end date | Refused |
+| Records left out or in another order; other contents; a list not signed by root | Refused |
+| Two frames, a frame without an end, a dictionary, a window of 16 MiB | Refused |
+
 ## 13 Stages
 
-- **B. Codec:** the crate, renamed from `inforno_rne`, test vectors, independent
-  reader in Python, measurements in the browser.
-- **C. Desktop and Web open and save** `.rni` with one member. `.rne` goes away.
+- **B. Codec:** the crate `inforno_rni`, beside `inforno_rne`. (1) Layout, creating
+  and opening. (2) Saving, records, and what a device remembers. (3) Members and new
+  keys. (4) An independent reader in Python, and measurements in the browser.
+- **C. Desktop and Web open and save** `.rni` with one member. `inforno_rne` is deleted.
 - **D. Members,** then one-click unlock and "Remember on this device".
 - **Outside review,** before RC1.
 - Later: collections, secrets, history, `autorno`.

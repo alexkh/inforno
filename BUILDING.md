@@ -573,6 +573,22 @@ The measurement example takes a disposable local file. It reports setup,
 median save time for eleven warm saves, size and Linux peak RSS. It reads
 and verifies in memory without writing a file.
 
+### RNI format tests
+
+`inforno_rni` is the codec of the [format that replaces `.rne`](inforno_rni/FORMAT_RNI.md).
+No app uses it yet. Its tests need no Python:
+
+~~~sh
+cargo test --release --locked -p inforno_rni
+~~~
+
+The test vectors come from a script that shares no code with the crate. Run it only
+after the format changes. It needs argon2-cffi, PyNaCl and zstandard:
+
+~~~sh
+python3 inforno_rni/tests/vector.py > inforno_rni/tests/vector.hex
+~~~
+
 ## Standalone server
 
 Stage 4.0.1 adds an independent Rust workspace in `inforno_server/`.

@@ -42,7 +42,7 @@ RC1, see below.
 
 1. **`.rni` design** (done). One container for a locked Folio or for a collection of
    Folios, with a code for each member, who can be root, editor or reader. The
-   [design](inforno_rni/FORMAT_RNI.md) is approved. No code exists yet.
+   [design](inforno_rni/FORMAT_RNI.md) is approved.
 2. **Search** (done). One field and one results view in both apps. It finds
    chat titles and messages in the open Folio. Upper and lower case don't matter
    in any language, `е` also finds `ё`, and `%` and `_` are ordinary characters.
@@ -85,7 +85,8 @@ RC1, see below.
      secrets are. Nothing is unlocked for a search, even if this device remembers
      the code. The results stay when a result opens another Folio, except those
      from an encrypted one.
-5. **`.rni` in Desktop and Web.** First the codec, then opening and saving with
+5. **`.rni` in Desktop and Web.** First the codec (begun: it creates and opens
+   containers, and no app uses it yet), then opening and saving with
    one member, then managing members. `.rne` goes away without conversion.
 6. **Discreet display.** Remove locks and "encrypted" badges from lists, tabs and
    titles, so that screenshots don't show where secrets are. The details of a
