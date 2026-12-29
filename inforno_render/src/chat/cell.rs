@@ -59,8 +59,17 @@ fn note_frame(ui: &egui::Ui) -> egui::Frame {
 /// Shows `editor` with one extra trailing line (so the cursor can always
 /// reach the end of the text) and strips that padding again afterwards.
 fn show_padded_editor(ui: &mut egui::Ui, mut editor: CodeEditor, text: &mut String) -> CodeEditorOutput {
+    let was_empty = text.is_empty();
     text.push('\n');
-    let out = editor.show(ui, text);
+    let mut out = editor.show(ui, text);
+    // A click on the extra line of an empty note would put an empty line
+    // above what is typed.
+    if was_empty && text == "\n" && let Some(cursor) = out.output.state.cursor.char_range()
+        && cursor.primary.index.0 > 0
+    {
+        out.output.state.cursor.set_char_range(Some(Default::default()));
+        out.output.state.clone().store(ui.ctx(), out.output.response.id);
+    }
     if text.ends_with('\n') {
         text.pop();
         if text.ends_with('\r') {

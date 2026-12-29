@@ -14,7 +14,7 @@ pub enum Pane {
     Editor { path: PathBuf, content: String },
     Merge { path: PathBuf },
     /// A search and what it found. It goes on while its tab is drawn.
-    SearchResults { search: inforno_folio::search::Search },
+    SearchResults { search: crate::reach::FolioSearch },
     /// ABC text and its score, side by side.
     Score { source: String },
 }
@@ -689,7 +689,7 @@ pub fn open_chat_in_right_pane(view: &mut ChatView, chat_id: i64) {
     view.active_chat_id = Some(chat_id);
 }
 
-pub fn open_search_in_tab(view: &mut ChatView, search: inforno_folio::search::Search) {
+pub fn open_search_in_tab(view: &mut ChatView, search: crate::reach::FolioSearch) {
     spawn_in_tab(view, Pane::SearchResults { search });
     view.active_chat_id = None;
 }

@@ -60,6 +60,8 @@ function fresh(name, kind) {
 // One record for each file, so that two tabs notice each other, and a
 // remembered access code is found again.
 const placeId = (folder, file) => `place:${folder}/${file}`;
+// The files with changes in this browser that aren't in the file yet
+const waitingIn = (folder, rows) => rows.filter(item => item.place?.folder === folder.id && item.place.pending).map(item => item.place.file);
 const stem = file => file.replace(/\.rn[oe]$/i, "");
 const LIMIT = 64 * 1024 * 1024;
 const small = matchMedia("(max-width: 599px)");
@@ -100,7 +102,7 @@ export async function startFolios(app, t, shown) {
     const say = key => t(...messages[key]);
     const canRemember = Boolean(globalThis.crypto?.subtle);
     // For a Folio from a folder: "ok", or why its file isn't up to date.
-    let folders = [], fileState = "ok", fileTimer;
+    let folders = [], fileState = "ok", fileTimer, searching = Promise.resolve();
     const hold = holding();
     const folderOf = ({ place }) => folders.find(f => f.id === place?.folder)?.handle;
 
@@ -129,6 +131,7 @@ export async function startFolios(app, t, shown) {
         el("forget").hidden = !remembered;
         el("locked").hidden = !locked;
         el("lockedName").textContent = meta.name;
+        app.here(meta.id, meta.name);
         el("onlyHere").hidden = Boolean(meta.place);
         el("unlockRemembered").hidden = !remembered;
         el("app").inert = locked;
@@ -226,6 +229,54 @@ export async function startFolios(app, t, shown) {
         await saveFile();
     }
 
+    // --- Searching in Folios that aren't open ---
+
+    // All that the tab "Folios" lists: keys, names and groups.
+    async function searchable() {
+        const places = [];
+        if (db) {
+            folders = await storedFolders(db);
+            const rows = await list(db);
+            for (const item of rows.filter(item => !folders.some(f => f.id === item.place?.folder))) {
+                places.push([item.id, item.name, t("In this browser", "В этом браузере")]);
+            }
+            for (const folder of folders) {
+                const names = await files.list(folder.handle).catch(() => []);
+                for (const file of new Set([...names, ...waitingIn(folder, rows)])) {
+                    places.push([placeId(folder.id, file), shown(stem(file)), folder.handle.name]);
+                }
+            }
+        }
+        return [0, 1, 2].map(i => places.map(place => place[i]));
+    }
+
+    function placeOf(key) {
+        const folder = folders.find(f => key.startsWith(placeId(f.id, "")));
+        return folder && [folder, key.slice(placeId(folder.id, "").length)];
+    }
+
+    // What is stored under this key, without keeping a copy. Nothing if it is
+    // encrypted, or if the folder isn't open.
+    async function peek(key) {
+        const place = placeOf(key);
+        const stored = await load(db, key).catch(() => undefined);
+        const bytes = place && !stored?.meta.place?.pending
+            ? (await files.read(place[0].handle, place[1], LIMIT)).bytes : stored?.bytes;
+        return bytes && !rne.isEncrypted(bytes) ? bytes : undefined;
+    }
+
+    // The results come along. `carried` ends that if nothing was opened.
+    async function openResult(key) {
+        const place = placeOf(key);
+        app.carry(secure());
+        try {
+            if (place) await openPlace(...place);
+            else await openRecord(await load(db, key));
+        } finally {
+            app.carried();
+        }
+    }
+
     // A copy that is complete in its file isn't needed, unless a tab uses it.
     async function tidy(id) {
         if (!id.startsWith("place:") || !navigator.locks) return;
@@ -285,6 +336,17 @@ export async function startFolios(app, t, shown) {
         serial(async () => {
             if (!db || !meta.revision || secure() || locked || dirty) return;
             await visit(db, meta, app.navigation());
+        }).catch(() => {});
+    };
+    // A search in several Folios. The app asks from the middle of a frame, so
+    // the answer waits until it is over.
+    globalThis.folioSearch = () => {
+        searching = searching.then(async () => {
+            if (app.search_lists()) app.search_list(...await searchable());
+            const clicked = app.search_clicked();
+            if (clicked) queue(() => openResult(clicked));
+            const next = app.search_next();
+            if (next) app.search_in(next, await peek(next).catch(() => undefined));
         }).catch(() => {});
     };
     globalThis.folioChanged = () => {
@@ -799,7 +861,7 @@ export async function startFolios(app, t, shown) {
             const head = make("div", { className: "entry-row" }, make("h3", { textContent: name }), more(folder.id, name));
             const parts = [head];
             // Changes that aren't in a file yet are listed even if it is gone.
-            const waiting = rows.filter(item => item.place?.folder === folder.id && item.place.pending).map(item => item.place.file);
+            const waiting = waitingIn(folder, rows);
             const shownFiles = [...new Set([...(isOpen ? names : []), ...waiting])];
             if (options === folder.id) parts.push(make("div", { className: "options" }, ...folderMenu(folder, isOpen)));
             if (names === "permission") {

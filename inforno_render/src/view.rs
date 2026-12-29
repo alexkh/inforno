@@ -15,6 +15,7 @@ use inforno_folio::types::{Chat, ChatMsg, DbChat, ModelPresets, MsgRole, load_mo
 use crate::chat::{ChatMsgUi, MathCache};
 use crate::chat_tree::{Folding, shown_title};
 use crate::panes::{FloatingPane, Pane, ScorePlace, open_chat_in_tab};
+use crate::reach::Reach;
 use crate::search_highlight::ChatHighlight;
 
 pub struct ChatView {
@@ -33,6 +34,8 @@ pub struct ChatView {
     pub chat_widths: HashMap<i64, f32>,
     /// What's typed in the search field.
     pub search_query: String,
+    /// Which Folios the search field searches.
+    pub reach: Reach,
     /// Search term highlighted in a chat opened from the search results, by chat id
     pub chat_highlights: HashMap<i64, ChatHighlight>,
     pub pane_tree: egui_tiles::Tree<Pane>,
@@ -106,6 +109,7 @@ impl ChatView {
             math_cache: Rc::new(RefCell::new(HashMap::new())),
             chat_widths: HashMap::new(),
             search_query: String::new(),
+            reach: Reach::default(),
             chat_highlights: HashMap::new(),
             pane_tree,
             floating_panes: Vec::new(),
@@ -192,15 +196,8 @@ impl ChatView {
     /// empty one takes its place.
     pub fn forget_deleted_chats(&mut self, chats: &[i64]) {
         self.close_chats(chats);
-        let tabs = self.pane_tree.tiles.iter_mut().filter_map(|(_, tile)| match tile {
-            egui_tiles::Tile::Pane(pane) => Some(pane),
-            _ => None,
-        });
-        for pane in tabs.chain(self.floating_panes.iter_mut().map(|f| &mut f.pane)) {
-            if let Pane::SearchResults { search } = pane {
-                search.results.retain(|r| !chats.contains(&r.chat_id));
-            }
-        }
+        let here = self.reach.here.key.clone();
+        self.searches().for_each(|search| search.forget(&here, chats));
         if self.active_chat_id.is_some_and(|id| chats.contains(&id)) {
             // A new chat that isn't saved yet keeps what was typed in it.
             self.open_chats.entry(0).or_default();

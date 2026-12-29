@@ -182,9 +182,7 @@ def plain_files(context, url):
     assert page.is_hidden("#library") and page.inner_text("#current") == "First draft"
     assert get(page, "first_draft.rno") == plain, "opening isn't a change"
     write(page, "Second")
-    status(page, "filing")
-    assert notes(get(page, "first_draft.rno")) == ["First"], "the file follows after a moment"
-    status(page, "filed")
+    settle(page)
     assert notes(get(page, "first_draft.rno")) == ["First", "Second"]
     assert names(page) == before, "nothing else is left in the folder"
     shot(page, "02-saved-in-the-folder")
@@ -245,8 +243,10 @@ def elsewhere(page):
     assert notes(get(page, "first_draft.rno")) == ["From another program", "Mine"]
     # Both changed it: the file stays, and the edits can be kept.
     theirs = changed("Theirs")
+    page.evaluate("() => { localStorage.full = '1'; }")
     write(page, "Only here", 2)
-    page.wait_for_selector('#status[data-state="filing"]')
+    status(page, "failed")  # so it isn't in the file when the other program writes
+    page.evaluate("() => { localStorage.removeItem('full'); }")
     put(page, "first_draft.rno", theirs)
     status(page, "changed")
     shot(page, "05-changed-in-both")

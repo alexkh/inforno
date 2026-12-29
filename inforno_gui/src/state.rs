@@ -762,6 +762,7 @@ impl eframe::App for MyApp {
 
 
         crate::folios_panel::tick(state);
+        crate::folio_search::tick(&ctx, state);
         crate::watch::tick(&ctx, state);
 
         // Generate our Tile Map ---

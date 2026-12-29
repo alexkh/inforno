@@ -349,3 +349,24 @@ fn a_change_elsewhere_leaves_drafts_tabs_and_muted_talkers_alone() {
     assert_eq!((app.view.pane_tree.tiles.len(), app.view.active_chat_id), (tabs, Some(0)));
     assert_eq!(app.notes().len(), 0, "the new chat isn't saved");
 }
+
+#[test]
+fn a_note_starts_with_what_is_typed_wherever_the_empty_field_was_clicked() {
+    let mut app = App::new();
+    for (i, below) in [0.0, 14.0].into_iter().enumerate() {
+        let pos = app.find("Click to add a note or executable script...").unwrap() + vec2(0.0, below);
+        let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        app.frame(vec![Event::PointerMoved(pos)]);
+        app.frame(vec![button(true)]);
+        app.frame(vec![button(false)]);
+        app.settle();
+        // As a keyboard does it: a letter per frame.
+        for letter in ["n", "e", "w"] {
+            app.frame(vec![Event::Text(letter.into())]);
+        }
+        app.key(Key::S, Modifiers::COMMAND);
+        let notes: Vec<String> = app.view.db_conn.prepare("select content from rno_msg order by id").unwrap()
+            .query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!((notes.len(), notes.last().unwrap().as_str()), (i + 2, "new"), "clicked {below} px lower");
+    }
+}

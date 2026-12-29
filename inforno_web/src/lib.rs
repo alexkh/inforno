@@ -1,4 +1,5 @@
 mod folio;
+mod search;
 
 use eframe::egui;
 use inforno_folio::{db, types::{Chat, ChatMsg, MsgRole}};
@@ -11,6 +12,9 @@ extern "C" {
     fn folio_changed();
     #[wasm_bindgen(js_name = folioVisited)]
     fn folio_visited();
+    /// A search needs the page: its list, another Folio, or to open one.
+    #[wasm_bindgen(js_name = folioSearch)]
+    fn folio_search();
     #[wasm_bindgen(catch)]
     async fn drawRequest(request: String) -> Result<JsValue, JsValue>;
 }
@@ -66,7 +70,7 @@ impl Demo {
             let (view, error) = ChatView::new(db::open_scratch_folio()?);
             let mut app = App {
                 view, host: Host { ru, error }, protected: Default::default(), tours: [None; 2], editing: None,
-                name: String::new(), under: None, deleting: false, moving: None, list_open: false, chats_shown: true, visited: None, fonts: Default::default(), ctx: ctx.clone(),
+                name: String::new(), under: None, deleting: false, moving: None, list_open: false, chats_shown: true, visited: None, search: Default::default(), fonts: Default::default(), ctx: ctx.clone(),
             };
             app.show_tour(ru)?;
             Ok(Box::new(app))
@@ -172,6 +176,7 @@ struct App {
     chats_shown: bool,
     /// The saved chat that was open last, as the page was told.
     visited: Option<i64>,
+    search: search::Search,
     fonts: [Option<std::sync::Arc<egui::FontData>>; 2],
     ctx: egui::Context,
 }
@@ -421,6 +426,7 @@ impl eframe::App for App {
             egui::Panel::left("chats").default_size(218.0).min_size(190.0).show(ui, |ui| self.chat_list(ui));
         }
         self.view.ui(ui, &mut self.host, true);
+        self.search_on();
         if self.view.db_conn.total_changes() != before { folio_changed(); }
         let open = self.view.active_chat_id.filter(|id| *id > 0);
         if open.is_some() && open != self.visited {

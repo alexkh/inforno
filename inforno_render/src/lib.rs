@@ -9,6 +9,7 @@ pub mod chat;
 pub mod chat_tree;
 pub mod host;
 pub mod panes;
+pub mod reach;
 pub mod score;
 pub mod search;
 pub mod search_highlight;

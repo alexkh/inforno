@@ -29,7 +29,9 @@ impl Demo {
 
     pub fn blank(&self) -> Result<(), JsValue> {
         let conn = db::open_scratch_folio().map_err(|_| "snapshot")?;
-        self.0.app_mut::<App>().ok_or("busy")?.install(conn, "")
+        let mut app = self.0.app_mut::<App>().ok_or("busy")?;
+        app.search.carried = None; // a new or a locked Folio starts without results
+        app.install(conn, "")
     }
 }
 
@@ -55,7 +57,11 @@ impl App {
         // Reopening another revision can reuse all the same message ids.
         self.ctx.data_mut(|d| d.clear());
         self.ctx.forget_all_images();
-        if let Some(id) = active {
+        if let Some(carried) = self.search.carried.take() {
+            if !self.view.go_on(carried) {
+                self.host.error(self.host.text("This chat isn't there any more.", "Этого чата там больше нет.").into());
+            }
+        } else if let Some(id) = active {
             self.open(id);
         }
         self.ctx.request_repaint();

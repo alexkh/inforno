@@ -188,6 +188,38 @@ fn browser_folders() {
                ["First", "Hidden"].map(|text| vec![Value::Text(text.into())]));
 }
 
+/// Folios for `folio_search_test.py`, with a needle in each. The names of the
+/// first three are those that `folder_test.py` knows.
+#[test]
+#[ignore = "requires the web release build, Python Playwright and a browser"]
+fn browser_folio_search() {
+    use db::protected::{self, Protected};
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    let folio = |name: &str, chats: &[(&str, &str)]| {
+        let conn = db::connect_folio_db(&path(name)).unwrap();
+        let mut parent = None;
+        for (title, text) in chats {
+            let mut chat = Chat { title: title.to_string(), parent, ..Default::default() };
+            db::mk_chat(&conn, &mut chat).unwrap();
+            let mut cell = ChatMsg { msg_role: MsgRole::Cell, content: text.to_string(), ..Default::default() };
+            db::mk_msg(&conn, &mut cell).unwrap();
+            db::add_msg(&conn, chat.id, cell.id, &[chat.talkers[0].id]).unwrap();
+            parent = Some(chat.id);
+        }
+        conn
+    };
+    folio("Notes.rno", &[("Here", "the first needle")]);
+    folio("Travel.rno", &[("Trips", "nothing"), ("Riga", "a needle in Riga")]);
+    folio("Work.rno", &[("Tasks", "find the Needle")]);
+    let mut conn = folio("plain.rno", &[("Hidden", "a hidden needle")]);
+    let pending = protected::new_credentials().unwrap();
+    fs::write(path("code.txt"), &**pending.secrets.code.as_ref().unwrap()).unwrap();
+    Protected::create(&path("Secret.rne"), pending, &mut protected::memory_copy(&mut conn).unwrap()).unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../inforno_web/folio_search_test.py");
+    assert!(std::process::Command::new("python3").arg(script).arg(dir.path()).status().unwrap().success());
+}
+
 /// Chats for `tree_test.py`: three levels, many under one, long titles, and a
 /// model's answer in a sub-chat.
 fn tree_fixture(path: &Path) {

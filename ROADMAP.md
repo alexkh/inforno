@@ -77,12 +77,14 @@ RC1, see below.
      until the file is written, and a file changed elsewhere is never
      overwritten. A browser tells a page only a folder's name, not where it is
      (done).
-   - **Search in several Folios.** Search starts with the open Folio, and one
-     button in the results extends it to the others in this panel, without an
-     index. In a Realm these are only the Folios from `realm2.yml`. Folios that
-     can't be searched are counted, without a reason, so that a screenshot
-     doesn't show where secrets are. The results stay when a result opens
-     another Folio.
+   - **Search in several Folios** (done). Search looks through the open Folio
+     alone, unless others are chosen in the menu beside the search field. The
+     menu has everything this panel shows, "Recent" too, and in a Realm only the
+     Folios from `realm2.yml`. There is no index. Folios that can't be searched
+     are counted, without a reason, so that a screenshot doesn't show where
+     secrets are. Nothing is unlocked for a search, even if this device remembers
+     the code. The results stay when a result opens another Folio, except those
+     from an encrypted one.
 5. **`.rni` in Desktop and Web.** First the codec, then opening and saving with
    one member, then managing members. `.rne` goes away without conversion.
 6. **Discreet display.** Remove locks and "encrypted" badges from lists, tabs and

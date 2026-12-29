@@ -21,6 +21,7 @@ mod bottom_panel;
 mod chat_host;
 mod device_unlock;
 mod folio_convert;
+mod folio_search;
 mod folios_panel;
 mod image_guard;
 mod key_manager;

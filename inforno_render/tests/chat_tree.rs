@@ -5,7 +5,6 @@ use egui::{Context, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape
 use egui_tiles::Tile;
 
 use inforno_folio::db::{add_msg, delete_chat, fetch_chat_titles, mk_chat, mk_msg, open_scratch_folio, set_chat_parent};
-use inforno_folio::search::{Search, SearchScope};
 use inforno_folio::types::{Chat, ChatMsg, MsgRole};
 use inforno_render::chat_tree::{MoveChat, chat_path, shown_title, title_button};
 use inforno_render::host::ChatHost;
@@ -219,9 +218,8 @@ fn an_opened_sub_chat_is_shown_in_the_list() {
     let (mut app, ids) = App::new(&parents);
     assert!(!app.listed().contains(&"chat 0".into()));
 
-    let mut search = Search::start(&app.view.db_conn, "NOTE 2.", SearchScope::User).unwrap();
-    search.step(&app.view.db_conn, std::time::Duration::from_secs(60)).unwrap();
-    panes::open_search_in_tab(&mut app.view, search);
+    app.view.search_query = "NOTE 2.".into();
+    app.view.start_search().unwrap();
     app.settle();
     app.place("chat 0 › chat 1"); // the path, above the result
     app.click("chat 2");

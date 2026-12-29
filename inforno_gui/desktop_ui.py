@@ -522,9 +522,72 @@ def folios():
         os.system(f"pkill -x -U {os.getuid()} inforno")
 
 
+def folio_search():
+    """The Folios to search are chosen beside the search field. A result opens
+    its Folio, and the results stay.
+
+    In the list are `shelf`, with Broken, Secret, Travel plans and Work, and
+    `folio` itself.
+    """
+    def write(text, a=400, y=171):
+        click(a, y)
+        x("type", "--delay", 35, text)
+        time.sleep(0.4)
+        click(600, 450)  # Leave the draft editor to commit the note.
+        time.sleep(1)
+
+    def everywhere(name):
+        click(193, 284)
+        time.sleep(1)
+        shot(name + "-menu")
+        click(195, 335)  # All
+        shot(name + "-all")
+        click(600, 450)
+        click(70, 284)
+        enter("needle")
+        shot(name + "-results")
+
+    everywhere("a1")
+    click(254, 258)  # Riga, in Travel plans
+    time.sleep(1.5)
+    shot("a2-another-folio")
+    write("From the results")
+    click(300, 65)  # the results
+    x("mousemove", 254, 341)
+    time.sleep(0.4)
+    shot("a3-results-are-still-there")
+    click(278, 341)  # ➡ of Tasks, in Work
+    time.sleep(1.5)
+    shot("a4-beside-the-results")
+    write("On the right", 600)
+    click(254, 157)  # Here, in the first Folio
+    time.sleep(1.5)
+    shot("a5-back")
+    write("Back here")
+
+    # From an encrypted one. What was found there stays there.
+    click(90, 261)
+    time.sleep(1.5)
+    shot("a6-list")
+    click(80, 429)
+    time.sleep(1)
+    enter(code)
+    shot("a7-secret")
+    everywhere("a8")
+    click(254, 258)
+    time.sleep(1.5)
+    click(300, 65)
+    shot("a9-nothing-from-the-secret-one")
+    click(400, 65)
+    write("From the secret one", y=245)
+    x("key", "alt+F4")
+    assert app.wait(timeout=15) == 0
+
+
 assert x("getdisplaygeometry") == "800 600", "use a dedicated 800x600 Xvfb display"
 steps = {"one-click": one_click, "new-keys": new_keys, "saved-list": saved_list,
-         "chat-tree": chat_tree, "save-as": save_as, "two-windows": two_windows, "folios": folios}.get(sys.argv[2])
+         "chat-tree": chat_tree, "save-as": save_as, "two-windows": two_windows, "folios": folios,
+         "folio-search": folio_search}.get(sys.argv[2])
 if steps:
     with launch(home, sys.argv[3] if sys.argv[2] == "save-as" else folio.parent) as app:
         try:

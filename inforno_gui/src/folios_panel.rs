@@ -13,7 +13,7 @@ use egui::collapsing_header::CollapsingState;
 use inforno_core::common::FileOp;
 use inforno_core::db::{self, shelf::{self, Shelf}};
 use inforno_core::names;
-use inforno_render::split_button::SplitButton;
+use inforno_render::{reach::{Place, Target}, split_button::SplitButton};
 use rust_i18n::t;
 use crate::state::State;
 
@@ -63,6 +63,8 @@ struct Opening {
     realm: Option<String>,
     /// None is the Home Folio.
     folio: Option<PathBuf>,
+    /// The search result that opens it.
+    result: Option<Target>,
 }
 
 #[derive(Default)]
@@ -80,6 +82,7 @@ pub struct FoliosPanel {
     opening: Option<Opening>,
     /// The Folio that was last noted as opened.
     noted: Option<PathBuf>,
+    pub searching: crate::folio_search::Searching,
 }
 
 /// "Chats" and "Folios", at the top of the side panel.
@@ -92,8 +95,8 @@ pub fn tabs(ui: &mut egui::Ui, state: &mut State) {
 
 /// Once per frame, before anything is drawn.
 pub fn tick(state: &mut State) {
-    if let Some(Opening { realm, folio }) = state.folios_panel.opening.take() {
-        open(state, realm, folio);
+    if let Some(opening) = state.folios_panel.opening.take() {
+        open(state, opening);
     }
     let elsewhere = state.folio_unavailable.is_none() && !state.is_in_home_folio
         && state.perma.active_realm_name.lock().unwrap().is_none();
@@ -114,7 +117,7 @@ pub fn tick(state: &mut State) {
     }
 }
 
-fn open(state: &mut State, realm: Option<String>, folio: Option<PathBuf>) {
+fn open(state: &mut State, Opening { realm, folio, result }: Opening) {
     // SQLite would create an empty Folio in its place.
     if let Some(path) = folio.as_ref().filter(|path| !path.is_file()) {
         state.error_msg = Some(t!("folios_gone", path = path.display().to_string()).into());
@@ -127,9 +130,120 @@ fn open(state: &mut State, realm: Option<String>, folio: Option<PathBuf>) {
         }
         folio => {
             let prompt = take_prompt(state);
+            let carried = result.map(|result| {
+                let encrypted = state.protection.is_some();
+                (result.key.clone(), state.view.carry_searches(result, encrypted))
+            });
             state.open(realm, folio);
             state.bottom_panel_state.prompt_edited = prompt;
+            // Another Folio is open, unless the last one couldn't be saved.
+            if let Some((key, carried)) = carried
+                && state.folio_unavailable.is_none() && here(state).key == key
+                && !state.view.go_on(carried)
+            {
+                state.error_msg = Some(t!("folios_chat_gone").into());
+            }
         }
+    }
+}
+
+/// The open Folio, for the search.
+pub fn here(state: &State) -> Place {
+    let key = std::path::absolute(&state.folio).unwrap_or_else(|_| state.folio.clone());
+    let listed = realm_folios(state).and_then(|listed| listed.into_iter().find(|(_, path)| *path == key));
+    let name = match listed {
+        Some((name, _)) => name,
+        None if state.is_in_home_folio => t!("folios_home").into(),
+        None => shown_name(&key),
+    };
+    Place { key, name, group: String::new() }
+}
+
+/// A search result in another Folio was clicked. That opens it as the list does.
+pub fn open_result(state: &mut State, result: Target) {
+    if state.chat_streaming_state.streaming {
+        state.error_msg = Some(t!("folios_busy_search").into());
+        return;
+    }
+    let realm = state.active_realm.as_ref().map(|realm| realm.name.clone());
+    let home = realm.is_none() && db::home_folio_file().as_ref() == Some(&result.key);
+    let folio = (!home).then(|| result.key.clone());
+    state.folios_panel.opening = Some(Opening { realm, folio, result: Some(result) });
+}
+
+/// The open Realm's Folios for this app. None without a Realm.
+fn realm_folios(state: &State) -> Option<Vec<(String, PathBuf)>> {
+    state.active_realm.as_ref().map(|active| {
+        active.raw_config.folios.iter()
+            .filter(|(_, folio)| folio.0.duties.iter().any(|duty| duty == crate::chat_host::GUI_DUTY))
+            .map(|(key, folio)| (key.clone(), folio.0.path.clone()))
+            .collect()
+    })
+}
+
+/// Everything this list shows, for the search to choose from. None until the
+/// folders were read. Folios that are missing are left out.
+pub fn places(ctx: &egui::Context, state: &mut State) -> Option<Vec<Place>> {
+    ctx.request_repaint_after(EVERY);
+    let listed = realm_folios(state);
+    let panel = &mut state.folios_panel;
+    let Some(listed) = listed else {
+        let (own, home) = (db::folios_dir(), db::home_folio_file());
+        panel.read_shelf();
+        let mut places: Vec<Place> = home.iter().filter(|home| home.is_file())
+            .map(|home| Place { key: home.clone(), name: t!("folios_home").into(), group: String::new() }).collect();
+        let place = |path: &PathBuf, group: &str| Place { key: path.clone(), name: shown_name(path), group: group.to_owned() };
+        let mut all_read = true;
+        for folder in panel.all_folders(own.as_ref()) {
+            let group = panel.group_of(&folder, own.as_ref());
+            let look = panel.look_in(ctx, &folder);
+            all_read &= look.is_some();
+            places.extend(look.iter().flatten().flatten().filter(|path| Some(*path) != home.as_ref()).map(|path| place(path, &group)));
+        }
+        let recent = panel.recent(own.as_ref());
+        if !recent.is_empty() {
+            look_for(ctx, &mut panel.present, recent.clone());
+            all_read &= panel.present.found.is_some();
+            let found = panel.present.found.iter().flat_map(|found| recent.iter().filter(|path| found.contains(*path)));
+            places.extend(found.map(|path| place(path, &t!("folios_recent"))));
+        }
+        return all_read.then_some(places);
+    };
+    look_for(ctx, &mut panel.present, listed.iter().map(|(_, path)| path.clone()).collect());
+    let present = panel.present.found.as_ref()?;
+    Some(listed.into_iter().filter(|(_, path)| present.contains(path))
+        .map(|(name, key)| Place { key, name, group: String::new() }).collect())
+}
+
+impl FoliosPanel {
+    fn read_shelf(&mut self) {
+        if self.read.is_none_or(|read| read.elapsed() >= EVERY) {
+            self.read = Some(Instant::now());
+            self.shelf = shelf::file().map(|file| shelf::load(&file)).unwrap_or_default();
+        }
+    }
+
+    /// Inforno's own folder, and the added ones.
+    fn all_folders(&self, own: Option<&PathBuf>) -> Vec<PathBuf> {
+        own.into_iter().filter(|own| !self.shelf.folders.contains(own)).chain(&self.shelf.folders).cloned().collect()
+    }
+
+    fn group_of(&self, folder: &PathBuf, own: Option<&PathBuf>) -> String {
+        if Some(folder) == own { t!("folios_own").into_owned() } else { group_name(folder, &self.shelf.folders) }
+    }
+
+    fn look_in(&mut self, ctx: &egui::Context, folder: &Path) -> Option<Option<Vec<PathBuf>>> {
+        let look = self.folders.entry(folder.to_owned()).or_default();
+        let place = folder.to_owned();
+        look.refresh(ctx, move || shelf::folios_in(&place).ok());
+        look.found.clone()
+    }
+
+    /// The last Folios from other folders.
+    fn recent(&self, own: Option<&PathBuf>) -> Vec<PathBuf> {
+        self.shelf.recent.iter()
+            .filter(|folio| !folio.parent().is_some_and(|f| self.shelf.folders.iter().chain(own).any(|a| a == f)))
+            .cloned().collect()
     }
 }
 
@@ -297,11 +411,7 @@ pub fn ui(ui: &mut egui::Ui, state: &mut State) {
         ui.weak(t!("folios_busy"));
     }
 
-    if let Some(active) = &state.active_realm {
-        let listed: Vec<(String, PathBuf)> = active.raw_config.folios.iter()
-            .filter(|(_, folio)| folio.0.duties.iter().any(|duty| duty == crate::chat_host::GUI_DUTY))
-            .map(|(key, folio)| (key.clone(), folio.0.path.clone()))
-            .collect();
+    if let Some(listed) = realm_folios(state) {
         let panel = &mut state.folios_panel;
         look_for(&ctx, &mut panel.present, listed.iter().map(|(_, path)| path.clone()).collect());
         for (key, path) in &listed {
@@ -318,18 +428,12 @@ pub fn ui(ui: &mut egui::Ui, state: &mut State) {
         row(ui, &t!("folios_home"), None, at_home, false, &mut action);
         let own = db::folios_dir();
         let panel = &mut state.folios_panel;
-        if panel.read.is_none_or(|read| read.elapsed() >= EVERY) {
-            panel.read = Some(Instant::now());
-            panel.shelf = shelf::file().map(|file| shelf::load(&file)).unwrap_or_default();
-        }
+        panel.read_shelf();
         let added = panel.shelf.folders.clone();
-        let folders = own.iter().filter(|own| !added.contains(own)).chain(&added);
-        for folder in folders {
-            let look = panel.folders.entry(folder.clone()).or_default();
-            let place = folder.clone();
-            look.refresh(&ctx, move || shelf::folios_in(&place).ok());
+        for folder in &panel.all_folders(own.as_ref()) {
+            let look = panel.look_in(&ctx, folder);
             let is_own = Some(folder) == own.as_ref();
-            let name = if is_own { t!("folios_own").into_owned() } else { group_name(folder, &added) };
+            let name = panel.group_of(folder, own.as_ref());
             ui.add_space(4.0);
             let id = egui::Id::unique(("folio_group", folder));
             CollapsingState::load_with_default_open(&ctx, id, true).show_header(ui, |ui| {
@@ -339,7 +443,7 @@ pub fn ui(ui: &mut egui::Ui, state: &mut State) {
                         remove(ui, &mut action, Action::RemoveFolder(folder.clone()));
                     }
                 });
-            }).body_unindented(|ui| match &look.found {
+            }).body_unindented(|ui| match &look {
                 None => indented(ui, |ui| { ui.weak("…"); }),
                 // Inforno makes its own folder with the first Folio.
                 Some(None) if !is_own => indented(ui, |ui| { ui.weak(t!("folios_folder_missing")); }),
@@ -357,9 +461,7 @@ pub fn ui(ui: &mut egui::Ui, state: &mut State) {
                 }
             });
         }
-        let recent: Vec<PathBuf> = panel.shelf.recent.iter()
-            .filter(|folio| !folio.parent().is_some_and(|f| added.iter().chain(own.iter()).any(|a| a == f)))
-            .cloned().collect();
+        let recent = panel.recent(own.as_ref());
         if !recent.is_empty() {
             look_for(&ctx, &mut panel.present, recent.clone());
             ui.add_space(4.0);
@@ -386,7 +488,7 @@ pub fn ui(ui: &mut egui::Ui, state: &mut State) {
             if here && state.folio_unavailable.is_none() {
                 state.folios_panel.shown = false;
             } else if !busy {
-                state.folios_panel.opening = Some(Opening { realm, folio: path });
+                state.folios_panel.opening = Some(Opening { realm, folio: path, result: None });
                 ctx.request_repaint();
             }
         }
@@ -441,7 +543,7 @@ fn buttons(ui: &mut egui::Ui, state: &mut State, busy: bool) {
     }
     if create && !busy {
         match new_folio(state.folios_panel.new.as_deref().unwrap_or_default()) {
-            Ok(path) => state.folios_panel.opening = Some(Opening { realm: None, folio: Some(path) }),
+            Ok(path) => state.folios_panel.opening = Some(Opening { realm: None, folio: Some(path), result: None }),
             Err(remark) => {
                 state.folios_panel.remark = Some(remark);
                 ui.memory_mut(|m| m.request_focus(id));

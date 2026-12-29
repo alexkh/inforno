@@ -356,7 +356,7 @@ cargo build --release --locked -p inforno
   for engine in chromium firefox; do
     export INFORNO_BROWSER="$engine" SCREENSHOTS="$PWD/target/screenshots/$engine"
     python3 inforno_web/smoke.py
-    skip=; [ "$engine" = firefox ] && skip="--skip browser_folders"
+    skip=; [ "$engine" = firefox ] && skip="--skip browser_folders --skip browser_folio_search"
     cargo test --release --locked -p inforno_core --test web_roundtrip -- --include-ignored --test-threads=1 $skip
   done
 )
@@ -409,6 +409,11 @@ program would, and uses several tabs at once. Firefox can't open folders, so ski
 this test there. Try the real dialog by hand, and the question that the browser
 asks after a restart.
 
+`browser_folio_search` uses the same folder. It searches several Folios, writes in
+those that a result opens, takes the permission to the folder away, starts from an
+encrypted Folio, and uses the menu on a 360 px screen. A mark can count twice if a
+capital letter such as "D" cuts a piece out of it.
+
 The native tests pause an isolated writer after sync and before rename.
 They test a killed process, concurrent edits, Save As and cleanup while a
 writer is active. A process kill does not simulate power loss. The pause
@@ -438,7 +443,7 @@ their notes. Inspect the screenshots for wording, focus, layout and
 credential masking. The coordinates depend on the window manager and UI
 scale. Changes in layout can require updating the driver.
 
-Seven more tests run the same way. Use their names after `--test`, one at a
+Eight more tests run the same way. Use their names after `--test`, one at a
 time, because each needs the display to itself:
 
 - `chat_tree_ui` makes sub-chats, locks the Folio, moves one to the top level and
@@ -452,6 +457,8 @@ time, because each needs the display to itself:
   moves its file.
 - `folios_ui` uses the tab "Folios": plain, encrypted and damaged Folios, a new
   one, a second window, a folder that disappears, and a Realm.
+- `folio_search_ui` searches several Folios, opens results in them, also beside the
+  results, and checks that nothing found in an encrypted Folio leaves it.
 - `one_click_ui` unlocks with one click, holds Enter after Lock, changes the
   access code and forgets it while saving fails. It needs storage that works:
   the Vaultorno daemon, or systemd 256 or newer without it. The isolated

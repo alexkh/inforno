@@ -78,6 +78,7 @@ make xwin       # MSVC, through cargo-xwin
 - **`chat_tree.rs`**: the chat list as a tree, the same in both apps: which rows are shown (`tree_rows`), folding, the path of a chat, "Move to…" and the remark next to Delete. Each app draws its own rows. Folding is never saved, and opening a chat unfolds the way to it
 - **`panes.rs`**: the `egui_tiles` layout and floating panes
 - **`search.rs`**: the search field and the results tab, the same in both apps. What's typed is in `ChatView::search_query`, so it goes with the Folio when that is closed or locked
+- **`reach.rs`**: which Folios a search looks through (`Reach`), and what it found in each (`FolioSearch`). The open one is searched on its own connection. For the others the app gets an `Errand`, reads them with `Look` and reports with `ChatView::search_answer`. A result in another Folio is left for the app (`take_clicked`), which opens it between `carry_searches` and `go_on`. Never say which Folio was skipped, and never take along what was found in an encrypted one
 - **`score.rs`**, **`search_highlight.rs`**, **`split_button.rs`**
 
 Neither crate may depend on Realms, FUSE, vaultorno, tokio, ollama-rs or openrouter-rs.
@@ -233,6 +234,7 @@ Neither crate may depend on Realms, FUSE, vaultorno, tokio, ollama-rs or openrou
 - Neither changes, moves or removes the old file (`save_folio.rs`). `protected::copy_plain` copies a plain Folio from disk to disk on a thread, through a temporary file beside the new one. Never `fs::rename` (it fails between drives) or `fs::copy` (it empties a file that is copied onto itself)
 - `watch.rs`: shows what another window wrote to the same plain Folio (`db::watch::Watch`, `ChatView::reload_changed`, which keeps unsaved text), and a banner when the file was replaced, moved or deleted
 - `folios_panel.rs`: the tab "Folios" of the side panel. The folders and recent Folios are in `<data_dir>/folio_list.json` (`db::shelf`), not in eframe's storage, which two windows overwrite. It only lists names: never open a Folio for it, and never mark encrypted ones
+- `folio_search.rs`: reads the Folios that a search looks through and that aren't open, on a thread and read-only (`db::shelf::look_into`)
 - Names that Inforno makes up come from `inforno_folio::names`, never those a person types
 - Also `Clear` (Clear Folio), `Attach` (files for the prompt), `ExportChat` (Markdown), `ExportNotebook` (`.ron`), and `OpenEditor` / `OpenMerge` with their `...Right` variants for the right pane
 - `SavePlainCopy` and `SaveEncryptedCopy` (`protect.rs`). With an `.rne` open, `SaveEncryptedCopy` is "Save a copy with new keys". For an unlocked `.rne`, `SaveAs`, `SaveCopy` and `Clear` work on the in-memory Folio instead of the file

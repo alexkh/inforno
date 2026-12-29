@@ -20,8 +20,8 @@ code = (folder / "code.txt").read_text()
 errors, encryption = [], []
 # Fixed places on the canvas. FIRST is the first result on a wide screen. On a
 # phone, the tab "Chats" opens the list with the search field.
-FIELD, BUTTON, FIRST = (85, 131), (186, 131), (255, 194)
-PHONE_FIELD, PHONE_BUTTON = (85, 167), (281, 167)
+FIELD, BUTTON, FIRST = (85, 131), (156, 131), (255, 194)
+PHONE_FIELD, PHONE_BUTTON = (85, 167), (251, 167)
 
 PIXELS = """async png => {
     const bytes = Uint8Array.from(atob(png), c => c.charCodeAt(0));

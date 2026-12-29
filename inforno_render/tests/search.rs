@@ -1,13 +1,20 @@
 //! Searching through the real search field, results tab and chat view, without
-//! a window: texts are found in what egui paints, and clicked.
+//! a window: texts are found in what egui paints, and clicked. Further down, in
+//! several Folios: there the test lists them, looks into them and opens one, as
+//! an app does.
+
+use std::{collections::BTreeMap, path::{Path, PathBuf}, time::Duration};
 
 use egui::{Color32, Context, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, vec2};
 
 use inforno_folio::db::{add_msg, delete_chat, mk_chat, mk_msg, open_scratch_folio, set_chat_parent};
+use inforno_folio::image;
 use inforno_folio::types::{Chat, ChatMsg, MsgRole};
 use inforno_render::host::ChatHost;
+use inforno_render::reach::{Answer, Errand, Look, Place};
 use inforno_render::search::search_field;
 use inforno_render::view::ChatView;
+use rusqlite::Connection;
 
 #[derive(Default)]
 struct Plain {
@@ -72,10 +79,15 @@ impl App {
         };
         let (view, host) = (&mut self.view, &mut self.host);
         let out = self.ctx.run_ui(input, |ui| {
-            egui::Panel::left("side").exact_size(218.0).show(ui, |ui| search_field(ui, view).unwrap());
+            egui::Panel::left("side").default_size(218.0).show(ui, |ui| {
+                ui.take_available_width(); // as the list of chats does
+                search_field(ui, view).unwrap();
+            });
             view.ui(ui, host, true);
         });
         self.shapes = out.shapes;
+        let side = egui::PanelState::load(&self.ctx, egui::Id::new("side")).map(|panel| panel.outer_rect.width());
+        assert!(side.is_none_or(|width| width < 219.0), "the panel grows: {side:?}");
     }
 
     fn settle(&mut self) {
@@ -278,4 +290,273 @@ fn a_search_that_fails_says_so_once() {
     app.view.db_conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE rno_msg_map").unwrap();
     app.key(Key::Enter, Modifiers::NONE);
     assert_eq!(app.host.errors.len(), 1, "{:?}", app.host.errors);
+}
+
+fn folio(chats: &[(&str, &str)]) -> Connection {
+    let conn = open_scratch_folio().unwrap();
+    for (title, text) in chats {
+        let mut chat = Chat { title: title.to_string(), ..Default::default() };
+        mk_chat(&conn, &mut chat).unwrap();
+        let mut note = ChatMsg { msg_role: MsgRole::Cell, content: text.to_string(), ..Default::default() };
+        mk_msg(&conn, &mut note).unwrap();
+        let talkers: Vec<i64> = chat.talkers.iter().map(|t| t.id).collect();
+        add_msg(&conn, chat.id, note.id, &talkers).unwrap();
+    }
+    conn
+}
+
+fn chat_id(conn: &Connection, title: &str) -> i64 {
+    conn.query_row("SELECT id FROM rno_chat WHERE title = ?1", [title], |r| r.get(0)).unwrap()
+}
+
+/// The app's Folios, `None` for one that is locked.
+struct Shelf {
+    folios: BTreeMap<PathBuf, Option<Connection>>,
+    listed: Vec<Place>,
+    /// The arrow of a result was clicked.
+    right: bool,
+}
+
+impl Shelf {
+    fn new() -> Self {
+        let trips = folio(&[("Trips", "nothing here"), ("Riga", "a needle in Riga")]);
+        set_chat_parent(&trips, chat_id(&trips, "Riga"), Some(chat_id(&trips, "Trips"))).unwrap();
+        let folios: BTreeMap<PathBuf, Option<Connection>> = [
+            ("/a/open.rno", Some(folio(&[("Here", "the first needle"), ("Other", "hay")]))),
+            ("/a/trips.rno", Some(trips)),
+            ("/b/secret.rne", None),
+            ("/b/work.rno", Some(folio(&[("Tasks", "find the NEEDLE"), ("Needles", "title")]))),
+        ].into_iter().map(|(k, c)| (k.into(), c)).collect();
+        let listed = folios.keys().map(|key| Place {
+            key: key.clone(),
+            name: key.file_stem().unwrap().to_string_lossy().into(),
+            group: key.parent().unwrap().file_name().unwrap().to_string_lossy().into(),
+        }).collect();
+        Self { folios, listed, right: false }
+    }
+
+    fn view(&mut self, key: &str) -> ChatView {
+        let (mut view, error) = ChatView::new(image::snapshot(self.folios.get_mut(Path::new(key)).unwrap().as_mut().unwrap()).unwrap());
+        assert_eq!(error, None);
+        view.reach.here = self.listed.iter().find(|p| p.key == Path::new(key)).unwrap().clone();
+        view
+    }
+
+    fn open(&mut self, key: &str) -> App {
+        let (mut app, _) = App::new(&[]);
+        app.view = self.view(key);
+        app.settle();
+        app
+    }
+
+    /// What an app does between frames.
+    fn serve(&self, app: &mut App) -> Vec<Errand> {
+        app.view.reach.listed = app.view.reach.listing.then(|| self.listed.clone());
+        let mut done = Vec::new();
+        while let Some(errand) = app.view.reach.next_errand() {
+            for key in &errand.places {
+                let answer = match &self.folios[key] {
+                    None => Answer::Skipped,
+                    Some(conn) => {
+                        let mut look = Look::new(conn, &errand.query).unwrap();
+                        while look.step(conn, Duration::MAX).unwrap() {}
+                        Answer::Found { hits: look.hits(), done: true }
+                    }
+                };
+                app.view.search_answer(errand.search, key, answer);
+            }
+            done.push(errand);
+        }
+        app.settle();
+        done
+    }
+
+    fn menu(&self, app: &mut App) {
+        app.click("▼");
+        self.serve(app);
+    }
+
+    fn search(&self, app: &mut App, text: &str) -> Vec<Errand> {
+        app.search(text);
+        self.serve(app)
+    }
+
+    /// Clicks a result in another Folio and opens it, as an app does.
+    fn follow(&mut self, app: &mut App, result: &str, encrypted: bool) -> bool {
+        app.click(result);
+        let mut target = app.view.reach.take_clicked().expect("a result in another Folio");
+        target.right = self.right;
+        let mut view = self.view(target.key.to_str().unwrap());
+        let found = view.go_on(app.view.carry_searches(target, encrypted));
+        app.view = view;
+        app.settle();
+        found
+    }
+}
+
+fn count(app: &App, text: &str) -> usize {
+    app.texts().iter().filter(|(t, _)| t == text).count()
+}
+
+#[test]
+fn only_the_open_folio_is_searched_at_first() {
+    let mut shelf = Shelf::new();
+    let mut app = shelf.open("/a/open.rno");
+    assert!(shelf.search(&mut app, "needle").is_empty(), "the app has nothing to look for");
+    assert!(app.shows("the first needle"));
+    assert!(!app.shows("open") && !app.shows("In Folios"), "no names are needed");
+}
+
+#[test]
+fn folios_and_folders_are_chosen_in_the_menu() {
+    let mut shelf = Shelf::new();
+    let mut app = shelf.open("/a/open.rno");
+    shelf.menu(&mut app);
+    for shown in ["This Folio", "a", "trips", "b", "secret", "work"] {
+        assert_eq!(count(&app, shown), 1, "{shown}");
+    }
+    assert_eq!(count(&app, "open"), 0, "it is there as this Folio already");
+    app.click("trips");
+    assert!(app.shows("In Folios: 2"), "the menu stays open for more");
+    app.click("b"); // the whole folder
+    assert!(app.shows("In Folios: 4"));
+    app.click("work");
+    assert!(app.shows("In Folios: 3"));
+    app.click("This Folio");
+    assert!(app.shows("In Folios: 2"), "the open one can be left out");
+    app.click("Only this Folio");
+    assert!(!app.shows("In Folios"));
+    app.click("This Folio");
+    assert!(!app.shows("In Folios"), "nowhere at all isn't possible");
+    app.click("All");
+    assert!(app.shows("In Folios: 4"));
+    let errands = shelf.search(&mut app, "needle");
+    let places: Vec<_> = errands[0].places.iter().map(|p| p.to_str().unwrap()).collect();
+    assert_eq!(places, ["/a/trips.rno", "/b/secret.rne", "/b/work.rno"], "as they are listed");
+}
+
+fn everywhere(shelf: &mut Shelf, key: &str) -> App {
+    let mut app = shelf.open(key);
+    shelf.menu(&mut app);
+    app.click("All");
+    shelf.search(&mut app, "needle");
+    app
+}
+
+#[test]
+fn results_are_grouped_and_nothing_says_which_folio_was_skipped() {
+    let mut shelf = Shelf::new();
+    let app = everywhere(&mut shelf, "/a/open.rno");
+    for shown in ["open", "Here", "trips", "Trips", "Riga", "work", "Tasks", "Needles"] {
+        assert!(count(&app, shown) >= 1, "{shown}: {:?}", app.texts());
+    }
+    assert!(app.shows("Folios that couldn't be searched: 1"));
+    assert!(!app.shows("secret") && !app.shows("Searching…"));
+    let y = |text: &str| app.texts().iter().find(|(t, _)| t == text).unwrap().1.y;
+    assert!(y("Here") < y("Riga") && y("Riga") < y("Tasks"));
+}
+
+#[test]
+fn a_result_in_another_folio_opens_it_and_the_results_stay() {
+    let mut shelf = Shelf::new();
+    let mut app = everywhere(&mut shelf, "/a/open.rno");
+    assert!(shelf.follow(&mut app, "Riga", false));
+    let riga = chat_id(&app.view.db_conn, "Riga");
+    assert_eq!((app.view.active_chat_id, app.marks()), (Some(riga), 1));
+    assert_eq!(app.view.search_query, "needle");
+    assert!(app.shows("🔍 Search: needle"), "the results have a tab still");
+    assert!(app.shows("In Folios: 4"), "the choice stays");
+    assert_eq!(app.view.open_chats.len(), 1, "no other chat was opened");
+    assert!(shelf.serve(&mut app).is_empty(), "nothing is looked for twice");
+
+    // From there into a third one, and back into the first.
+    app.click("  🔍 Search: needle ✖");
+    assert!(shelf.follow(&mut app, "Tasks", false));
+    app.click("  🔍 Search: needle ✖");
+    app.click("Tasks");
+    assert!(app.view.reach.take_clicked().is_none(), "it is open");
+    app.click("  🔍 Search: needle ✖");
+    assert!(shelf.follow(&mut app, "Here", false));
+    assert_eq!(app.marks(), 1);
+}
+
+#[test]
+fn a_result_opens_beside_the_results_once() {
+    let mut shelf = Shelf::new();
+    shelf.right = true;
+    for (result, first) in [("Tasks", false), ("Needles", true)] {
+        let mut app = everywhere(&mut shelf, "/a/open.rno");
+        assert!(shelf.follow(&mut app, result, false));
+        let id = chat_id(&app.view.db_conn, result);
+        assert_eq!(app.view.db_chats[0].id == id, first, "it is what the Folio would show anyway");
+        app.view.update_tile_labels();
+        assert_eq!(app.view.chat_locations[&id].len(), 1);
+        assert!(app.shows("Search results for “needle”") && app.view.active_chat_id == Some(id));
+    }
+}
+
+#[test]
+fn an_unfinished_search_goes_on_after_opening_a_result() {
+    let mut shelf = Shelf::new();
+    let mut app = shelf.open("/a/open.rno");
+    shelf.menu(&mut app);
+    app.click("All");
+    app.search("needle");
+    let errand = app.view.reach.next_errand().unwrap();
+    let conn = shelf.folios[Path::new("/a/trips.rno")].as_ref().unwrap();
+    let mut look = Look::new(conn, "needle").unwrap();
+    look.step(conn, Duration::MAX).unwrap();
+    app.view.search_answer(errand.search, &errand.places[0], Answer::Found { hits: look.hits(), done: true });
+    app.settle();
+    assert!(app.shows("Searching…"));
+    shelf.follow(&mut app, "Riga", false);
+    assert!(!app.view.search_answer(errand.search, &errand.places[1], Answer::Skipped), "the old one ends");
+    let again = shelf.serve(&mut app);
+    assert_eq!(again[0].places, errand.places[1..], "only what is missing");
+    app.click("  🔍 Search: needle ✖");
+    assert!(app.shows("Tasks") && app.shows("Folios that couldn't be searched: 1") && !app.shows("Searching…"));
+}
+
+#[test]
+fn nothing_found_in_an_encrypted_folio_leaves_it() {
+    let mut shelf = Shelf::new();
+    let mut app = everywhere(&mut shelf, "/a/open.rno"); // as if this one were encrypted
+    shelf.follow(&mut app, "Riga", true);
+    app.click("  🔍 Search: needle ✖");
+    assert!(app.shows("Tasks") && app.shows("trips"));
+    for secret in ["Here", "the first needle", "open"] {
+        assert_eq!(count(&app, secret), 0, "{secret}");
+    }
+    assert!(app.shows("Folios that couldn't be searched: 2"));
+}
+
+#[test]
+fn a_chat_that_is_gone_says_so() {
+    let mut shelf = Shelf::new();
+    let mut app = everywhere(&mut shelf, "/a/open.rno");
+    let work = shelf.folios[Path::new("/b/work.rno")].as_ref().unwrap();
+    delete_chat(work, chat_id(work, "Tasks")).unwrap();
+    assert!(!shelf.follow(&mut app, "Tasks", false));
+    // Deleting a chat of the open Folio removes it from the results too.
+    app.click("  🔍 Search: needle ✖");
+    let report = delete_chat(&app.view.db_conn, chat_id(&app.view.db_conn, "Needles")).unwrap();
+    app.view.forget_deleted_chats(&report.chats);
+    app.settle();
+    assert!(count(&app, "Needles") == 0 && app.shows("Riga"));
+    assert!(app.host.errors.is_empty());
+    app.click("Tasks");
+    assert_eq!(app.host.errors, ["This chat isn't there any more."]);
+}
+
+#[test]
+fn the_menu_fits_on_a_phone() {
+    let mut shelf = Shelf::new();
+    shelf.listed[3].name = "A very long name of a Folio that doesn't fit on a phone's screen at all".into();
+    let mut app = shelf.open("/a/open.rno");
+    app.size = vec2(360.0, 640.0);
+    shelf.menu(&mut app);
+    let (_, pos) = app.texts().into_iter().find(|(t, _)| t.starts_with("A very long")).unwrap();
+    assert!(pos.x < 220.0, "its middle is at {pos:?}");
+    app.click("All");
+    assert!(app.shows("In Folios: 4"));
 }
