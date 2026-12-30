@@ -229,16 +229,28 @@ everything before the signature. Each entry:
 | Active members | 256 | 64 |
 | Access block | 1 MiB | – |
 | Records in the saves block | 512 | 512 |
-| Contents | 64-bit length | Desktop: no fixed limit. Web: see below |
+| Contents | 64-bit length | No fixed limit. For the Web, see below |
 
 The access block has 652 bytes for one person, 4.2 KiB for 10 members and 26 KiB
 for 64, with short names. That is about 0.4 KiB per member.
 
 **On the Web,** a Folio is in memory several times: in the app, in the encryption
 worker and on the way between them. The worker alone needs about 3 times its size,
-and the whole tab reached 9 to 10 times in the measurement of section 4. Desktop
-browsers managed 512 MiB. Phones end a tab much earlier. Today's limit is 64 MiB. The
-proposal is **128 MiB, not decided yet:** it needs a measurement on a phone.
+and the whole tab reached 9 to 10 times in the measurement of section 4. Chromium on a
+computer managed 512 MiB. A phone may end the tab much earlier, and every phone is
+different. So there is **no fixed limit.** Instead, for plain Folios too:
+
+- Inforno tries to open every Folio. The only bound is technical: a browser module can
+  use at most 4 GiB. So the Web gives the codec 1 GiB as the largest image.
+- **A phone often doesn't report that memory ran out. It just ends the tab.** So before
+  Inforno opens a Folio, it stores a note about that in the browser, and removes it once
+  the Folio is open. If the note is still there at the next start, Inforno doesn't open
+  this Folio by itself, because that could end the tab every time. It says that the Folio
+  may be too large for this device, with a button to try again. A note of another tab that
+  is still opening its Folio doesn't count.
+- Saving is never refused because a Folio has grown. If the browser reports that memory
+  ran out, the text stays open and the app says so.
+- A Folio can still grow until saving ends the tab. Autosave keeps that loss small.
 
 ### 3.4 Saves block
 
@@ -871,6 +883,7 @@ alone and shares no code with the crate.
   creating and opening. (2) Saving, records, and what a device remembers. (3) Members
   and new keys. (4) An independent reader in Python, and measurements in the browser.
 - **C. Desktop and Web open and save** `.rni` with one member. `inforno_rne` is deleted.
+  The Web's limit of 64 MiB goes, for plain Folios too, and the note of 3.3 comes.
 - **D. Members,** then one-click unlock and "Remember on this device".
 - **Outside review,** before RC1.
 - Later: collections, secrets, history, `autorno`.
@@ -898,10 +911,7 @@ alone and shares no code with the crate.
 12. After new keys, the list of saves starts from zero (5.4).
 13. Lists that root changed on two devices are combined in stage D, not by the codec
     (5.5).
-
-**For Alex to decide**
-
-1. The largest Folio on the Web (3.3), after a measurement on a phone.
+14. No fixed limit for the size of a Folio, on the Web either (3.3).
 
 **For an outside reviewer**
 
