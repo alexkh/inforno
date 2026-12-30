@@ -582,8 +582,15 @@ No app uses it yet. Its tests need no Python:
 cargo test --release --locked -p inforno_rni
 ~~~
 
-The test vectors come from a script that shares no code with the crate. Run it only
-after the format changes. It needs argon2-cffi, PyNaCl and zstandard:
+An independent script checks the crate against the format. They share no code. It needs
+argon2-cffi, PyNaCl and zstandard. After changes to the crate, let it open what the
+crate writes. The codes in there are new each time and used for nothing else:
+
+~~~sh
+cargo run --release --locked -p inforno_rni --example interop | python3 inforno_rni/tests/vector.py read
+~~~
+
+It also makes the test vectors. Do that only after the format changes:
 
 ~~~sh
 python3 inforno_rni/tests/vector.py > inforno_rni/tests/vector.hex

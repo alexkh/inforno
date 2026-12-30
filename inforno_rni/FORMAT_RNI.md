@@ -1,8 +1,9 @@
 # The .rni container
 
-Alex has approved this design. Stage B writes the codec, in this folder. It
+Alex has approved this design. The codec in this folder is complete (stage B). It
 creates, opens and saves every container described here, changes its members, and
-compares a file with what a device remembers. No app uses it yet. Someone outside
+compares a file with what a device remembers. An independent reader in Python agrees
+with it. No app uses it yet. Someone outside
 the project reviews the format before RC1, and that may still change details. Until
 stage C, the apps use `.rne`, described in `inforno_rne/FORMAT.md`.
 
@@ -228,10 +229,16 @@ everything before the signature. Each entry:
 | Active members | 256 | 64 |
 | Access block | 1 MiB | – |
 | Records in the saves block | 512 | 512 |
-| Contents | 64-bit length | No fixed limit |
+| Contents | 64-bit length | Desktop: no fixed limit. Web: see below |
 
 The access block has 652 bytes for one person, 4.2 KiB for 10 members and 26 KiB
 for 64, with short names. That is about 0.4 KiB per member.
+
+**On the Web,** a Folio is in memory several times: in the app, in the encryption
+worker and on the way between them. The worker alone needs about 3 times its size,
+and the whole tab reached 9 to 10 times in the measurement of section 4. Desktop
+browsers managed 512 MiB. Phones end a tab much earlier. Today's limit is 64 MiB. The
+proposal is **128 MiB, not decided yet:** it needs a measurement on a phone.
 
 ### 3.4 Saves block
 
@@ -344,10 +351,23 @@ The order matters. Everything slow or large comes after the cheap checks.
 10. Compare with what the device remembers (section 6). This never prevents
     reading, and it needs the records, so it comes last.
 
-Measured here on two cores: Argon2id 0.15 s, checking 512 signatures 21 ms,
-fingerprint of 64 MiB 0.10 s, encrypting 64 MiB in blocks 0.06 s. The browser
-will be slower and is measured in stage B. If the signatures take too long
-there, a device may skip records it has already checked.
+Measured in December 2026 on one computer with two cores. The browser is Chromium
+159, with the module built for size, as Inforno Web builds it. The large Folios were
+mostly noise, like pictures, which compresses badly. Times are for the whole step in
+the worker, with copying.
+
+| | Native | Browser | Memory of the worker |
+|---|---|---|---|
+| Argon2id, once | 0.09 s | 0.12 s | 65 MiB |
+| Checking 512 signatures | 23 ms | 60 ms | – |
+| Folio of 1 MiB, text: save, open | 6 ms, 2 ms | 10 ms, 7 ms | – |
+| 64 MiB: save, open | 0.26 s, 0.20 s | 0.74 s, 0.70 s | 193 MiB |
+| 128 MiB: save, open | 0.52 s, 0.41 s | 1.5 s, 1.4 s | 385 MiB |
+| 256 MiB: save, open | 1.0 s, 0.80 s | 3.0 s, 2.8 s | 754 MiB |
+| 512 MiB: save, open | 2.1 s, 1.7 s | 6.0 s, 5.7 s | 1.5 GiB |
+
+So every record is checked at each opening, and no device has to skip any. A phone is
+slower and hasn't been measured yet.
 
 ## 5 Changing members
 
@@ -426,7 +446,8 @@ There are two cases, and the app must keep them apart:
 **After new keys, everything starts anew:** list number 1, no former members, new
 member IDs, and no earlier saves, because their signatures belong to the old container
 ID. The old file still has the old list of saves. Names and roles stay. Argon2id runs
-once for each member.
+once for each member. For 64 members that is about 8 seconds in the browser of section 4,
+and longer on a phone.
 
 If root is the only member, new keys cost nothing extra and are written in
 place. In a shared file they mean that everyone gets a new code. Changing root
@@ -697,9 +718,15 @@ Folio or chat, for 90 days or forever.
 - `ed25519-dalek` before 2.0 had a flaw (RUSTSEC-2022-0093) that could reveal a
   private key if someone passed the wrong public key. Since 2.0 that isn't
   possible in the normal interface. We always derive the public key ourselves.
-- **Size on the Web:** about 14 KB more download for the encryption module
-  (compressed, measured with a small test module). With the option `fast` it
-  would be 49 KB, so I'd leave that off.
+- **Size on the Web:** the encryption module is only downloaded for encrypted Folios.
+  Compressed with gzip it has 174 KB for `.rne`. With the same functions for `.rni` it
+  has 217 KB, and 223 KB with those for members. So it grows by 43 to 50 KB. An earlier
+  estimate of 14 KB, from a small test module, was too low. Most of the growth is the
+  arithmetic for signatures, and SHA-512.
+- Built for speed instead of size (`opt-level = 3`), the module has 272 KB. Large
+  Folios are then saved and opened about 35 to 40 % faster, and Argon2id hardly at all.
+  Stage C can decide that. The option `fast` of `ed25519-dalek` stays off, because
+  signatures are fast enough.
 
 **Not needed now: encryption for public keys.** It is needed later for sealed
 messages to services, bundles for other machines, and a recovery key per Realm.
@@ -776,9 +803,8 @@ The Web uses the same texts with «фолио» instead of «Фолиант»: �
 
 ## 12 Tests
 
-A throwaway model in Python (libsodium, libargon2) of the layout above passes 29
-checks. It isn't part of the repository. In stage B it becomes the independent
-reader.
+Before the codec there was a throwaway model in Python (libsodium, libargon2) of the
+layout above. It passes 29 checks and isn't part of the repository.
 
 | Required test | In the model |
 |---|---|
@@ -797,8 +823,20 @@ Your second test can't hold for *every* member, only for devices that have seen
 the removal. I'd word it that way. The test that version 1 files still open and
 save is dropped together with `.rne`.
 
-**In the crate.** `tests/vector.py` is written from this document alone and makes
-`tests/vector.hex`. So far the crate has tests for:
+**An independent writer and reader.** `tests/vector.py` is written from this document
+alone and shares no code with the crate.
+
+- It makes `tests/vector.hex`, which the crate must open.
+- It opens 14 containers that the crate writes with `examples/interop.rs`: a new one,
+  after every kind of change of members, with contents of one to four blocks, and with
+  511 to 514 sittings. It follows section 4 up to the SQLite marker, and compares the
+  image, the list, everyone's role and what a device would remember. Codes that were
+  replaced must not open anything.
+- It refuses these containers after a changed bit or a cut, at some 200 places in each.
+- 14 errors planted in the crate, such as another label or a wrong order of bytes, were
+  all noticed by the reader.
+
+**In the crate** there are tests for:
 
 | Test | Result |
 |---|---|
@@ -829,9 +867,9 @@ save is dropped together with `.rne`.
 
 ## 13 Stages
 
-- **B. Codec:** the crate `inforno_rni`, beside `inforno_rne`. (1) Layout, creating
-  and opening. (2) Saving, records, and what a device remembers. (3) Members and new
-  keys. (4) An independent reader in Python, and measurements in the browser.
+- **B. Codec** (done): the crate `inforno_rni`, beside `inforno_rne`. (1) Layout,
+  creating and opening. (2) Saving, records, and what a device remembers. (3) Members
+  and new keys. (4) An independent reader in Python, and measurements in the browser.
 - **C. Desktop and Web open and save** `.rni` with one member. `inforno_rne` is deleted.
 - **D. Members,** then one-click unlock and "Remember on this device".
 - **Outside review,** before RC1.
@@ -860,6 +898,10 @@ save is dropped together with `.rne`.
 12. After new keys, the list of saves starts from zero (5.4).
 13. Lists that root changed on two devices are combined in stage D, not by the codec
     (5.5).
+
+**For Alex to decide**
+
+1. The largest Folio on the Web (3.3), after a measurement on a phone.
 
 **For an outside reviewer**
 
