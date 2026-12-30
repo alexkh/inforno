@@ -86,8 +86,8 @@ RC1, see below.
      the code. The results stay when a result opens another Folio, except those
      from an encrypted one.
 5. **`.rni` in Desktop and Web.** First the codec (begun: it creates, opens and saves
-   containers, and no app uses it yet), then opening and saving with
-   one member, then managing members. `.rne` goes away without conversion.
+   containers and changes their members, and no app uses it yet), then opening and
+   saving with one member, then managing members. `.rne` goes away without conversion.
 6. **Discreet display.** Remove locks and "encrypted" badges from lists, tabs and
    titles, so that screenshots don't show where secrets are. The details of a
    file and the send dialog still say it.

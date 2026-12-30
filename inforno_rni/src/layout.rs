@@ -19,6 +19,8 @@ pub(crate) const SAVES: usize = SEALED + 2;
 pub(crate) const MAX_ACCESS: usize = 1 << 20;
 pub(crate) const MAX_SLOTS: usize = 1024;
 pub(crate) const MAX_MEMBERS: usize = 256;
+/// Active members that Inforno makes. It reads up to `MAX_MEMBERS`.
+pub const MAX_ACTIVE: usize = 64;
 pub(crate) const MAX_FORMER: usize = 1024;
 pub(crate) const MAX_NAME: usize = 200;
 /// Sittings that a container remembers.
@@ -45,6 +47,11 @@ impl Start {
         bytes[8..24].copy_from_slice(&id);
         bytes[24..].copy_from_slice(&salt);
         Self(bytes)
+    }
+
+    /// `inspect` or `new` made sure that it is one of the two.
+    pub fn kind(&self) -> Kind {
+        if self.0[5] == Kind::Collection as u8 { Kind::Collection } else { Kind::Folio }
     }
 
     pub fn id(&self) -> [u8; 16] {
@@ -120,8 +127,9 @@ fn take_u32(rest: &mut &[u8]) -> Result<u32> {
     Ok(u32::from_le_bytes(array(take(rest, 4)?)))
 }
 
-/// A slot of a kind that this version knows.
-pub(crate) struct Slot<'a>(pub &'a [u8; SLOT]);
+/// One slot, whole. Those of an unknown kind have other lengths, and only
+/// their kind and member tag mean anything here.
+pub(crate) struct Slot<'a>(pub &'a [u8]);
 
 impl<'a> Slot<'a> {
     pub const CODE: u8 = 1;
@@ -131,6 +139,12 @@ impl<'a> Slot<'a> {
         self.0[0]
     }
 
+    /// Whose slot it is. Every kind has this.
+    pub fn tag(&self) -> &'a [u8] {
+        &self.0[8..24]
+    }
+
+    /// Only in the kinds that this version knows.
     pub fn locator(&self) -> &'a [u8] {
         &self.0[24..56]
     }
@@ -141,8 +155,11 @@ pub(crate) struct Access<'a> {
     pub list_number: u32,
     /// `P8` in the format: list number and counts.
     pub head: &'a [u8],
+    /// All of them, unknown kinds too.
     pub slots: Vec<Slot<'a>>,
     pub entries: &'a [[u8; ENTRY]],
+    /// The sealed root store.
+    pub store: &'a [u8],
     /// `P` in the format: everything that root signs besides the list.
     pub signed: &'a [u8],
     pub list: &'a [u8],
@@ -172,20 +189,23 @@ impl<'a> Access<'a> {
                 if start[1..4] != [0; 3] {
                     return Err(Error::Damaged);
                 }
-                slots.push(Slot(bytes.try_into().map_err(|_| Error::Size)?));
+                if length != SLOT {
+                    return Err(Error::Size);
+                }
             }
+            slots.push(Slot(bytes));
         }
         let (entries, _) = take(rest, members * ENTRY)?.as_chunks();
         // The root store has 48 bytes for each member except root.
         if take_u32(rest)? as usize != SEALED + 48 * (members - 1) {
             return Err(Error::Size);
         }
-        take(rest, SEALED + 48 * (members - 1))?;
+        let store = take(rest, SEALED + 48 * (members - 1))?;
         let signed = &block[..block.len() - rest.len()];
         if take_u32(rest)? as usize != rest.len() {
             return Err(Error::Size);
         }
-        Ok(Self { list_number, head, slots, entries, signed, list: rest })
+        Ok(Self { list_number, head, slots, entries, store, signed, list: rest })
     }
 }
 

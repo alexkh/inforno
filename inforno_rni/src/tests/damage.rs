@@ -108,6 +108,15 @@ fn counts_and_slot_lengths_at_their_limits() {
     for (slots, members) in [(&[24; 1025][..], 1), (&[24], 257), (&[], 1), (&[24], 0), (&[16], 1), (&[25], 1), (&[4104], 1)] {
         assert_eq!(Access::walk(&hollow(slots, members)).err(), Some(Error::Size), "{} {members}", slots.len());
     }
+    // The kinds that this version knows have one length, even if everything
+    // else in the block fits another one.
+    for kind in [1, 2, 3] {
+        for length in [24, 120, 128, 136] {
+            let mut block = hollow(&[length], 1);
+            block[8] = kind;
+            assert_eq!(Access::walk(&block).is_ok(), length == 128 || kind == 3, "{kind} {length}");
+        }
+    }
 }
 
 #[test]
@@ -115,7 +124,7 @@ fn lies_in_the_access_block_are_refused_before_argon2() {
     let file = vector("many");
     let block = &file[START..START + inspect(&file, file.len() as u64).unwrap().access];
     let good = Access::walk(block).unwrap();
-    assert_eq!((good.list_number, good.slots.len(), good.entries.len()), (2, 4, 3));
+    assert_eq!((good.list_number, good.slots.len(), good.entries.len()), (2, 5, 3));
     let with = |at: usize, bytes: &[u8]| {
         let mut bad = block.to_vec();
         bad[at..at + bytes.len()].copy_from_slice(bytes);

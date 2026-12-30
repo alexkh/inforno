@@ -174,10 +174,10 @@ fn a_reader_gets_no_editors_key() {
         let secret = fresh_key().unwrap();
         let key = public_key(&secret, &start);
         let member = Member { id: fresh().unwrap(), role, joined: 1, left: None, name: String::new(), key };
-        let slots = seal_slot(Unlock::Recovery(&secret), &secret, &start).unwrap();
+        let slots = vec![seal_slot(Unlock::Recovery(&secret), &secret, &start).unwrap()];
         Holder { member, secret, slots }
     });
-    let (block, data_key, _) = seal_access(&start, 1, &holders).unwrap();
+    let Sealed { block, data_key, .. } = seal_access(&start, 1, &holders, Vec::new()).unwrap();
     let access = Access::walk(&block).unwrap();
     let keys = [0, 1, 2].map(|n| {
         let (entry, Holder { member, secret, .. }) = (&access.entries[n], &holders[n]);

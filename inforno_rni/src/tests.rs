@@ -4,6 +4,7 @@ use std::{cell::Cell, collections::HashMap};
 
 mod damage;
 mod forged;
+mod members;
 mod saving;
 mod text;
 

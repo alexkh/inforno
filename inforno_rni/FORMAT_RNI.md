@@ -1,10 +1,10 @@
 # The .rni container
 
-Alex has approved this design. Stage B writes the codec, in this folder. So far it
-creates a container with one member, opens and saves every container described
-here, and compares a file with what a device remembers. No app uses it yet. Someone outside the project reviews the format before RC1,
-and that may still change details. Until stage C, the apps use `.rne`, described
-in `inforno_rne/FORMAT.md`.
+Alex has approved this design. Stage B writes the codec, in this folder. It
+creates, opens and saves every container described here, changes its members, and
+compares a file with what a device remembers. No app uses it yet. Someone outside
+the project reviews the format before RC1, and that may still change details. Until
+stage C, the apps use `.rne`, described in `inforno_rne/FORMAT.md`.
 
 **Contents:** 1 Overview · 2 What it protects · 3 Encrypted layout ·
 4 Opening · 5 Changing members · 6 What a device remembers · 7 Collections
@@ -170,6 +170,8 @@ starts with `rnikey1` instead of `rnekey1`.
   opening the file with a code.
 - Bytes 8..24 are the member tag in every kind, because root must find all slots
   of a member who leaves. Bytes 1..4 must be zero only in kinds 1 and 2.
+- When root changes the members, the slots of everyone who stays are copied byte for
+  byte, unknown kinds too. Slots with any other member tag are left out.
 
 **Entry.** Leads from a member secret to the keys of this version.
 
@@ -209,10 +211,15 @@ everything before the signature. Each entry:
 - As many entries are active as the access block has. No member ID comes twice.
 - Members joined and left at list numbers from 1 to the present one, and left
   later than they joined. The bytes after the last entry are root's signature.
-- Former members stay in the list as long as a save of theirs is in the saves
-  block, so that it can still be checked. At most 1,024.
+- **Former members** stay in the list only as long as a save of theirs is in the
+  saves block, so that it can still be checked. Whoever never saved isn't kept at
+  all. Only root can write the list, so when an old save drops out of the saves
+  block, its author stays until the next change of members. A program that opens the
+  file accepts that, up to 1,024 former members.
 - **Changing a role** ends the entry and starts a new one with a new member ID
   and the same member secret. The member keeps their code.
+- **Changing a name** keeps the member ID, so earlier saves show the new name.
+- The order of slots, entries and lines means nothing. Root need not come first.
 
 ### 3.3 Limits
 
@@ -350,8 +357,18 @@ writes one complete file. On Desktop that is `atomic_write` as today: a
 temporary file beside the original, sync, rename. On the Web it is one
 IndexedDB transaction. There is no moment with half a change.
 
-If an editor is removed or becomes a reader, root's program also seals all
-secrets (section 8) again with the new editors' key.
+The file with the change is also an ordinary save by root, and it has the whole
+contents, because they need the new data key.
+
+**Time passes between preparing and writing,** for example while a new code is on the
+screen, and autosave goes on. So the list of saves and the contents are taken when the
+file is written, not before. The change is made again, with the same code, if by then
+the member list is another one, or someone has saved for whom the prepared list has no
+entry. The second can happen when root removes an editor who had never saved. Without
+this check, nobody could open the file.
+
+Once there are secrets (section 8), and an editor is removed or becomes a reader,
+root's program also seals all of them again with the new editors' key.
 
 **In memory,** an unlocked Folio holds the member secret, data key, editors' key,
 access block and records, but no code. Root's session unseals the root store only
@@ -367,20 +384,31 @@ complete encrypted file.
 3. "Done" writes the file. Only then does the code work.
 4. Root passes on the code. The app says once that a chat keeps messages.
 
+A code that already opens this container is refused, here and wherever root replaces a
+code. Two slots with the same locator would lead to the wrong member, or an old code
+would go on working.
+
 ### 5.2 Remove a member
 
 1. Root presses "Remove" next to the name.
-2. Slot and entry disappear. The list keeps the name as a former member.
+2. Slots and entry disappear. If a save of theirs is in the saves block, the list
+   keeps them as a former member, only so that it can be checked (3.2). Otherwise they
+   disappear from the list at once, as readers usually do.
 3. The new data key is sealed for everyone who stays, using the root store.
 4. The file is written.
 
 Nobody else notices anything. Their codes and their saved codes keep working.
 
+So root can't look up in the file who once had access without ever changing anything.
+Someone like that has left nothing to check and nothing to merge.
+
 ### 5.3 Give a member a new code
 
 This is a real replacement: new member ID, new member secret, new code, and the
-old entry ends. So the old code opens nothing saved afterwards, even with an old
-copy. A member can't do this alone, because only root can sign the list.
+old entry ends, as in 5.2. So the old code opens nothing saved afterwards, even with an
+old copy. A member can't do this alone, because only root can sign the list.
+
+A new role or a new name needs no new code. Section 3.2 says what changes in the list.
 
 ### 5.4 Root's own code
 
@@ -388,11 +416,17 @@ There are two cases, and the app must keep them apart:
 
 - **Forgotten:** root opens the Folio with the recovery key and gets a new
   code. Only the slot is replaced. The old code stops working for new versions.
-- **Someone else may have seen it:** the first case is **not enough**. With the
-  old code and an old copy, that person has root's member secret and through the
-  root store everyone else's. Only **new keys** help: a new container ID, new
+  In the same way, root can replace **only a lost recovery key**.
+- **Someone else may have seen the code or the recovery key:** the first case is
+  **not enough**. With it and an old copy, that person has root's member secret and
+  through the root store everyone else's. Only **new keys** help: a new container ID, new
   secrets for everyone, a new code *and* a new recovery key, and new codes for
   all members.
+
+**After new keys, everything starts anew:** list number 1, no former members, new
+member IDs, and no earlier saves, because their signatures belong to the old container
+ID. The old file still has the old list of saves. Names and roles stay. Argon2id runs
+once for each member.
 
 If root is the only member, new keys cost nothing extra and are written in
 place. In a shared file they mean that everyone gets a new code. Changing root
@@ -406,9 +440,30 @@ works the same way.
 | **…while writing the temporary file** | Old file. The leftover is removed at the next opening, as today |
 | **…after the rename** | New file, complete |
 | **Someone saved in the meantime** | Conflict, nothing is written. Inforno reads the newer file and applies the change to *its* list |
-| **Root changes members on two devices at once,** through a sync service | Two files with the same list number but different lists. Whichever device has seen one refuses the other. Root is shown both. Suggested result: whoever was removed in either stays removed, whoever was added in either is added. Number = higher one plus 1 |
+| **Root changes members on two devices at once,** through a sync service | Two files with the same list number but different lists. Whichever device has seen one refuses the other. Root is shown both. Suggested result: whoever was removed in either stays removed, whoever was added in either is added. Number = higher one plus 1. The codec doesn't combine lists: that waits for stage D, where root sees both |
 | **A removed member still has the Folio open** | Their save finds a changed file and stops, as today. The new file doesn't open for them. They read: "Your access to this Folio has ended. Your unsaved text is still here." They can save a plain copy |
-| **Another member has it open** | Their session takes the new access block from the newer file, after checking root's signature, and gets the new data key. It never writes an older list. This replaces `adopt_slots` and `replaced` |
+| **Another member has it open** | Their session takes the new access block from the newer file, after checking root's signature, and gets the new data key (5.6). It never writes an older list. This replaces `adopt_slots` and `replaced` |
+| **Another member has it open, and root made new keys** | It is another container, so their session can't go on with it. They need their new code. Their unsaved text is still there |
+
+### 5.6 Going on with a newer file
+
+An open session has the member secret, so it can open a newer file without a code. It
+follows section 4 from step 1, without steps 3 and 4, and also requires:
+
+1. The same first 40 bytes. Otherwise it is another container.
+2. A list number that isn't lower, and with the same number the same fingerprint of the
+   list (section 6). Otherwise it is an older or a rival list.
+3. The same public signing key of root as before. Root never changes in a container.
+
+An error changes nothing in the session. If all is well, the sitting goes on with the
+new keys. The session ID stays, and the member ID may be a new one after a change of
+role. Missing saves are a separate question, which section 6 answers.
+
+**"Your access has ended"** means: the list number is higher, and there is no entry for
+this member. The member has no key for that file, so nobody can prove it to them.
+Anyone who can write to the folder can make a file that looks like this. So
+the app only says it, keeps the text, and never deletes anything because of it, such as
+a saved code or what the device remembers.
 
 ## 6 What a device remembers
 
@@ -735,8 +790,8 @@ reader.
 | Two people save at once; root changes the list on two devices | Noticed |
 | 372 changed bits; 700 truncated files; a claimed size of 1 EiB | Refused. The truncated and oversized files before Argon2id ran |
 | One Argon2id run per unlock, none with the recovery key | Passed |
-| A removed member still has the Folio open | **Not tested,** stage C |
-| Removal interrupted at every step | **Not tested,** stages C and D |
+| A removed member still has the Folio open | Not in the model. In the crate below, and in the apps in stage D |
+| Removal interrupted at every step | Not in the model. In the crate below, and in the apps in stages C and D |
 
 Your second test can't hold for *every* member, only for devices that have seen
 the removal. I'd word it that way. The test that version 1 files still open and
@@ -758,6 +813,19 @@ save is dropped together with `.rne`.
 | An old file put back; two people save at once | "Missing" on every device that saw the other version |
 | Autosave; the same list sealed again; a save dropped after 512 sittings | No false alarm |
 | An editor claims someone else's session to replace their save | "Missing" |
+| Add, remove, change role, name or code | Works. Everyone else's slots stay byte for byte the same |
+| A removed member with code, member secret and old data key; an old code after a new one | Open nothing newer |
+| A former editor who is now a reader signs a save with his old ID or list number | Refused |
+| Root's code or recovery key replaced alone | The other one still works. The secret from an old copy still fits, as 5.4 says |
+| New keys | Nothing from the old container opens the new one |
+| An editor or a reader changes members | Refused |
+| A session goes on with a newer file | Gets the new keys and role, without Argon2id |
+| An older list, a rival list, a file with another root | Refused, also by sessions that are open |
+| A removed member still has the Folio open | "Ended", and his session is unchanged. What he saves into an old copy is refused by whoever has seen the removal |
+| A removal is dropped, or its file cut off at any length | Everyone still opens the old file. Nobody opens the other or is told that access ended |
+| Autosave, or someone's first save, while root prepares a change | Nothing is lost, or the change must be made again |
+| 150 changes and saves in a row | The list always has exactly who it should |
+| 64 members, 1,024 slots, 1 MiB, the last list number | Refused beyond that |
 
 ## 13 Stages
 
@@ -786,6 +854,12 @@ save is dropped together with `.rne`.
 8. A list of fewer than 512 saves must begin with the first one (3.4).
 9. Devices accept a later save of the same sitting, and compare the part of the list
    that root signs (section 6).
+10. Whoever leaves without a save in the file disappears from the list at once (3.2).
+11. Root may replace only a lost recovery key, with the same warning as for the code
+    (5.4).
+12. After new keys, the list of saves starts from zero (5.4).
+13. Lists that root changed on two devices are combined in stage D, not by the codec
+    (5.5).
 
 **For an outside reviewer**
 

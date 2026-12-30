@@ -1,11 +1,11 @@
 //! Saving, the list of saves, and what a device remembers.
 use super::{forged::{alter, build, contents_of}, *};
 
-fn reopened(file: &[u8], as_member: &Session) -> Session {
+pub(super) fn reopened(file: &[u8], as_member: &Session) -> Session {
     reopen(file, as_member).unwrap().0
 }
 
-fn numbers(session: &Session) -> Vec<u64> {
+pub(super) fn numbers(session: &Session) -> Vec<u64> {
     session.saves().iter().map(Record::number).collect()
 }
 
@@ -18,7 +18,7 @@ fn new_container() -> (Session, Vec<u8>) {
 }
 
 /// Alex, Boris and Vera, each on a device of their own, and their file.
-fn three() -> (Vec<u8>, [Session; 3]) {
+pub(super) fn three() -> (Vec<u8>, [Session; 3]) {
     let file = vector("many");
     let sessions = [ROOT, BORIS, VERA].map(|c| code(&file, c).unwrap().0);
     (file, sessions)

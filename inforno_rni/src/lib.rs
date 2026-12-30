@@ -1,16 +1,18 @@
 //! The codec of encrypted `.rni` containers, sections 3 to 5 of
 //! FORMAT_RNI.md, and the comparison of section 6. No files, no network and no
-//! clock: the caller brings bytes, and the time as a note. Check a decrypted Folio with `inforno_folio::image::decode`
-//! before use.
+//! clock: the caller brings bytes, and the time as a note. Check a decrypted
+//! Folio with `inforno_folio::image::decode` before use.
 use zeroize::Zeroizing;
 
 pub mod credential;
 mod contents;
 mod crypto;
 mod layout;
+mod members;
 mod seen;
 
-pub use layout::{Kind, MAX_RECORDS, Member, Overview, Record, Role, inspect};
+pub use layout::{Kind, MAX_ACTIVE, MAX_RECORDS, Member, Overview, Record, Role, inspect};
+pub use members::{Change, NewKeys};
 pub use seen::{Compared, Seen};
 use crypto::{derive, fresh, fresh_key, hash, public_key, seal, sign, stretch, unseal, unseal_with_nonce, verify};
 use layout::{Access, MAX_ACCESS, MAX_NAME, RECORD, SAVES, SIGNATURE, START, Slot, Start, array};
@@ -37,6 +39,20 @@ pub enum Error {
     Author,
     #[error("readers can't save")]
     ReadOnly,
+    #[error("only root can change members")]
+    NotRoot,
+    #[error("no such active member, or not possible for them")]
+    Member,
+    #[error("too many members")]
+    Full,
+    #[error("the list or its saves changed meanwhile, so make this change again")]
+    Changed,
+    #[error("access to this container has ended")]
+    Ended,
+    #[error("an older member list, or another one with the same number")]
+    OldList,
+    #[error("another container, for example after new keys")]
+    Other,
     #[error("invalid Zstandard frame or compression failure")]
     Compression,
     #[error("not a SQLite image")]
@@ -82,8 +98,21 @@ pub struct Prepared(Session);
 struct Holder {
     member: Member,
     secret: Key,
-    /// Their sealed credentials, one slot after the other.
-    slots: Vec<u8>,
+    /// Their sealed credentials, whole and of any kind.
+    slots: Vec<Vec<u8>>,
+}
+
+fn check_name(name: &str) -> Result<()> {
+    if (1..=MAX_NAME).contains(&name.len()) { Ok(()) } else { Err(Error::Name) }
+}
+
+impl Holder {
+    /// Someone who joins at this list number.
+    fn new(name: &str, role: Role, joined: u32, secret: Key, slots: Vec<Vec<u8>>, start: &Start) -> Result<Self> {
+        let key = public_key(&secret, start);
+        let member = Member { id: fresh()?, role, joined, left: None, name: name.to_owned(), key };
+        Ok(Self { member, secret, slots })
+    }
 }
 
 fn is_sqlite(image: &[u8]) -> Result<()> {
@@ -123,18 +152,29 @@ fn seal_slot(unlock: Unlock<'_>, secret: &Key, start: &Start) -> Result<Vec<u8>>
     Ok(slot)
 }
 
-/// An access block for these active members, root first, its new data key, and
-/// the fingerprint of what root signed.
-fn seal_access(start: &Start, list_number: u32, holders: &[Holder]) -> Result<(Vec<u8>, Key, [u8; 32])> {
+/// An access block with new keys for these active members, root first.
+struct Sealed {
+    block: Vec<u8>,
+    data_key: Key,
+    /// Of what root signed.
+    fingerprint: [u8; 32],
+    /// Everyone in the list, as a reader finds them there.
+    members: Vec<Member>,
+}
+
+fn seal_access(start: &Start, list_number: u32, holders: &[Holder], former: Vec<Member>) -> Result<Sealed> {
     let (data_key, editors_key) = (fresh_key()?, fresh_key()?);
     let root = &holders[0];
     let mut block = list_number.to_le_bytes().to_vec();
-    let slots: usize = holders.iter().map(|h| h.slots.len() / layout::SLOT).sum();
+    let slots: usize = holders.iter().map(|h| h.slots.len()).sum();
+    if slots > layout::MAX_SLOTS {
+        return Err(Error::Size);
+    }
     block.extend_from_slice(&(slots as u16).to_le_bytes());
     block.extend_from_slice(&(holders.len() as u16).to_le_bytes());
     let head = block.clone();
-    for holder in holders {
-        block.extend_from_slice(&holder.slots);
+    for slot in holders.iter().flat_map(|h| &h.slots) {
+        block.extend_from_slice(slot);
     }
     for Holder { member, secret, .. } in holders {
         let tag = member_tag(secret, start);
@@ -160,7 +200,7 @@ fn seal_access(start: &Start, list_number: u32, holders: &[Holder]) -> Result<(V
     block.extend_from_slice(&(store.len() as u32).to_le_bytes());
     block.extend_from_slice(&store);
 
-    let members: Vec<_> = holders.iter().map(|h| h.member.clone()).collect();
+    let members: Vec<_> = holders.iter().map(|h| h.member.clone()).chain(former).collect();
     let mut list = layout::write_list(&members);
     let signed = hash(&[&block]);
     let message: [&[u8]; 4] = [b"RNI1/access", &start.0, &signed, &list];
@@ -173,7 +213,7 @@ fn seal_access(start: &Start, list_number: u32, holders: &[Holder]) -> Result<(V
     if block.len() > MAX_ACCESS {
         return Err(Error::Size);
     }
-    Ok((block, data_key, fingerprint))
+    Ok(Sealed { block, data_key, fingerprint, members })
 }
 
 /// Step 6 of opening. Every record is checked, not only the newest.
@@ -212,36 +252,32 @@ impl Session {
     /// A new container with `name` as root and only member, and the only copy
     /// of the recovery key. `code` comes from `credential::access_code`.
     pub fn create(kind: Kind, name: &str, code: &str) -> Result<(Prepared, Key)> {
-        if !(1..=MAX_NAME).contains(&name.len()) {
-            return Err(Error::Name);
-        }
+        check_name(name)?;
         let start = Start::new(kind, fresh()?, fresh()?);
         let (secret, recovery) = (fresh_key()?, fresh_key()?);
-        let mut slots = seal_slot(Unlock::Code(code), &secret, &start)?;
-        slots.extend(seal_slot(Unlock::Recovery(&recovery), &secret, &start)?);
-        let member = Member {
-            id: fresh()?,
-            role: Role::Root,
-            joined: 1,
-            left: None,
-            name: name.to_owned(),
-            key: public_key(&secret, &start),
-        };
-        let holder = Holder { member: member.clone(), secret: secret.clone(), slots };
-        let (access, data_key, list) = seal_access(&start, 1, &[holder])?;
-        let session = Self {
+        let slots = vec![
+            seal_slot(Unlock::Code(code), &secret, &start)?,
+            seal_slot(Unlock::Recovery(&recovery), &secret, &start)?,
+        ];
+        let root = Holder::new(name, Role::Root, 1, secret, slots, &start)?;
+        Ok((Prepared(Self::begin(start, 1, &[root], Vec::new())?), recovery))
+    }
+
+    /// Root's session with a new access block and no saves yet.
+    fn begin(start: Start, list_number: u32, holders: &[Holder], former: Vec<Member>) -> Result<Self> {
+        let Sealed { block, data_key, fingerprint, members } = seal_access(&start, list_number, holders, former)?;
+        Ok(Self {
             start,
-            secret,
+            secret: holders[0].secret.clone(),
             data_key,
-            access,
-            list_number: 1,
-            list,
-            me: member.id,
-            members: vec![member],
+            access: block,
+            list_number,
+            list: fingerprint,
+            me: holders[0].member.id,
+            members,
             records: Vec::new(),
             id: fresh()?,
-        };
-        Ok((Prepared(session), recovery))
+        })
     }
 
     /// Open a container, in the order of section 4. An image longer than
@@ -337,6 +373,11 @@ impl Session {
     /// list of saves. The caller makes sure that nobody else saved meanwhile.
     /// If storing the bytes fails, just save again. An error changes nothing.
     pub fn save(&mut self, image: &[u8], now: i64) -> Result<Vec<u8>> {
+        self.save_above(0, image, now)
+    }
+
+    /// Save with a number higher than `tried` too.
+    fn save_above(&mut self, tried: u64, image: &[u8], now: i64) -> Result<Vec<u8>> {
         if self.me().role == Role::Reader {
             return Err(Error::ReadOnly);
         }
@@ -346,7 +387,7 @@ impl Session {
         let (number, previous) = match records.last() {
             None => (1, [0; 32]),
             Some(last) => {
-                let number = last.number().checked_add(1).ok_or(Error::Size)?;
+                let number = last.number().max(tried).checked_add(1).ok_or(Error::Size)?;
                 if last.session() == self.id && last.author() == self.me {
                     let previous = last.previous();
                     records.pop();
@@ -420,6 +461,10 @@ impl Session {
     /// Whoever unlocked the container.
     pub fn me(&self) -> &Member {
         self.members.iter().find(|m| m.id == self.me).expect("checked when opening")
+    }
+
+    fn root(&self) -> &Member {
+        self.members.iter().find(|m| m.role == Role::Root && m.left.is_none()).expect("checked when opening")
     }
 
     /// Who saved and when, from the oldest to the newest.
