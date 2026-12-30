@@ -1,5 +1,5 @@
 [workspace]
-members = ["rne_worker"]
+members = ["rni_worker"]
 
 [package]
 name = "inforno_web"
@@ -34,8 +34,8 @@ strip = true
 typst-assets = { version = "=0.14.2", features = ["fonts"] }
 
 [dev-dependencies]
-inforno_rne = { path = "../inforno_rne" }
+inforno_rni = { path = "../inforno_rni" }
 
 [[example]]
-name = "rne_interop"
+name = "rni_interop"
 crate-type = ["cdylib"]

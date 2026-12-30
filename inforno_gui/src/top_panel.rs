@@ -183,7 +183,7 @@ pub fn ui_top_panel(ui: &mut egui::Ui, state: &mut State) {
                         .add_file_filter(
                             "Inforno Folio",
                             egui_file_dialog::Filter::new(|p: &std::path::Path| {
-                                p.extension().is_some_and(|ext| ext == "rno" || ext == "rne")
+                                p.extension().is_some_and(|ext| ext == "rno" || ext == "rni")
                             })
                         );
                     state.file_dialog.pick_file();

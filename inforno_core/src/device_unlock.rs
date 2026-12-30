@@ -13,6 +13,11 @@
 //! kept with the Folio's entry, and this module enforces it: an entry past
 //! its limit is never returned, and the next use of the record deletes it.
 //!
+//! An `.rni` keeps its salt when its access code changes. So this record can't
+//! tell yet that a saved code is out of date: that shows when it is tried, and
+//! the interface asks for the code then. Record format 2 ends that, see
+//! section 6 of `inforno_rni/FORMAT_RNI.md`.
+//!
 //! Every function here may take long (the daemon, or `systemd-creds`): never
 //! call one on the UI thread. Run them through `KeyStore::with_vault`.
 
@@ -20,7 +25,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
-use inforno_rne::credential;
+use inforno_rni::credential;
 use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 use vaultorno_client::protocol::MAX_DATA;
@@ -81,8 +86,8 @@ pub enum Saved {
     Nothing,
     /// The code for exactly this file, and when it expires (Unix seconds).
     Code { code: AccessCode, expires: Option<u64> },
-    /// The same Folio with another access code: an older or newer copy. Ask
-    /// for the code, and never try the saved one.
+    /// The same container ID with another salt, so not a Folio that this
+    /// code belongs to. Ask for the code, and never try the saved one.
     OtherCode,
     /// The user's limit has passed. The code is gone.
     Expired,

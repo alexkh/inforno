@@ -1,5 +1,5 @@
 """The chat tree in the real web interface. Invoked by inforno_core/tests/web_roundtrip.rs
-with a temporary folder holding Tree.rno, the same chats in Secret.rne and that file's
+with a temporary folder holding Tree.rno, the same chats in Secret.rni and that file's
 disposable access code. The app draws on a canvas, so clicks go to fixed places, and what
 they did is read from the Folio the browser stored. Set SCREENSHOTS to a folder to keep
 screenshots, and look at them."""
@@ -188,7 +188,7 @@ def wide(context, url):
 def encrypted(context, url):
     """Nothing about the tree is kept outside the file, or left on a locked page."""
     page = open_page(context, url)
-    page.set_input_files("#file", folder / "Secret.rne")
+    page.set_input_files("#file", folder / "Secret.rni")
     unlock(page)
     page.mouse.move(700, 700)
     page.wait_for_timeout(500)
@@ -218,7 +218,7 @@ def encrypted(context, url):
         try { return [JSON.stringify(await s.list(db)), JSON.stringify(localStorage)]; } finally { db.close(); }
     }""")
     assert "Riga" not in "".join(kept) and "Hotel" not in "".join(kept)
-    secret = next(r for r in json.loads(kept[0]) if r.get("kind") == "rne")
+    secret = next(r for r in json.loads(kept[0]) if r.get("kind") == "rni")
     assert not secret.get("navigation"), "an encrypted Folio's open chat was kept"
     page.click("#unlock")
     unlock(page)
@@ -233,7 +233,7 @@ def encrypted(context, url):
     shot(page, "22-encrypted-moved")
     with page.expect_download(timeout=5000) as transfer:
         page.click("#download")
-    transfer.value.save_as(folder / "moved.rne")
+    transfer.value.save_as(folder / "moved.rni")
     page.close()
 
 

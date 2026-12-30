@@ -2,7 +2,7 @@
 // to its own file. The browser asks for permission and may forget it, so every
 // step here can fail with "permission". Other reasons: "gone", "changed" (by
 // another program), "failed".
-import { isEncrypted } from "./rne.js";
+import { isEncrypted } from "./rni.js";
 
 export const supported = typeof globalThis.showDirectoryPicker === "function";
 
@@ -34,9 +34,9 @@ export async function list(folder) {
         await allowed(folder);
         const names = [];
         for await (const entry of folder.values()) {
-            if (entry.kind === "file" && /^[^.].*\.rn[oe]$/i.test(entry.name)) names.push(entry.name);
+            if (entry.kind === "file" && /^[^.].*\.rn[oi]$/i.test(entry.name)) names.push(entry.name);
         }
-        const stem = name => name.replace(/\.rn[oe]$/i, "").toLowerCase();
+        const stem = name => name.replace(/\.rn[oi]$/i, "").toLowerCase();
         return names.sort((a, b) => stem(a) < stem(b) ? -1 : stem(a) > stem(b) ? 1 : a < b ? -1 : 1);
     } catch (error) {
         return why(error);
@@ -51,12 +51,14 @@ async function digest(bytes) {
 const contents = async file => new Uint8Array(await file.arrayBuffer());
 const stamp = async (file, bytes) => ({ size: file.size, modified: file.lastModified, hash: await digest(bytes) });
 
-/** A Folio's contents, and the stamp that shows later whether it changed. */
-export async function read(folder, name, limit) {
+/** A Folio's contents, and the stamp that shows later whether it changed.
+ *  An encrypted one can have another limit. */
+export async function read(folder, name, limit, encrypted = limit) {
     try {
         await allowed(folder);
         const file = await (await folder.getFileHandle(name)).getFile();
-        if (file.size > limit) throw "size";
+        const start = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+        if (file.size > (isEncrypted(start) ? encrypted : limit)) throw "size";
         const bytes = await contents(file);
         return { bytes, stamp: await stamp(file, bytes) };
     } catch (error) {
@@ -84,7 +86,7 @@ export async function unchanged(folder, place) {
  *  writes beside it and replaces it at the end. Returns the new stamp. */
 export async function save(folder, place, bytes) {
     // An encrypted Folio's file never gets anything else.
-    if (/\.rne$/i.test(place.file) && !isEncrypted(bytes)) throw "failed";
+    if (/\.rni$/i.test(place.file) && !isEncrypted(bytes)) throw "failed";
     const write = async () => {
         try {
             await allowed(folder);

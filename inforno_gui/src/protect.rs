@@ -25,16 +25,19 @@ type SaveResult = Result<(), (bool, String)>;
 
 /// What a failure means to the person, in their language. Never contents.
 pub fn describe(error: &ProtectedError) -> String {
-    use protected::RneError as E;
+    use protected::RniError as E;
     match error {
         ProtectedError::Conflict => t!("protect_err_conflict").into(),
         ProtectedError::SameFile => t!("protect_err_same_file").into(),
-        ProtectedError::Rne(E::Authentication) => t!("protect_err_auth").into(),
-        ProtectedError::Rne(E::Credential | E::Passphrase) => t!("protect_err_credential").into(),
-        ProtectedError::Rne(E::Size) => t!("protect_err_size").into(),
-        ProtectedError::Rne(E::Unsupported) => t!("protect_err_newer").into(),
-        ProtectedError::Rne(E::Format) => t!("protect_err_format").into(),
-        ProtectedError::Rne(_) => t!("protect_err_crypto").into(),
+        ProtectedError::Collection => t!("protect_err_collection").into(),
+        ProtectedError::Rni(E::Locked) => t!("protect_err_auth").into(),
+        ProtectedError::Rni(E::Credential) => t!("protect_err_credential").into(),
+        ProtectedError::Rni(E::Size | E::Damaged | E::Compression | E::Image) => t!("protect_err_damaged").into(),
+        ProtectedError::Rni(E::Author) => t!("protect_err_author").into(),
+        ProtectedError::Rni(E::ReadOnly) => t!("protect_err_read_only").into(),
+        ProtectedError::Rni(E::Unsupported) => t!("protect_err_newer").into(),
+        ProtectedError::Rni(E::Format) => t!("protect_err_format").into(),
+        ProtectedError::Rni(_) => t!("protect_err_crypto").into(),
         ProtectedError::Folio(e) => t!("protect_err_folio", detail = e.to_string()).into(),
         ProtectedError::Io(e) => t!("protect_err_io", detail = e.to_string()).into(),
         ProtectedError::Sqlite(e) => t!("protect_err_io", detail = e.to_string()).into(),
@@ -150,7 +153,8 @@ pub struct UnlockPrompt {
 }
 
 struct UnlockJob {
-    rx: Receiver<Result<(Connection, Protected), String>>,
+    /// None: the code saved on this device doesn't open this file.
+    rx: Receiver<Result<(Connection, Protected), Option<String>>>,
     /// With the saved code, not a typed one.
     one_click: bool,
     /// What to do on this device once the Folio is open.
@@ -408,6 +412,10 @@ fn prepare_from_folio(state: &mut State, purpose: Purpose) {
 /// File > Open is provisional. Flush before reading (the selected path
 /// could be our own), then check again when the background job finishes.
 pub fn open_candidate(state: &mut State, path: PathBuf) {
+    if protected::is_collection(&path) {
+        state.error_msg = Some(describe(&ProtectedError::Collection));
+        return;
+    }
     match flush(state) {
         Ok(()) => state.protect_ui.unlock = Some(UnlockPrompt::new(path)),
         Err(message) => state.error_msg = Some(t!("protect_reload_failed", detail = message).into()),
@@ -468,12 +476,14 @@ fn poll_windows(ctx: &egui::Context, state: &mut State) {
     let opened = match job.rx.try_recv() {
         Ok(Ok(opened)) => opened,
         Ok(Err(message)) => {
-            if job.one_click {
+            if message.is_none() {
+                prompt.device.other_code();
+            } else if job.one_click {
                 // Look again: it may have expired or been forgotten.
                 prompt.device = Device::default();
             }
             prompt.job = None;
-            prompt.error = Some(message);
+            prompt.error = message;
             prompt.focus = true;
             return;
         }
@@ -735,7 +745,7 @@ fn unlock_window(ctx: &egui::Context, state: &mut State) {
             let _ = tx.send(if one_click {
                 device_unlock::open(&perma.keys, &path)
             } else {
-                Protected::open(&path, &text).map_err(|e| describe(&e))
+                Protected::open(&path, &text).map_err(|e| Some(describe(&e)))
             });
             ctx.request_repaint();
         });
@@ -771,10 +781,10 @@ fn credentials_window(ctx: &egui::Context, state: &mut State) {
             ui.strong(t!("protect_code_heading"));
             secret(ui, code, window.shown, t!("protect_copy_code"));
         }
-        if let (Some(rnekey), Some(words)) = (&secrets.rnekey, &secrets.words) {
+        if let (Some(rnikey), Some(words)) = (&secrets.rnikey, &secrets.words) {
             ui.strong(t!("protect_recovery_heading"));
             ui.small(t!("protect_recovery_note"));
-            secret(ui, rnekey, window.shown, t!("protect_copy_key"));
+            secret(ui, rnikey, window.shown, t!("protect_copy_key"));
             secret(ui, words, window.shown, t!("protect_copy_words"));
             ui.small(t!("protect_not_wallet"));
         }

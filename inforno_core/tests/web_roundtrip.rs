@@ -96,26 +96,29 @@ fn browser_desktop_folio() {
 }
 
 #[test]
-#[ignore = "requires the release rne_interop wasm example, Playwright and a browser"]
-fn rne_desktop_worker_roundtrip() {
-    use inforno_rne::{Session, Unlock};
+#[ignore = "requires the release rni_interop wasm example, Playwright and a browser"]
+fn rni_desktop_worker_roundtrip() {
+    use inforno_rni::{Kind, Session, Unlock};
+    // Disposable codes, for these synthetic Folios only.
+    const DESKTOP: &str = "DESKTQPTEST123";
+    const BROWSER: &str = "BRQWSERTEST123";
     let dir = tempfile::tempdir().unwrap();
     let path = |name: &str| dir.path().join(name);
     let id = fixture(&path("original.rno"));
     let original = fs::read(path("original.rno")).unwrap();
-    let (session, recovery) = Session::create("test пароль").unwrap();
-    fs::write(path("native.rne"), session.save(&original).unwrap()).unwrap();
+    let (mut prepared, recovery) = Session::create(Kind::Folio, DESKTOP).unwrap();
+    fs::write(path("native.rni"), prepared.save(&original, 0).unwrap()).unwrap();
     fs::write(path("recovery"), &*recovery).unwrap();
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../inforno_web/rne_interop.py");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../inforno_web/rni_interop.py");
     assert!(std::process::Command::new("python3").arg(script)
         .arg(dir.path()).arg(id.to_string()).status().unwrap().success());
 
-    let created = fs::read(path("created.rne")).unwrap();
-    let (_, same) = Session::open(&created, Unlock::Passphrase("browser test")).unwrap();
+    let created = fs::read(path("created.rni")).unwrap();
+    let (_, same) = Session::open(&created, Unlock::Code(BROWSER), usize::MAX).unwrap();
     assert_eq!(*same, original);
-    let edited = fs::read(path("edited.rne")).unwrap();
-    let (_, plain) = Session::open(&edited, Unlock::Recovery(&recovery)).unwrap();
-    let (_, by_pass) = Session::open(&edited, Unlock::Passphrase("test пароль")).unwrap();
+    let edited = fs::read(path("edited.rni")).unwrap();
+    let (_, plain) = Session::open(&edited, Unlock::Recovery(&recovery), usize::MAX).unwrap();
+    let (_, by_pass) = Session::open(&edited, Unlock::Code(DESKTOP), usize::MAX).unwrap();
     assert_eq!(*plain, *by_pass);
     image::decode(&plain).unwrap();
     fs::write(path("result.rno"), &*plain).unwrap();
@@ -158,7 +161,7 @@ fn browser_search() {
     let pending = protected::new_credentials().unwrap();
     fs::write(path("code.txt"), &**pending.secrets.code.as_ref().unwrap()).unwrap();
     let mut conn = protected::memory_copy(&mut db::connect_folio_db(&path("Search.rno")).unwrap()).unwrap();
-    Protected::create(&path("Secret.rne"), pending, &mut conn).unwrap();
+    Protected::create(&path("Secret.rni"), pending, &mut conn).unwrap();
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../inforno_web/search_test.py");
     assert!(std::process::Command::new("python3").arg(script).arg(dir.path()).status().unwrap().success());
 }
@@ -178,12 +181,12 @@ fn browser_folders() {
     let pending = protected::new_credentials().unwrap();
     let code = pending.secrets.code.as_ref().unwrap().to_string();
     fs::write(path("code.txt"), &code).unwrap();
-    Protected::create(&path("Secret.rne"), pending, &mut protected::memory_copy(&mut conn).unwrap()).unwrap();
+    Protected::create(&path("Secret.rni"), pending, &mut protected::memory_copy(&mut conn).unwrap()).unwrap();
     drop(conn);
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../inforno_web/folder_test.py");
     assert!(std::process::Command::new("python3").arg(script).arg(dir.path()).status().unwrap().success());
     // What the browser wrote into the folder's encrypted file
-    let (written, _) = Protected::open(&path("from_browser.rne"), &code).unwrap();
+    let (written, _) = Protected::open(&path("from_browser.rni"), &code).unwrap();
     assert_eq!(rows(&written, "SELECT content FROM rno_msg ORDER BY id"),
                ["First", "Hidden"].map(|text| vec![Value::Text(text.into())]));
 }
@@ -215,7 +218,7 @@ fn browser_folio_search() {
     let mut conn = folio("plain.rno", &[("Hidden", "a hidden needle")]);
     let pending = protected::new_credentials().unwrap();
     fs::write(path("code.txt"), &**pending.secrets.code.as_ref().unwrap()).unwrap();
-    Protected::create(&path("Secret.rne"), pending, &mut protected::memory_copy(&mut conn).unwrap()).unwrap();
+    Protected::create(&path("Secret.rni"), pending, &mut protected::memory_copy(&mut conn).unwrap()).unwrap();
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../inforno_web/folio_search_test.py");
     assert!(std::process::Command::new("python3").arg(script).arg(dir.path()).status().unwrap().success());
 }
@@ -254,11 +257,11 @@ fn browser_chat_tree() {
     let pending = protected::new_credentials().unwrap();
     fs::write(path("code.txt"), &**pending.secrets.code.as_ref().unwrap()).unwrap();
     let mut conn = protected::memory_copy(&mut db::connect_folio_db(&path("Tree.rno")).unwrap()).unwrap();
-    Protected::create(&path("Secret.rne"), pending, &mut conn).unwrap();
+    Protected::create(&path("Secret.rni"), pending, &mut conn).unwrap();
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../inforno_web/tree_test.py");
     assert!(std::process::Command::new("python3").arg(script).arg(dir.path()).status().unwrap().success());
     let code = fs::read_to_string(path("code.txt")).unwrap();
-    let (moved, _) = Protected::open(&path("moved.rne"), &code).unwrap();
+    let (moved, _) = Protected::open(&path("moved.rni"), &code).unwrap();
     let above = rows(&moved, "SELECT p.title FROM rno_chat c JOIN rno_chat p ON c.parent = p.id WHERE c.title = 'Work'");
     assert_eq!(above, vec![vec![Value::Text("Trips".into())]]);
 }
@@ -266,7 +269,7 @@ fn browser_chat_tree() {
 #[test]
 #[ignore = "requires the web release build, Python Playwright and a browser"]
 fn browser_encrypted_folios() {
-    use db::protected::{self, Protected, ProtectedError, RneError};
+    use db::protected::{self, Protected, ProtectedError, RniError};
     let dir = tempfile::tempdir().unwrap();
     let path = |name: &str| dir.path().join(name);
     let id = fixture(&path("original.rno"));
@@ -274,21 +277,21 @@ fn browser_encrypted_folios() {
     // Disposable credentials for this synthetic Folio only.
     let pending = protected::new_credentials().unwrap();
     let code = pending.secrets.code.clone().unwrap();
-    let rnekey = pending.secrets.rnekey.clone().unwrap();
+    let rnikey = pending.secrets.rnikey.clone().unwrap();
     let words = pending.secrets.words.clone().unwrap();
     let mut conn = protected::memory_copy(&mut db::connect_folio_db(&path("original.rno")).unwrap()).unwrap();
-    let mut desktop = Protected::create(&path("Recovery.rne"), pending, &mut conn).unwrap();
-    fs::write(path("credentials.txt"), format!("{}\n{}\n{}\n", *code, *rnekey, *words)).unwrap();
+    let mut desktop = Protected::create(&path("Recovery.rni"), pending, &mut conn).unwrap();
+    fs::write(path("credentials.txt"), format!("{}\n{}\n{}\n", *code, *rnikey, *words)).unwrap();
 
     // Keep snapshots for browser checks after each independent desktop change.
-    fs::copy(path("Recovery.rne"), path("Desktop.rne")).unwrap();
+    fs::copy(path("Recovery.rni"), path("Desktop.rni")).unwrap();
     let change = desktop.new_code().unwrap();
     let rotated = change.secrets.code.clone().unwrap();
     desktop.apply(change, &protected::image_of(&mut conn).unwrap()).unwrap();
-    fs::copy(path("Recovery.rne"), path("Access.rne")).unwrap();
+    fs::copy(path("Recovery.rni"), path("Access.rni")).unwrap();
     let change = desktop.new_recovery().unwrap();
     fs::write(path("rotated.txt"), format!("{}\n{}\n{}\n", *rotated,
-        **change.secrets.rnekey.as_ref().unwrap(), **change.secrets.words.as_ref().unwrap())).unwrap();
+        **change.secrets.rnikey.as_ref().unwrap(), **change.secrets.words.as_ref().unwrap())).unwrap();
     desktop.apply(change, &protected::image_of(&mut conn).unwrap()).unwrap();
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../inforno_web/encrypted.py");
     assert!(std::process::Command::new("python3").arg(script).arg(dir.path())
@@ -303,40 +306,47 @@ fn browser_encrypted_folios() {
     };
     let check = |conn: Connection, text: &str| compare(&expect(text), &conn);
     assert_eq!(original, fs::read(path("original.rno")).unwrap());
-    check(open("Access.rne", &rotated).unwrap(), "First draft");
-    check(open("Recovery.rne", &rotated).unwrap(), "First draft");
+    check(open("Access.rni", &rotated).unwrap(), "First draft");
+    check(open("Recovery.rni", &rotated).unwrap(), "First draft");
     // Edited in the browser: every original credential still opens it.
-    for text in [&*code, &*rnekey, &*words] {
-        check(open("edited.rne", text).unwrap(), "Revised");
+    for text in [&*code, &*rnikey, &*words] {
+        check(open("edited.rni", text).unwrap(), "Revised");
     }
     check(db::connect_folio_db(&path("plain.rno")).unwrap(), "Revised");
     check(db::connect_folio_db(&path("plain-again.rno")).unwrap(), "Plain edit");
-    let (mut edited, mut file) = Protected::open(&path("edited.rne"), &words).unwrap();
+    let (mut edited, mut file) = Protected::open(&path("edited.rni"), &words).unwrap();
     db::mod_msg_content(&edited, id, "Back on desktop").unwrap();
     file.save(&protected::image_of(&mut edited).unwrap()).unwrap();
-    check(open("edited.rne", &code).unwrap(), "Back on desktop");
+    check(open("edited.rni", &code).unwrap(), "Back on desktop");
     // A new access code replaces the old one. The recovery key stays.
     let second = read("second.txt");
-    assert!(matches!(open("second.rne", &code), Err(ProtectedError::Rne(RneError::Authentication))));
-    check(open("second.rne", &second).unwrap(), "Revised");
-    check(open("second.rne", &words).unwrap(), "Revised");
+    assert!(matches!(open("second.rni", &code), Err(ProtectedError::Rni(RniError::Locked))));
+    check(open("second.rni", &second).unwrap(), "Revised");
+    check(open("second.rni", &words).unwrap(), "Revised");
     // The stale tab's copy adopted the third code instead of restoring the second.
     let third = read("third.txt");
-    assert!(open("copy.rne", &second).is_err());
-    check(open("copy.rne", &third).unwrap(), "My copy");
-    check(open("resumed.rne", &third).unwrap(), "After restart");
-    check(open("committed.rne", &third).unwrap(), "Revised");
-    check(open("kept.rne", &third).unwrap(), "After restart");
+    assert!(open("copy.rni", &second).is_err());
+    check(open("copy.rni", &third).unwrap(), "My copy");
+    check(open("resumed.rni", &third).unwrap(), "After restart");
+    check(open("committed.rni", &third).unwrap(), "Revised");
+    check(open("kept.rni", &third).unwrap(), "After restart");
     let replacement = read("recovery.txt");
-    for old in [&*rnekey, &*words] {
-        for name in ["rekeyed.rne", "copy.rne"] {
-            assert!(matches!(open(name, old), Err(ProtectedError::Rne(RneError::Authentication))));
+    for old in [&*rnikey, &*words] {
+        for name in ["rekeyed.rni", "copy.rni"] {
+            assert!(matches!(open(name, old), Err(ProtectedError::Rni(RniError::Locked))));
         }
     }
     for new in replacement.lines().chain([third.as_str()]) {
-        check(open("rekeyed.rne", new).unwrap(), "Revised");
-        check(open("copy.rne", new).unwrap(), "My copy");
+        check(open("rekeyed.rni", new).unwrap(), "Revised");
+        check(open("copy.rni", new).unwrap(), "My copy");
     }
+    // It has the new codes, but doesn't claim to follow the other tab's save.
+    let session = |name: &str| {
+        let file = fs::read(path(name)).unwrap();
+        inforno_rni::Session::open(&file, inforno_rni::Unlock::Code(&third), usize::MAX).unwrap().0
+    };
+    assert_eq!(session("copy.rni").compare(&session("rekeyed.rni").seen()), inforno_rni::Compared::Missing);
+    assert_eq!(session("resumed.rni").compare(&session("rekeyed.rni").seen()), inforno_rni::Compared::Fine);
     // Created in the browser: its saved text file and dialog agree.
     let created = read("created-secrets.txt");
     let file = read("created.txt");
@@ -348,31 +358,31 @@ fn browser_encrypted_folios() {
     let grouped = |s: &str| format!("{} - {}", &s[..5], &s[5..]);
     for text in &lines {
         assert!(file.contains(text), "credentials file lacks a line");
-        open("created.rne", text).unwrap();
+        open("created.rni", text).unwrap();
     }
     for text in [grouped(&access.to_lowercase().replace('1', "l")),
                  grouped(&key.to_uppercase()), short, mnemonic.to_uppercase()] {
-        let draft = open("draft.rne", &text).unwrap();
+        let draft = open("draft.rni", &text).unwrap();
         assert_eq!(rows(&draft, "SELECT content FROM rno_msg WHERE role='cell'"),
                    vec![vec![Value::Text("Draft kept".into())]]);
     }
-    assert!(open("created.rne", &code).is_err());
-    assert!(matches!(open("created.rne", &format!("R{}", &key[1..])),
-        Err(ProtectedError::Rne(RneError::Credential))));
-    let stored = open("stored-draft.rne", access).unwrap();
+    assert!(open("created.rni", &code).is_err());
+    assert!(matches!(open("created.rni", &format!("R{}", &key[1..])),
+        Err(ProtectedError::Rni(RniError::Credential))));
+    let stored = open("stored-draft.rni", access).unwrap();
     assert_eq!(rows(&stored, "SELECT content FROM rno_msg WHERE role='cell'"),
                vec![vec![Value::Text("Draft kept".into())]]);
     // Converted from the plain fixture, unchanged.
-    let converted = fs::read(path("converted.rne")).unwrap();
-    assert_ne!(converted[8..24], fs::read(path("Desktop.rne")).unwrap()[8..24]);
+    let converted = fs::read(path("converted.rni")).unwrap();
+    assert_ne!(converted[8..24], fs::read(path("Desktop.rni")).unwrap()[8..24]);
     for text in read("converted-secrets.txt").lines() {
-        check(open("converted.rne", text).unwrap(), "First draft");
+        check(open("converted.rni", text).unwrap(), "First draft");
     }
     for text in &lines {
-        assert!(open("converted.rne", text).is_err(), "each Folio has its own credentials");
+        assert!(open("converted.rni", text).is_err(), "each Folio has its own credentials");
     }
     // Created and downloaded through the small-screen menu.
     for text in read("compact-secrets.txt").lines() {
-        open("compact.rne", text).unwrap();
+        open("compact.rni", text).unwrap();
     }
 }

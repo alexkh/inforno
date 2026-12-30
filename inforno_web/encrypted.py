@@ -1,6 +1,6 @@
 """Encrypted Folios in the real web interface. Invoked by
 inforno_core/tests/web_roundtrip.rs with a temporary folder holding a desktop
-fixture, its .rne container and that container's disposable credentials.
+fixture, its .rni container and that container's disposable credentials.
 Writes downloads and browser-generated credentials back for native checks.
 Set SCREENSHOTS to a folder to keep screenshots of the interface."""
 from functools import partial
@@ -17,7 +17,7 @@ from browser_test import launch
 
 folder = Path(sys.argv[1])
 shots = Path(os.environ["SCREENSHOTS"]) if os.getenv("SCREENSHOTS") else None
-code, rnekey, words = (folder / "credentials.txt").read_text().splitlines()
+code, rnikey, words = (folder / "credentials.txt").read_text().splitlines()
 errors = []
 KEEP = "Keys alone can't bring back a lost Folio."
 REPLACED = "Earlier downloads don't open with the new one."
@@ -96,7 +96,7 @@ def reveal(page):
     """Hidden credentials are placeholders only. Show puts them in the page."""
     assert all(page.evaluate(MASKED))
     page.click("#reveal")
-    return {k: page.inner_text(f"#{k}Value") for k in ("code", "rnekey", "words")}
+    return {k: page.inner_text(f"#{k}Value") for k in ("code", "rnikey", "words")}
 
 
 def secrets(page, mode_shot=None, save_text=None, drop_plain=False, text_name=None):
@@ -169,7 +169,7 @@ def storage(page):
                 });
             };
         };
-    })""", SECRETS + [code, rnekey, words, words.upper()])
+    })""", SECRETS + [code, rnikey, words, words.upper()])
 
 
 def check_storage(page, expect_plain=()):
@@ -178,8 +178,8 @@ def check_storage(page, expect_plain=()):
     assert set(kinds) == {image["id"] for image in data["images"]}
     for image in data["images"]:
         meta = kinds[image["id"]]
-        if meta.get("kind") == "rne":
-            assert image["magic"] == [82, 78, 69, 0], meta
+        if meta.get("kind") == "rni":
+            assert image["magic"] == [82, 78, 73, 0], meta
             assert not image["hits"], (meta["name"], image["hits"])
             assert meta["navigation"] == "" and not meta["hits"], meta["name"]
         else:
@@ -197,7 +197,7 @@ def stored_container(page, nickname):
         const storage = await import(new URL("./storage.js", location.href));
         const db = await storage.openStore();
         try {
-            const rows = (await storage.list(db)).filter(r => r.name === name && r.kind === "rne");
+            const rows = (await storage.list(db)).filter(r => r.name === name && r.kind === "rni");
             if (rows.length !== 1) throw Error("Expected one encrypted record");
             return Array.from((await storage.load(db, rows[0].id)).bytes);
         } finally { db.close(); }
@@ -219,18 +219,18 @@ def run(browser, url):
     SECRETS.extend([access, key, mnemonic])
     isolated = browser.new_context(viewport={"width": 1320, "height": 900}, locale="en")
     test = open_page(isolated, url)
-    test.set_input_files("#file", folder / "Access.rne")
-    unlock(test, code, expect="Wrong access code")
-    unlock(test, rnekey.upper())
+    test.set_input_files("#file", folder / "Access.rni")
+    unlock(test, code, expect="Wrong code")
+    unlock(test, rnikey.upper())
     ready(test)
     test.click("#lock")
     ready(test, "locked")
     test.click("#unlock")
     unlock(test, access)
     ready(test)
-    test.set_input_files("#file", folder / "Recovery.rne")
-    for old in (code, rnekey, words):
-        unlock(test, old, expect="Wrong access code")
+    test.set_input_files("#file", folder / "Recovery.rni")
+    for old in (code, rnikey, words):
+        unlock(test, old, expect="Wrong code")
     unlock(test, key[:1].upper() + key[1:], expect="not an access code")
     unlock(test, key[:7].upper() + " - " + key[7:].upper())
     ready(test)
@@ -246,11 +246,11 @@ def run(browser, url):
     page = open_page(context, url, "saved")
 
     # Open the desktop container. Typing errors and wrong codes keep the dialog.
-    page.set_input_files("#file", folder / "Desktop.rne")
+    page.set_input_files("#file", folder / "Desktop.rni")
     page.wait_for_selector("#unlockDialog[open]")
     assert page.input_value("#nickname") == "Desktop"
     unlock(page, "hello", expect="not an access code")
-    unlock(page, "AAAAAAAAAAAAAA", expect="Wrong access code")
+    unlock(page, "AAAAAAAAAAAAAA", expect="Wrong code")
     shot(page, "01-unlock-wrong-code")
     unlock(page, " ".join([code[:4].lower(), code[4:9], code[9:]]))
     ready(page)
@@ -271,7 +271,7 @@ def run(browser, url):
     unlock(page, words.upper(), remember=True)
     ready(page)
     check_storage(page, expect_plain=["Quick tour"])
-    download(page, folder / "edited.rne")
+    download(page, folder / "edited.rni")
 
     # Lock, then unlock with the remembered credential in one click.
     page.click("#lock")
@@ -294,7 +294,7 @@ def run(browser, url):
     second = rotation["code"]
     ready(page)
     (folder / "second.txt").write_text(second)
-    download(page, folder / "second.rne")
+    download(page, folder / "second.rni")
 
     # A second tab unlocks, then the first tab replaces the code again.
     other = open_page(context, url, "locked")
@@ -312,8 +312,8 @@ def run(browser, url):
     recovery = secrets(page)
     assert recovery["note"].startswith(REPLACED), recovery["note"]
     ready(page)
-    (folder / "recovery.txt").write_text(recovery["rnekey"] + "\n" + recovery["words"])
-    download(page, folder / "rekeyed.rne")
+    (folder / "recovery.txt").write_text(recovery["rnikey"] + "\n" + recovery["words"])
+    download(page, folder / "rekeyed.rni")
     page.click("#lock")
     ready(page, "locked")
     page.click("#unlockRemembered")
@@ -327,7 +327,7 @@ def run(browser, url):
     other.click("#copy")
     ready(other)
     assert other.inner_text("#current") == "Desktop (copy)"
-    download(other, folder / "copy.rne")
+    download(other, folder / "copy.rni")
     other.close()
     page.bring_to_front()
 
@@ -336,7 +336,7 @@ def run(browser, url):
         const s = await import(new URL("./storage.js", location.href));
         const db = await s.openStore();
         const rows = await s.list(db);
-        const row = rows.find(r => r.kind === "rne");
+        const row = rows.find(r => r.kind === "rni");
         const plain = new TextEncoder().encode("SQLite format 3\\u0000");
         const out = [];
         for (const meta of [{ ...row, kind: undefined }, row]) {
@@ -349,7 +349,7 @@ def run(browser, url):
 
     before = check_storage(page, expect_plain=["Quick tour"])
     committed = stored_container(page, "Desktop")
-    (folder / "committed.rne").write_bytes(committed)
+    (folder / "committed.rni").write_bytes(committed)
     # Simulated storage failure: the edit stays, lock refuses, then recovers.
     page.evaluate("""() => {
         const put = IDBObjectStore.prototype.put;
@@ -383,32 +383,41 @@ def run(browser, url):
     ready(page)
 
     # The worker dies: the app asks for the code again and keeps the edit.
-    page.evaluate("""async () => (await import(new URL("./rne.js", location.href))).lock()""")
+    page.evaluate("""async () => (await import(new URL("./rni.js", location.href))).lock()""")
     edit(page, "After restart")
     page.wait_for_selector("#unlockDialog[open]", timeout=30000)
     shot(page, "08-resume-after-worker-stop")
     unlock(page, third)
     ready(page)
-    download(page, folder / "resumed.rne")
+    download(page, folder / "resumed.rni")
 
     # Damaged and truncated containers never replace the open Folio.
-    good = (folder / "Desktop.rne").read_bytes()
+    good = (folder / "Desktop.rni").read_bytes()
     flipped = bytearray(good)
     flipped[-1] ^= 1
     newer = bytearray(good)
     newer[4] = 2
-    page.set_input_files("#file", folder / "Desktop.rne")
-    unlock(page, third, expect="Wrong access code")
+    page.set_input_files("#file", folder / "Desktop.rni")
+    unlock(page, third, expect="Wrong code")
     page.click("#unlockCancel")
-    for data, reason in [(bytes(newer), "newer version"), (bytes(flipped), "Wrong access code"), (good[:-1], "truncated"),
-                         (b"RNE\x00" + good[4:300], "truncated")]:
-        page.set_input_files("#file", {"name": "bad.rne", "mimeType": "application/octet-stream", "buffer": data})
+    for data, reason in [(bytes(newer), "newer version"), (bytes(flipped), "damaged or incomplete"),
+                         (good[:-1], "incomplete or damaged"), (b"RNI\x00" + good[4:300], "incomplete or damaged")]:
+        page.set_input_files("#file", {"name": "bad.rni", "mimeType": "application/octet-stream", "buffer": data})
         unlock(page, code, expect=reason)
         page.click("#unlockCancel")
+    # Neither a collection nor anything else in an .rni is asked for a code.
+    collection = bytearray(good)
+    collection[5] = 2
+    for data, reason in [(bytes(collection), "is a collection"), ((folder / "original.rno").read_bytes(), "is a collection"),
+                         (b"RNE\x00" + good[4:], "not an encrypted")]:
+        page.set_input_files("#file", {"name": "other.rni", "mimeType": "application/octet-stream", "buffer": data})
+        page.wait_for_selector(f"#reason:has-text('{reason}')")
+        assert page.is_hidden("#unlockDialog")
+        page.click("#dismiss")
     assert page.inner_text("#current") == "Desktop"
     assert page.get_attribute("#status", "data-state") == "downloaded"
 
-    download(page, folder / "kept.rne")
+    download(page, folder / "kept.rni")
     # Create an encrypted Folio in the browser and keep its credentials file.
     page.click("#foliosTab")
     page.fill("#name", "Browser")
@@ -420,15 +429,15 @@ def run(browser, url):
     assert "This file holds keys, not notes." in (folder / "created.txt").read_text()
     ready(page)
     assert page.inner_text("#current") == "Browser"
-    download(page, folder / "created.rne")
-    (folder / "created-secrets.txt").write_text("\n".join([created["code"], created["rnekey"], created["words"]]))
+    download(page, folder / "created.rni")
+    (folder / "created-secrets.txt").write_text("\n".join([created["code"], created["rnikey"], created["words"]]))
     # An uncommitted draft autosaves encrypted and survives a reload.
     page.mouse.click(600, 237)
     page.keyboard.type("Draft kept", delay=20)
     page.wait_for_timeout(700)
     ready(page)
     check_storage(page, expect_plain=["Quick tour"])
-    (folder / "stored-draft.rne").write_bytes(stored_container(page, "Browser"))
+    (folder / "stored-draft.rni").write_bytes(stored_container(page, "Browser"))
     page.reload()
     ready(page, "locked")
     page.click("#unlock")
@@ -436,7 +445,7 @@ def run(browser, url):
     ready(page)
     page.click("#protect summary")
     download(page, folder / "draft.rno", "#exportPlain")
-    download(page, folder / "draft.rne")
+    download(page, folder / "draft.rni")
     assert sqlite_cells(folder / "draft.rno") == ["Draft kept"]
 
     # Convert a plain desktop Folio and drop its unencrypted browser copy.
@@ -449,12 +458,12 @@ def run(browser, url):
     converted = secrets(page, drop_plain=True)
     assert converted["note"].startswith(KEEP), converted["note"]
     (folder / "converted-secrets.txt").write_text(
-        "\n".join([converted["code"], converted["rnekey"], converted["words"]]))
+        "\n".join([converted["code"], converted["rnikey"], converted["words"]]))
     ready(page)
     assert page.is_visible("#badge")
-    download(page, folder / "converted.rne")
+    download(page, folder / "converted.rni")
     data = check_storage(page, expect_plain=["Quick tour"])
-    assert [f["kind"] for f in data["folios"] if f["name"] == "original"] == ["rne"], data["folios"]
+    assert [f["kind"] for f in data["folios"] if f["name"] == "original"] == ["rni"], data["folios"]
 
     # Plain .rno Folios keep working, including the list and switching.
     page.set_input_files("#file", folder / "original.rno")
@@ -477,7 +486,7 @@ def run(browser, url):
     assert page.evaluate("""needles => [localStorage, sessionStorage].every(store => {
         const contents = JSON.stringify(store);
         return !needles.some(n => contents.includes(n));
-    })""", SECRETS + [code, rnekey, words])
+    })""", SECRETS + [code, rnikey, words])
 
     # Russian interface. Cancelling a new Folio keeps the current one.
     page.click("#ru")
@@ -503,7 +512,42 @@ def run(browser, url):
     page.click("#unlockCancel")
     assert not errors, errors
     context.close()
+    old_record(browser, url)
     compact(browser, url)
+
+
+def old_record(browser, url):
+    """A browser that last had an `.rne` open starts all the same."""
+    context = browser.new_context(viewport={"width": 1320, "height": 900}, locale="en")
+    page = open_page(context, url)
+    page.evaluate("""() => new Promise((resolve, reject) => {
+        const request = indexedDB.open("inforno");
+        request.onsuccess = () => {
+            const tx = request.result.transaction(["folios", "images", "state"], "readwrite");
+            tx.objectStore("folios").put({ id: "old", name: "From before", revision: 3, kind: "rne", modified: 1, navigation: "" });
+            tx.objectStore("images").put(new TextEncoder().encode("RNE\\u0000 and more, all of it encrypted"), "old");
+            tx.objectStore("state").put("old", "last");
+            tx.oncomplete = () => { request.result.close(); resolve(); };
+            tx.onabort = () => reject(tx.error);
+        };
+    })""")
+    page.reload()
+    ready(page)
+    assert page.is_hidden("#error") and page.is_hidden("#locked")
+    edit(page, "Goes on as usual")
+    ready(page)
+    page.click("#foliosTab")
+    page.click(".entry:has(b:text-is('From before'))")
+    page.wait_for_selector("#reason:has-text('old .rne format')")
+    shot(page, "20-old-record")
+    page.click("#dismiss")
+    page.click('.more[aria-label$=": From before"]')
+    page.click(".options .drop")
+    page.wait_for_selector("#entries b:text-is('From before')", state="detached")
+    page.reload()
+    ready(page)
+    assert not errors, errors
+    context.close()
 
 
 def compact(browser, url):
@@ -523,7 +567,7 @@ def compact(browser, url):
     created = secrets(page)
     assert created["note"].startswith(KEEP), created["note"]
     (folder / "compact-secrets.txt").write_text(
-        "\n".join([created["code"], created["rnekey"], created["words"]]))
+        "\n".join([created["code"], created["rnikey"], created["words"]]))
     ready(page)
     assert page.inner_text("#current") == "Phone notes" and page.is_visible("#badge")
     assert page.is_hidden("#menuPanel") and page.evaluate(no_sideways)
@@ -533,8 +577,8 @@ def compact(browser, url):
     with page.expect_download(timeout=20000) as transfer:
         page.click("#download")
     # File names have no spaces.
-    assert transfer.value.suggested_filename == "Phone_notes.rne", transfer.value.suggested_filename
-    transfer.value.save_as(folder / "compact.rne")
+    assert transfer.value.suggested_filename == "Phone_notes.rni", transfer.value.suggested_filename
+    transfer.value.save_as(folder / "compact.rni")
     page.wait_for_selector("#menuPanel", state="hidden")
     assert page.get_attribute("#status", "data-state") == "downloaded"
 

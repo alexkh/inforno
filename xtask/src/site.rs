@@ -23,7 +23,7 @@ const REQUIRED: &[&str] = &[
     "folios.js",
     "storage.js",
     "worker.js",
-    "rne.js",
+    "rni.js",
     "inforno_web.js",
     "inforno_web_bg.wasm",
 ];
@@ -31,9 +31,9 @@ const REQUIRED: &[&str] = &[
 const OPTIONAL: &[&str] = &["NotoColorEmoji.ttf", "NotoSansCJKsc-Regular.otf"];
 /// Downloaded only when an encrypted Folio is created, opened or unlocked.
 const LAZY: &[&str] = &[
-    "rne_worker.js",
-    "inforno_rne_web.js",
-    "inforno_rne_web_bg.wasm",
+    "rni_worker.js",
+    "inforno_rni_web.js",
+    "inforno_rni_web_bg.wasm",
 ];
 
 pub fn package(root: &Path) -> Result<(), String> {

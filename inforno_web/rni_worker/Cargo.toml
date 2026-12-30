@@ -1,5 +1,5 @@
 [package]
-name = "inforno_rne_web"
+name = "inforno_rni_web"
 version = "0.1.0"
 edition = "2024"
 publish = false
@@ -10,7 +10,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-inforno_rne = { path = "../../inforno_rne" }
+inforno_rni = { path = "../../inforno_rni" }
 getrandom = { version = "0.4", features = ["wasm_js"] }
 wasm-bindgen = "=0.2.128"
 js-sys = "0.3"

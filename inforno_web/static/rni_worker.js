@@ -1,16 +1,16 @@
 // Encryption worker. Its own WASM instance holds the access code, recovery
-// key and document key. The page never receives the document key.
-import * as rne from "./inforno_rne_web.js";
+// key and all other keys. The page never receives the latter.
+import * as rni from "./inforno_rni_web.js";
 
 const ops = {
-    create: rne.create, open: rne.open, commit: rne.commit, discard: rne.discard,
-    save: rne.save, savePending: rne.save_pending, adopt: rne.adopt,
-    newCode: rne.new_code, newRecovery: rne.new_recovery, kind: rne.kind,
+    create: rni.create, open: rni.open, commit: rni.commit, discard: rni.discard,
+    save: rni.save, savePending: rni.save_pending, takeMembers: rni.take_members,
+    newCode: rni.new_code, newRecovery: rni.new_recovery, kind: rni.kind,
 };
 
 self.onmessage = ({ data }) => {
     if (data instanceof WebAssembly.Module) {
-        rne.initSync({ module: data });
+        rni.initSync({ module: data });
         return;
     }
     const { id, op, args } = data;

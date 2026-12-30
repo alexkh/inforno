@@ -243,6 +243,12 @@ impl State {
                 protection = Some(unlocked);
                 (conn, path)
             }
+            (None, Ok(path)) if inforno_core::db::protected::is_collection(&path) => {
+                folio_unavailable = Some(format!(
+                    "{}: {}", path.display(), rust_i18n::t!("protect_err_collection")
+                ));
+                (scratch(), path)
+            }
             // Never hand an encrypted file to SQLite. Ask for its code instead.
             (None, Ok(path)) if inforno_core::db::protected::is_encrypted(&path) => {
                 folio_unavailable = Some(rust_i18n::t!("protect_banner_locked",

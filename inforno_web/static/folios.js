@@ -3,7 +3,7 @@ import {
     rename, placed, drop, folders as storedFolders, addFolder, removeFolder,
 } from "./storage.js";
 import * as files from "./folders.js";
-import * as rne from "./rne.js";
+import * as rni from "./rni.js";
 
 const el = id => document.getElementById(id);
 const messages = {
@@ -24,11 +24,15 @@ const messages = {
     size: ["The browser import limit is 64 MiB.", "Ограничение на импорт в браузере — 64 МиБ."],
     read: ["Could not read this file.", "Не удалось прочитать файл."],
     busy: ["Editor busy. Please try again.", "Редактор занят. Повторите попытку."],
-    authentication: ["Wrong access code or recovery key, or the file is damaged.", "Неверный код доступа или ключ восстановления, либо файл повреждён."],
+    wrongCode: ["Wrong code, or you are no longer a member of this Folio.", "Неверный код, или у вас больше нет доступа к этому фолио."],
     credential: ["That is not an access code or a recovery key. Check for typos.", "Это не код доступа и не ключ восстановления. Проверьте, нет ли опечаток."],
     format: ["This file is not an encrypted Inforno Folio.", "Это не зашифрованный фолио Inforno."],
-    rneNewer: ["This encrypted Folio needs a newer version of Inforno.", "Для этого зашифрованного фолио нужна более новая версия Inforno."],
-    rneSize: ["The encrypted file is too large, truncated or damaged.", "Зашифрованный файл слишком велик, обрезан или повреждён."],
+    rniNewer: ["This encrypted Folio needs a newer version of Inforno.", "Для этого зашифрованного фолио нужна более новая версия Inforno."],
+    rniSize: ["The encrypted file is incomplete or damaged, or too large for a browser.", "Зашифрованный файл неполон или повреждён, либо слишком велик для браузера."],
+    author: ["This version was saved by someone who may only read.", "Эту версию сохранил участник, которому разрешено только чтение."],
+    readOnly: ["You can read this Folio, but not save it. Save a copy to edit it.", "Вы можете читать этот фолио, но не сохранять. Чтобы редактировать, сохраните копию."],
+    collection: ["This file is a collection. This version of Inforno can't open collections yet.", "Этот файл — коллекция. Эта версия Inforno пока не умеет открывать коллекции."],
+    old: ["This Folio is in the old .rne format, which Inforno no longer opens.", "Этот фолио в старом формате .rne, который Inforno больше не открывает."],
     crypto: ["Encryption failed. Your Folio is still open.", "Ошибка шифрования. Фолио остался открыт."],
     worker: ["Encryption stopped. Enter the access code again to keep saving.", "Шифрование остановилось. Введите код доступа ещё раз, чтобы продолжить сохранение."],
     module: ["Could not load the encryption module. Check the connection and try again.", "Не удалось загрузить модуль шифрования. Проверьте соединение и повторите попытку."],
@@ -48,9 +52,9 @@ const messages = {
     rememberFailed: ["Unlocked, but this device could not remember the code.", "Разблокировано, но устройство не смогло запомнить код."],
 };
 // The encryption worker reports short codes. Keep them apart from SQLite's.
-const workerCodes = { unsupported: "rneNewer", size: "rneSize", locked: "worker" };
+const workerCodes = { unsupported: "rniNewer", size: "rniSize", locked: "worker" };
 const crypt = (op, args, transfer) =>
-    rne.call(op, args, transfer).catch(error => { throw workerCodes[error] ?? error; });
+    rni.call(op, args, transfer).catch(error => { throw workerCodes[error] ?? error; });
 
 function fresh(name, kind) {
     const id = crypto.getRandomValues(new Uint32Array(4)).join("-");
@@ -62,7 +66,7 @@ function fresh(name, kind) {
 const placeId = (folder, file) => `place:${folder}/${file}`;
 // The files with changes in this browser that aren't in the file yet
 const waitingIn = (folder, rows) => rows.filter(item => item.place?.folder === folder.id && item.place.pending).map(item => item.place.file);
-const stem = file => file.replace(/\.rn[oe]$/i, "");
+const stem = file => file.replace(/\.rn[oi]$/i, "");
 const LIMIT = 64 * 1024 * 1024;
 const small = matchMedia("(max-width: 599px)");
 
@@ -81,7 +85,7 @@ function holding() {
 
 // No spaces in file names: each run of whitespace becomes one underscore.
 const fileName = (name, extension) =>
-    (name.trim() || "Folio").replace(/\s+|[\\/:*?"<>|]/g, "_").replace(/\.rn[oe]$/i, "") + extension;
+    (name.trim() || "Folio").replace(/\s+|[\\/:*?"<>|]/g, "_").replace(/\.rn[oi]$/i, "") + extension;
 
 function offer(bytes, name, type = "application/octet-stream") {
     const link = document.createElement("a");
@@ -98,7 +102,7 @@ export async function startFolios(app, t, shown) {
     let generation = 0, downloaded = -1;
     // An encrypted record is selected but not decrypted. Nothing is saved.
     let locked = false, remembered = false;
-    const secure = () => meta.kind === "rne";
+    const secure = () => meta.kind === "rni";
     const say = key => t(...messages[key]);
     const canRemember = Boolean(globalThis.crypto?.subtle);
     // For a Folio from a folder: "ok", or why its file isn't up to date.
@@ -123,7 +127,7 @@ export async function startFolios(app, t, shown) {
         el("copy").hidden = !["conflict", "storage", "changed", "gone"].includes(now);
         el("reopen").hidden = !meta.place || fileState !== "permission";
         el("lock").hidden = !secure() || locked;
-        el("download").textContent = secure() ? t("↓ Download .rne", "↓ Скачать .rne") : t("↓ Download .rno", "↓ Скачать .rno");
+        el("download").textContent = secure() ? t("↓ Download .rni", "↓ Скачать .rni") : t("↓ Download .rno", "↓ Скачать .rno");
         el("download").disabled = locked;
         el("plainActions").hidden = secure();
         el("secureActions").hidden = !secure();
@@ -208,12 +212,13 @@ export async function startFolios(app, t, shown) {
         const stored = await load(db, placeId(folder.id, file)).catch(() => undefined);
         const old = stored?.meta;
         if (old?.place.pending || old && await files.unchanged(folder.handle, old.place)) return stored;
-        const { bytes, stamp } = await files.read(folder.handle, file, LIMIT);
-        const secret = rne.isEncrypted(bytes);
-        if (!secret && /\.rne$/i.test(file)) throw "format";
+        const { bytes, stamp } = await files.read(folder.handle, file, LIMIT, Infinity);
+        if (rni.isCollection(bytes, file)) throw "collection";
+        const secret = rni.isEncrypted(bytes);
+        if (!secret && /\.rni$/i.test(file)) throw "format";
         const id = placeId(folder.id, file);
         const next = {
-            id, name: shown(stem(file)), revision: old?.revision ?? 0, ...(secret ? { kind: "rne" } : {}),
+            id, name: shown(stem(file)), revision: old?.revision ?? 0, ...(secret ? { kind: "rni" } : {}),
             navigation: secret ? "" : old?.navigation ?? "", place: { folder: folder.id, file, ...stamp, pending: false },
         };
         return { meta: await write(db, next, bytes, true), bytes };
@@ -262,7 +267,7 @@ export async function startFolios(app, t, shown) {
         const stored = await load(db, key).catch(() => undefined);
         const bytes = place && !stored?.meta.place?.pending
             ? (await files.read(place[0].handle, place[1], LIMIT)).bytes : stored?.bytes;
-        return bytes && !rne.isEncrypted(bytes) ? bytes : undefined;
+        return bytes && !stored?.meta.kind && !rni.isEncrypted(bytes) ? bytes : undefined;
     }
 
     // The results come along. `carried` ends that if nothing was opened.
@@ -300,7 +305,7 @@ export async function startFolios(app, t, shown) {
             const navigation = secure() ? "" : app.navigation();
             const record = await readFile(folder, meta.place.file);
             fileState = "ok";
-            if (record.meta.kind === "rne") {
+            if (record.meta.kind === "rni") {
                 const wasOpen = !locked;
                 enterLocked(record.meta);
                 if (wasOpen) problem = "reread";
@@ -322,7 +327,7 @@ export async function startFolios(app, t, shown) {
             const record = await load(db, meta.id);
             const image = await crypt("open", [record.bytes, text], [record.bytes.buffer]);
             image.fill(0);
-            // The newest stored slots, so no replaced code comes back.
+            // With the newest stored codes, so no replaced one comes back.
             await crypt("commit");
             problem = undefined;
             if (dirty) await save();
@@ -388,7 +393,7 @@ export async function startFolios(app, t, shown) {
         if (secure()) {
             if (pending) await crypt("commit");
         } else {
-            rne.lock();
+            rni.lock();
         }
         remembered = Boolean(secure() && db && await recall(db, meta.id).catch(() => undefined));
         if (!stay) showTab("chats");
@@ -405,7 +410,7 @@ export async function startFolios(app, t, shown) {
         try {
             done = await use(next, install, true);
         } finally {
-            if (!done) await rne.call("discard").catch(() => {});
+            if (!done) await rni.call("discard").catch(() => {});
         }
         return done;
     }
@@ -416,9 +421,9 @@ export async function startFolios(app, t, shown) {
     };
 
     function enterLocked(record) {
-        rne.lock();
+        rni.lock();
         app.blank();
-        meta = { ...record, kind: "rne" };
+        meta = { ...record, kind: "rni" };
         hold(meta.id);
         locked = true;
         dirty = false;
@@ -540,16 +545,16 @@ export async function startFolios(app, t, shown) {
     // Keys and the Folio are kept apart. The app never knows whether a
     // download was kept, so these notes only say what each copy can do.
     const keepNotes = {
-        create: ["Keys alone can't bring back a lost Folio. Browsers can clear site data, so download the .rne file after changes you want to keep.",
-                 "Одни ключи не вернут потерянный фолио. Браузер может удалить данные сайта, поэтому скачивайте файл .rne после изменений, которые хотите сохранить."],
-        replace: ["Earlier downloads don't open with the new one. Download the .rne file again after this change.",
-                  "Ранее скачанные копии новым не открываются. Скачайте файл .rne заново после этого изменения."],
+        create: ["Keys alone can't bring back a lost Folio. Browsers can clear site data, so download the .rni file after changes you want to keep.",
+                 "Одни ключи не вернут потерянный фолио. Браузер может удалить данные сайта, поэтому скачивайте файл .rni после изменений, которые хотите сохранить."],
+        replace: ["Earlier downloads don't open with the new one. Download the .rni file again after this change.",
+                  "Ранее скачанные копии новым не открываются. Скачайте файл .rni заново после этого изменения."],
     };
 
     // Show new credentials once. Resolves to the options, or null if cancelled.
     function secretsDialog(secrets, mode, name, work) {
         const dialog = el("secrets");
-        const values = [["codeValue", secrets.code], ["rnekeyValue", secrets.rnekey], ["wordsValue", secrets.words]];
+        const values = [["codeValue", secrets.code], ["rnikeyValue", secrets.rnikey], ["wordsValue", secrets.words]];
         let shown = false, busy = false;
         // Hidden credentials are not in the page at all: nothing to read,
         // select, announce or recover from a screenshot. Copy and save read
@@ -574,7 +579,7 @@ export async function startFolios(app, t, shown) {
         render();
         el("secretsTitle").textContent = t(...titles[mode]);
         el("codeBlock").hidden = !secrets.code;
-        el("recoveryBlock").hidden = !secrets.rnekey;
+        el("recoveryBlock").hidden = !secrets.rnikey;
         el("protectNote").hidden = mode !== "create" && mode !== "convert";
         el("keepNote").textContent = t(...keepNotes[mode === "create" || mode === "convert" ? "create" : "replace"]);
         el("dropRow").hidden = mode !== "convert" || Boolean(meta.place);
@@ -598,18 +603,18 @@ export async function startFolios(app, t, shown) {
             el("secretsError").textContent = say("clipboard");
         });
         el("copyCode").onclick = () => copy(secrets.code);
-        el("copyKey").onclick = () => copy(secrets.rnekey);
+        el("copyKey").onclick = () => copy(secrets.rnikey);
         el("copyWords").onclick = () => copy(secrets.words);
         el("saveSecrets").onclick = () => {
             const lines = [t("Inforno encrypted Folio", "Зашифрованный фолио Inforno") + ": " + name, ""];
             if (secrets.code) lines.push(t("Access code", "Код доступа") + ": " + secrets.code, "");
-            if (secrets.rnekey) lines.push(
+            if (secrets.rnikey) lines.push(
                 t("Recovery key (either line opens the Folio)", "Ключ восстановления (открывает любая из строк)") + ":",
-                secrets.rnekey, secrets.words, "",
+                secrets.rnikey, secrets.words, "",
                 t("This is an Inforno recovery key, not a cryptocurrency wallet phrase.",
                   "Это ключ восстановления Inforno, а не фраза криптовалютного кошелька."), "");
-            lines.push(t("This file holds keys, not notes. Keep it apart from your .rne downloads.",
-                         "В этом файле ключи, а не заметки. Храните его отдельно от скачанных файлов .rne."));
+            lines.push(t("This file holds keys, not notes. Keep it apart from your .rni downloads.",
+                         "В этом файле ключи, а не заметки. Храните его отдельно от скачанных файлов .rni."));
             offer(lines.join("\n") + "\n", fileName(name, t("_Inforno_keys.txt", "_ключи_Inforno.txt")), "text/plain");
         };
         return new Promise(resolve => {
@@ -646,9 +651,9 @@ export async function startFolios(app, t, shown) {
     async function createSecure(name) {
         const secrets = await crypt("create");
         const done = await secretsDialog(secrets, "create", name, async () => {
-            await usePending(fresh(name, "rne"), () => app.blank());
+            await usePending(fresh(name, "rni"), () => app.blank());
         });
-        if (!done) await rne.call("discard").catch(() => {});
+        if (!done) await rni.call("discard").catch(() => {});
     }
 
     async function encryptCurrent() {
@@ -661,7 +666,7 @@ export async function startFolios(app, t, shown) {
         const plain = meta;
         const done = await secretsDialog(secrets, "convert", plain.name, async ({ dropPlain }) => {
             // Same connection, new identity. The plain record stays unless asked.
-            await storePending(fresh(plain.name, "rne"));
+            await storePending(fresh(plain.name, "rni"));
             remembered = false;
             hold(meta.id);
             fileState = "ok";
@@ -669,7 +674,7 @@ export async function startFolios(app, t, shown) {
             else await tidy(plain.id);
             refresh();
         });
-        if (!done) await rne.call("discard").catch(() => {});
+        if (!done) await rni.call("discard").catch(() => {});
     }
 
     async function replaceCredential(mode) {
@@ -682,16 +687,16 @@ export async function startFolios(app, t, shown) {
             await storePending(meta);
             const saved = canRemember && await recallCredential(meta.id).catch(() => undefined);
             if (saved?.kind === (mode === "code" ? "code" : "recovery")) {
-                await rememberCredential(meta.id, mode === "code" ? secrets.code : secrets.rnekey).catch(() => {});
+                await rememberCredential(meta.id, mode === "code" ? secrets.code : secrets.rnikey).catch(() => {});
             }
         });
-        if (!done) await rne.call("discard").catch(() => {});
+        if (!done) await rni.call("discard").catch(() => {});
     }
 
     async function openEncrypted(bytes, name) {
         await credentialDialog({ name, editable: true, attempt: ({ nickname, text, remember }) => serial(async () => {
             const image = await crypt("open", [bytes.slice(), text]);
-            if (!await usePending(fresh(nickname, "rne"), restoring(image))) return;
+            if (!await usePending(fresh(nickname, "rni"), restoring(image))) return;
             if (remember && canRemember) await rememberCredential(meta.id, text).then(
                 () => { remembered = true; refresh(); }, () => report("rememberFailed"));
             bytes.fill(0);
@@ -701,17 +706,18 @@ export async function startFolios(app, t, shown) {
     async function unlockStored(text, remember) {
         const record = await load(db, meta.id);
         const image = await crypt("open", [record.bytes, text], [record.bytes.buffer]);
-        await usePending({ ...record.meta, kind: "rne" }, restoring(image));
+        await usePending({ ...record.meta, kind: "rni" }, restoring(image));
         if (remember && canRemember) await rememberCredential(meta.id, text).then(
             () => { remembered = true; refresh(); }, () => report("rememberFailed"));
     }
 
     // True if it was opened, or is waiting for its code.
     async function openRecord(record) {
-        if (record.meta.kind !== "rne" && !rne.isEncrypted(record.bytes)) {
+        if (record.meta.kind === "rne") throw "old";
+        if (record.meta.kind !== "rni" && !rni.isEncrypted(record.bytes)) {
             return use(record.meta, () => app.restore(record.bytes, record.meta.navigation));
         }
-        if (!await use({ ...record.meta, kind: "rne" }, () => enterLocked(record.meta))) return false;
+        if (!await use({ ...record.meta, kind: "rni" }, () => enterLocked(record.meta))) return false;
         locked = true;
         remembered = Boolean(await recall(db, meta.id).catch(() => undefined));
         refresh();
@@ -926,28 +932,30 @@ export async function startFolios(app, t, shown) {
         const file = el("file").files[0];
         if (!file) return;
         el("file").value = "";
-        const name = file.name.replace(/\.rn[oe]$/i, "") || "Folio";
+        const name = file.name.replace(/\.rn[oi]$/i, "") || "Folio";
+        const read = async part => new Uint8Array(await part.arrayBuffer().catch(() => { throw "read"; }));
         let bytes;
         try {
-            if (file.size > rne.MAX_FILE) throw "size";
-            bytes = new Uint8Array(await file.arrayBuffer().catch(() => { throw "read"; }));
+            // The encryption module has its own limit.
+            if (file.size > LIMIT && !rni.isEncrypted(await read(file.slice(0, 4)))) throw "size";
+            bytes = await read(file);
+            if (rni.isCollection(bytes, file.name)) throw "collection";
+            if (/\.rni$/i.test(file.name) && !rni.isEncrypted(bytes)) throw "format";
         } catch (error) {
             return report(error);
         }
         // The dialog queues its own work, so it must not wait inside the queue.
-        if (rne.isEncrypted(bytes)) return openEncrypted(bytes, name);
-        queue(async () => {
-            if (file.size > 64 * 1024 * 1024) throw "size";
-            await use(fresh(name), () => app.restore(bytes, ""));
-        });
+        if (rni.isEncrypted(bytes)) return openEncrypted(bytes, name);
+        queue(() => use(fresh(name), () => app.restore(bytes, "")));
     };
     el("copy").onclick = () => queue(async () => {
         if (secure()) {
-            // Never restore an access code that another tab replaced.
+            // Never restore an access code that another tab replaced. A
+            // damaged record must not keep the edits from being saved.
             const latest = await load(db, meta.id).catch(() => undefined);
-            if (latest && rne.isEncrypted(latest.bytes)) {
-                await crypt("adopt", [latest.bytes], [latest.bytes.buffer]).catch(error => {
-                    if (error !== "authentication") throw error;
+            if (latest) {
+                await crypt("takeMembers", [latest.bytes], [latest.bytes.buffer]).catch(error => {
+                    if (["worker", "module"].includes(error)) throw error;
                 });
             }
         }
@@ -964,10 +972,21 @@ export async function startFolios(app, t, shown) {
     });
     el("download").onclick = () => queue(async () => {
         if (locked) return;
-        const version = generation;
-        let bytes = app.snapshot();
-        if (secure()) bytes = await crypt("save", [bytes], [bytes.buffer]);
-        offer(bytes, meta.place?.file ?? fileName(meta.name, secure() ? ".rne" : ".rno"));
+        let version = generation, bytes;
+        if (secure()) {
+            // The stored file, if it has everything. A save that is stored
+            // nowhere would be missing in every later version, and a device
+            // that has seen it would say so.
+            if (dirty) await save();
+            const stored = dirty || !db ? undefined : await load(db, meta.id).catch(() => undefined);
+            if (stored?.meta.revision === meta.revision) bytes = stored.bytes;
+            version = generation;
+        }
+        if (!bytes) {
+            bytes = app.snapshot();
+            if (secure()) bytes = await crypt("save", [bytes], [bytes.buffer]);
+        }
+        offer(bytes, meta.place?.file ?? fileName(meta.name, secure() ? ".rni" : ".rno"));
         downloaded = version;
         if (state === "storage") state = "exported";
         else if (!dirty && !meta.place) state = "downloaded";
@@ -1062,8 +1081,9 @@ export async function startFolios(app, t, shown) {
     try {
         db = await openStore();
         folders = await storedFolders(db);
-        const last = await load(db);
-        if (last && (last.meta.kind === "rne" || rne.isEncrypted(last.bytes))) {
+        // Nothing opens an `.rne` any more. It stays in the list, and can be deleted.
+        const last = await load(db).then(record => record?.meta.kind === "rne" ? undefined : record);
+        if (last && (last.meta.kind === "rni" || rni.isEncrypted(last.bytes))) {
             // An encrypted Folio always starts locked.
             enterLocked(last.meta);
             remembered = Boolean(await recall(db, meta.id).catch(() => undefined));

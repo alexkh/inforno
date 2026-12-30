@@ -1,11 +1,17 @@
-# .rne encrypted Folios
+# .rni encrypted Folios
 
 An `.rno` file is an ordinary SQLite Folio and stays the default for local
-work. An `.rne` file holds the same complete SQLite image, compressed and
-encrypted with the [RNE codec](../inforno_rne/FORMAT.md). Encrypt a Folio
+work. An `.rni` file holds the same complete SQLite image, compressed and
+encrypted, in the [RNI format](../inforno_rni/FORMAT_RNI.md). Encrypt a Folio
 when it holds secrets, such as website logins, or when the file will be
-stored somewhere else. Opening and saving an `.rne` file never requires a
+stored somewhere else. Opening and saving an `.rni` file never requires a
 manual plaintext export.
+
+For now a file has one member, its owner. The format allows more, and the
+apps can't add them yet. The first bytes of a file decide what it is, never its
+name. An `.rni` can also be a collection of Folios. Both apps say that they can't
+open one yet, before they ask for a code. The earlier format `.rne` can't be
+opened any more.
 
 ## What encryption protects
 
@@ -22,7 +28,7 @@ account or browser profile on that device. Say this plainly in the UI.
 Nobody chooses a passphrase. Creating or encrypting a Folio generates:
 
 - an access code for daily unlocking, 14 characters such as `7KQ3XRMV9HW2PD`,
-- a recovery key, shown both as an `rnekey1…` code and as 24 words.
+- a recovery key, shown both as an `rnikey1…` code and as 24 words.
 
 Inforno never sends either one to inforn.ing or anyone else, and saves one on
 the device only if the user chooses that. Both are shown once, hidden until
@@ -34,11 +40,11 @@ confirm that they stored them before the Folio is created. Losing every
 copy of both means losing the Folio. A new access code or recovery key can
 be generated while unlocked. The old one still opens earlier copies.
 
-Neither changes the data key, which encrypts the contents. Someone who has
-an earlier copy and its access code can get that key, and with it read later
-versions of the same file. After a lost device, use "Save a copy with new
-keys" on the desktop. It makes a new container with its own ID, data key,
-access code and recovery key. Then delete the old file and its copies.
+Neither is enough if someone else may have seen the old one. Whoever has an
+earlier copy and its access code can get the owner's secret from it, and with
+that open later versions of the same file. After a lost device, use "Save a
+copy with new keys" on the desktop. It makes a new container with its own ID,
+secrets, access code and recovery key. Then delete the old file and its copies.
 Whoever already has an old copy can still read that copy.
 
 Never let a passkey, hardware key, device secret or Vaultorno locker become
@@ -48,9 +54,9 @@ browser and on any domain.
 ## Web
 
 - Encryption runs in a dedicated worker with its own small WASM module,
-  `inforno_rne_web`, downloaded the first time an encrypted Folio is
+  `inforno_rni_web`, downloaded the first time an encrypted Folio is
   created, opened or unlocked. Plain `.rno` users never download it. The
-  access code, recovery key and data key never enter the main module.
+  access code, recovery key and all other keys never enter the main module.
 - IndexedDB stores only the container for an encrypted Folio, including
   drafts. Its record keeps a plaintext nickname and no navigation. A record
   marked as encrypted refuses unencrypted bytes in the same transaction that
@@ -66,20 +72,27 @@ browser and on any domain.
 - Lock saves first and refuses if saving fails. It closes the database and
   ends the worker. Fragments of the decrypted Folio may remain in the tab's
   memory until the tab closes.
-- A conflict copy stays encrypted. It adopts newer key slots first, so a
-  stale tab cannot restore an access code changed elsewhere.
+- A conflict copy stays encrypted. It takes over newer codes first, so a
+  stale tab cannot restore an access code changed elsewhere. It doesn't take
+  over the other tab's list of saves, because it hasn't got those changes.
+- An encrypted file may be larger than the 64 MiB for plain ones. A Folio of
+  more than 1 GiB is refused. Saving is never refused because of the size.
+- A download is the stored container, not a save of its own. Otherwise it
+  would have a save that no later version knows.
+- A record of the earlier format `.rne` stays in the list until it is deleted.
+  It can't be opened, and the app starts without it.
 - Converting a plain Folio creates an encrypted copy. The plain browser copy
   stays until deleted. Earlier downloads and backups stay readable.
 - Exporting an unencrypted `.rno` always asks first.
 - The browser copy is not a backup, and keys alone cannot restore a lost
   Folio. The credentials dialog says so and suggests downloading the
-  `.rne` after changes. After a new access code or recovery key, it says
+  `.rni` after changes. After a new access code or recovery key, it says
   that earlier downloads don't open with the new one. The locked screen
   says that the copy lives in this browser, unless the Folio is a file in
   an opened folder. The credentials text file
   says that it holds keys, not notes. The app never claims that a
   download was kept or is current.
-- An `.rne` file in an opened folder is saved into that file, and only as a
+- An `.rni` file in an opened folder is saved into that file, and only as a
   complete container. The browser's copy is just as encrypted, and goes once
   the file is written and another Folio is opened. A remembered credential
   stays. If the file changes elsewhere, the Folio locks and shows the new
@@ -88,9 +101,9 @@ browser and on any domain.
 
 ## Desktop
 
-`inforno_core::db::protected` opens an `.rne` file into an in-memory SQLite
+`inforno_core::db::protected` opens an `.rni` file into an in-memory SQLite
 connection. Its journal is in memory and `temp_store=MEMORY` keeps sorts,
-temporary tables and VACUUM there too. `connect_folio_db` refuses any `.rne`
+temporary tables and VACUUM there too. `connect_folio_db` refuses any `.rni`
 name or container, so SQLite never creates plaintext at that path.
 `inforno_gui/src/protect.rs` holds the interface.
 
@@ -104,8 +117,9 @@ name or container, so SQLite never creates plaintext at that path.
   it over the file and syncs the folder. A new file is private to the user,
   a replaced one keeps its permissions. Leftover temporary files from an
   interrupted save are removed the next time the Folio opens.
-- Desktop writers guard the file while checking the last payload nonce
-  and replacing the container. An overlapping writer, changed nonce or
+- Desktop writers guard the file while checking which save it has
+  and replacing the container. Each save has 24 new bytes for that, the nonce
+  of its list of saves. An overlapping writer, another save or a
   missing original stops autosave. Save As to another name keeps both
   versions on conflict. Opening a file skips active temporary files.
   These checks coordinate local Inforno instances. Other editors and
@@ -115,20 +129,21 @@ name or container, so SQLite never creates plaintext at that path.
   it fails, a dialog offers to retry, Save As or quit without saving.
 - Clear Folio keeps working on the in-memory connection and saves.
 - Save As writes the current state with the same credentials and continues
-  there. The old file stays, as last saved. If an
+  there. The old file stays, as last saved. Both have the same container ID,
+  like copies made by any other program. If an
   access code or recovery key was changed elsewhere, the new file takes over
-  the changed one and a notice says so. An earlier version of the file, for
+  the changed one and a notice says so. It keeps its own list of saves. An earlier version of the file, for
   example one restored by a sync service, doesn't bring an old one back.
 - New access codes and recovery keys take effect only once a container
   saved with them is stored. Cancelling changes nothing.
 - "Save a plain copy" asks first. "Save an encrypted copy" encrypts a plain
-  Folio into a new `.rne` and opens it, leaving the plain file unchanged.
-- "Save a copy with new keys" encrypts an open `.rne` into a new container
+  Folio into a new `.rni` and opens it, leaving the plain file unchanged.
+- "Save a copy with new keys" encrypts an open `.rni` into a new container
   that shares no key with the old one, and continues there. The old file
   stays, and the notice says to delete it. The open Folio's own file is
   refused as the destination. The contents go from memory straight into the
   new container, never to disk unencrypted.
-- The Home Folio stays `.rno`. Opening a downloaded `.rne` keeps it
+- The Home Folio stays `.rno`. Opening a downloaded `.rni` keeps it
   encrypted unless the user chooses a plain copy.
 - The decrypted Folio can be swapped to disk like any memory of the app.
   Drafts that are not yet notes are not saved, as with `.rno` files.
@@ -143,9 +158,12 @@ This is optional, off by default, and never opens anything by itself.
   safer. A recovery key is never stored. Nothing about it goes into the
   file, so the format and the Web app know nothing of it.
 - The code is saved only after it was typed and has opened the Folio. It is
-  tied to the container ID and the salt of the access code. A copy with
-  another access code says so and asks. Inforno never tries a saved code on
-  a file it doesn't belong to.
+  tied to the container ID, so Inforno never tries it on another container.
+  A new access code doesn't change that ID. So Inforno can't tell yet that a
+  saved code is out of date. The button is there, the code doesn't open the
+  file, and then the dialog says that this copy has another code and asks for
+  it. The next version of the record notices it before (section 6 of the
+  format).
 - Storage is the Vaultorno daemon, or without it `systemd-creds --user`
   (systemd 256 or newer) or Windows DPAPI. The dialog says which one and
   what it doesn't protect against. Before offering anything without the
@@ -154,7 +172,7 @@ This is optional, off by default, and never opens anything by itself.
 - It has no time limit unless the user picks one. A code past its limit is
   never used and is deleted at the next look at the record.
 - When the access code changes, the file is written first and the record
-  second. A crash in between leaves a code that no longer matches, so
+  second. A crash in between leaves a code that no longer opens it, so
   Inforno asks for the new one.
 - "Forget on this device" is in the dialog and in the Folio menu. It works
   while the Folio is locked and while saving it fails. The API Keys window
@@ -166,6 +184,6 @@ This is optional, off by default, and never opens anything by itself.
 ## Later slots
 
 Consider a key file, YubiKey FIDO2 hmac-secret, WebAuthn PRF where
-available, and local TPM 2.0 unlock. Each needs its own container format
-version with a slot table. Passkeys belong to the website's domain, so they
+available, and local TPM 2.0 unlock. The format has room for other kinds of
+slots, and programs that don't know one skip it. Passkeys belong to the website's domain, so they
 must stay optional. Keep machine-bound material on that machine.

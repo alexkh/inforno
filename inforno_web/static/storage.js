@@ -1,4 +1,6 @@
 // All state is origin-local. Listing names does not pull the images into RAM.
+import { isEncrypted } from "./rni.js";
+
 export function openStore() {
     return new Promise((resolve, reject) => {
         const request = indexedDB.open("inforno", 1);
@@ -66,9 +68,6 @@ export function select(db, id) {
     });
 }
 
-const encrypted = bytes =>
-    bytes?.length >= 4 && bytes[0] === 82 && bytes[1] === 78 && bytes[2] === 69 && bytes[3] === 0;
-
 // IndexedDB serializes overlapping read/write transactions across tabs.
 // Compare and advance the revision in the SAME transaction as the image.
 // A record marked encrypted only ever receives an encrypted container.
@@ -83,8 +82,8 @@ export function write(db, meta, bytes, read = false) {
         current.onsuccess = () => {
             if ((current.result?.revision ?? 0) !== meta.revision) return abort("conflict");
             if (meta.place && !read) next.place = { ...meta.place, ...current.result?.place, pending: true };
-            const secure = meta.kind === "rne" || current.result?.kind === "rne";
-            if (secure && (meta.kind !== "rne" || !encrypted(bytes))) return abort("downgrade");
+            const secure = meta.kind || current.result?.kind;
+            if (secure && (meta.kind !== "rni" || !isEncrypted(bytes))) return abort("downgrade");
             try {
                 rows.put(next);
                 store("images").put(bytes, meta.id);
@@ -105,7 +104,7 @@ export function visit(db, meta, navigation) {
         const current = rows.get(meta.id);
         current.onsuccess = () => {
             const row = current.result;
-            if (row?.revision === meta.revision && row.kind !== "rne") rows.put({ ...row, navigation });
+            if (row?.revision === meta.revision && !row.kind) rows.put({ ...row, navigation });
         };
     });
 }

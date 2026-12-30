@@ -13,7 +13,7 @@ function stop(reason) {
 async function start() {
     if (!module) {
         try {
-            const response = await fetch(new URL("./inforno_rne_web_bg.wasm", import.meta.url));
+            const response = await fetch(new URL("./inforno_rni_web_bg.wasm", import.meta.url));
             if (!response.ok) throw response.status;
             module = await WebAssembly.compile(await response.arrayBuffer());
         } catch {
@@ -21,7 +21,7 @@ async function start() {
         }
     }
     if (!worker) {
-        worker = new Worker(new URL("./rne_worker.js", import.meta.url), { type: "module" });
+        worker = new Worker(new URL("./rni_worker.js", import.meta.url), { type: "module" });
         worker.onmessage = ({ data }) => {
             const request = pending.get(data.id);
             if (!request) return;
@@ -51,6 +51,9 @@ export function lock() {
     stop("locked");
 }
 
-export const MAX_FILE = 256 + 65 * 1024 * 1024 + 16;
-export const isEncrypted = bytes =>
-    bytes.length >= 4 && bytes[0] === 82 && bytes[1] === 78 && bytes[2] === 69 && bytes[3] === 0;
+const startsWith = (bytes, text) => Array.from(text).every((c, i) => bytes?.[i] === c.charCodeAt(0));
+export const isEncrypted = bytes => startsWith(bytes, "RNI\0");
+/** The first bytes tell a collection from a Folio, before anyone is asked for
+ *  a code. A plain one is a database in an `.rni`. */
+export const isCollection = (bytes, name) => isEncrypted(bytes) ? bytes[5] === 2
+    : /\.rni$/i.test(name) && startsWith(bytes, "SQLite format 3\0");

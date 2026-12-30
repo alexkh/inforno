@@ -16,7 +16,7 @@ thread_local! {
 const TIME: i64 = 1_800_000_000;
 const MAX: usize = 1 << 20;
 const CODE: &str = "AEUXM36KYSG899";
-const ROOT: &str = "RRRRRRRRRRRRRR";
+const OWNER: &str = "RRRRRRRRRRRRRR";
 const BORIS: &str = "BBBBBBBBBBBBBB";
 const VERA: &str = "VVVVVVVVVVVVVV";
 
@@ -66,7 +66,7 @@ fn independent_vector_with_one_member() {
         assert_eq!(session.container_id(), file[8..24]);
         assert_eq!((session.list_number(), session.members().len(), session.saves().len()), (1, 1, 1));
         let me = session.me();
-        assert_eq!((me.name.as_str(), me.role, me.joined, me.left), ("Alex", Role::Root, 1, None));
+        assert_eq!((me.name.as_str(), me.role, me.joined, me.left), ("owner", Role::Owner, 1, None));
         let save = &session.saves()[0];
         assert_eq!((save.number(), save.time(), save.author(), save.size()), (1, TIME, me.id, 512));
         // The steps between, for whoever writes another reader.
@@ -85,21 +85,21 @@ fn independent_vector_with_many_members() {
     let file = &v["many"];
     assert_eq!(inspect(&file[..64], file.len() as u64).unwrap().kind, Kind::Collection);
     for (opened, name, role) in [
-        (code(file, ROOT), "Alex", Role::Root),
-        (recovery(file, &v["many_recovery"]), "Alex", Role::Root),
-        (code(file, BORIS), "Борис", Role::Editor),
+        (code(file, OWNER), "owner", Role::Owner),
+        (recovery(file, &v["many_recovery"]), "owner", Role::Owner),
+        (code(file, BORIS), "boris", Role::Editor),
         // Her slot comes after one of an unknown kind.
-        (code(file, VERA), "Vera", Role::Reader),
+        (code(file, VERA), "vera", Role::Reader),
     ] {
         let (session, image) = opened.unwrap();
         assert_eq!(*image, v["image"]);
         assert_eq!((session.me().name.as_str(), session.me().role), (name, role));
         let members: Vec<_> = session.members().iter().map(|m| (m.name.as_str(), m.role, m.joined, m.left)).collect();
         assert_eq!(members, [
-            ("Alex", Role::Root, 1, None),
-            ("Борис", Role::Editor, 1, None),
-            ("Vera", Role::Reader, 2, None),
-            ("Eva", Role::Editor, 1, Some(2)),
+            ("owner", Role::Owner, 1, None),
+            ("boris", Role::Editor, 1, None),
+            ("vera", Role::Reader, 2, None),
+            ("eva", Role::Editor, 1, Some(2)),
         ]);
         let saves: Vec<_> = session.saves().iter().map(|s| (s.number(), s.time(), s.list_number())).collect();
         assert_eq!(saves, [(3, TIME + 9 * 31_536_000, 1), (4, TIME, 2), (9, -1, 2)]);
@@ -111,15 +111,17 @@ fn independent_vector_with_many_members() {
 fn create_save_and_open() {
     let image = vector("image");
     let access = credential::access_code().unwrap();
-    let (mut prepared, key) = Session::create(Kind::Folio, "Alex", &access).unwrap();
+    let (mut prepared, key) = Session::create(Kind::Folio, &access).unwrap();
     let file = prepared.save(&image, TIME).unwrap();
     // Storing it may fail, so it can be made again. No nonce comes twice.
     let again = prepared.save(&image, TIME).unwrap();
     let session = prepared.stored();
     let access_end = START + session.access.len();
-    assert_eq!(session.access.len(), 652);
+    assert_eq!(session.access.len(), 653);
     assert_eq!(file[..access_end], again[..access_end]);
-    assert_ne!(file[access_end..access_end + 24], again[access_end..access_end + 24]);
+    let stamp = inspect(&file[..64], file.len() as u64).unwrap().stamp();
+    assert_eq!(stamp, access_end..access_end + 24);
+    assert_ne!(file[stamp.clone()], again[stamp]);
     let numbers = [&file, &again].map(|file| reopen(file, &session).unwrap().0.saves()[0].number());
     assert_eq!(numbers, [1, 2]);
     for file in [&file, &again] {
@@ -132,7 +134,7 @@ fn create_save_and_open() {
     }
     assert_eq!(reopen(&again, &session).unwrap().0.saves(), session.saves());
     // Another container shares nothing with it.
-    let (mut other, other_key) = Session::create(Kind::Folio, "Alex", &access).unwrap();
+    let (mut other, other_key) = Session::create(Kind::Folio, &access).unwrap();
     let other = other.save(&image, TIME).unwrap();
     assert_ne!(file[8..24], other[8..24]);
     assert_ne!(file[24..40], other[24..40]);
@@ -156,17 +158,13 @@ fn argon2_runs_once_or_never() {
 #[test]
 fn refuse_what_cannot_be_written() {
     let image = vector("image");
-    for name in ["", &"x".repeat(201)] {
-        assert_eq!(error(Session::create(Kind::Folio, name, CODE)), Error::Name);
-    }
     for code in ["", "aeuxm36kysg899", "AEUXM36KYSG89", "AEUXM36KYSG89O"] {
-        assert_eq!(error(Session::create(Kind::Folio, "Alex", code)), Error::Credential);
+        assert_eq!(error(Session::create(Kind::Folio, code)), Error::Credential);
     }
-    let longest = "я".repeat(100);
-    let (mut prepared, key) = Session::create(Kind::Collection, &longest, CODE).unwrap();
+    let (mut prepared, key) = Session::create(Kind::Collection, CODE).unwrap();
     assert_eq!(error(prepared.save(b"not a database", TIME)), Error::Image);
     let file = prepared.save(&image, TIME).unwrap();
-    assert_eq!(recovery(&file, &*key).unwrap().0.me().name, longest);
+    assert_eq!(recovery(&file, &*key).unwrap().0.me().name, "owner");
 }
 
 /// Bytes that compress badly, after the marker of SQLite.

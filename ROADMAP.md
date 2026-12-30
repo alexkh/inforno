@@ -12,12 +12,12 @@ are plaintext. No cloud provider, hardware unlock or extension is required.
 2. **Stage 4.0.1.** The [standalone server](inforno_server/README.md) embeds
    the site and supports configurable ports, offline hosting and automatic
    HTTPS. Validate public certificate issuance and renewal before rollout.
-3. **Stage 4.1.** [RNE draft 1](inforno_rne/FORMAT.md) has a shared codec
-   and native and browser tests. Review before freezing v1. The SQLite
-   schema stays the same inside both file formats.
-4. **Stage 4.2.** [Encrypted Folios](inforno_web/RNE.md) are opt-in.
+3. **Stage 4.1.** `.rne`, the first encrypted format, had a shared codec
+   and native and browser tests. The SQLite schema stays the same inside an
+   encrypted file.
+4. **Stage 4.2.** [Encrypted Folios](inforno_web/RNI.md) are opt-in.
    Plain `.rno` stays the default, including the Home Folio. Open, edit,
-   autosave, lock and download `.rne` Folios on web and desktop with a
+   autosave, lock and download encrypted Folios on web and desktop with a
    generated access code and an offline recovery key. Load encryption in
    the browser only when needed. Verify both directions on real desktop
    fixtures. Require explicit consent for plaintext export.
@@ -29,19 +29,19 @@ are plaintext. No cloud provider, hardware unlock or extension is required.
    dialog and on the locked screen say that keys alone cannot restore a
    lost Folio and that a download is a separate copy. Small screens get a
    menu button that opens all controls as one scrollable list.
-5. **Stage 4.3.** [Optional desktop device unlock](inforno_web/RNE.md#unlock-with-one-click-on-this-device)
+5. **Stage 4.3.** [Optional desktop device unlock](inforno_web/RNI.md#unlock-with-one-click-on-this-device)
    opens a chosen encrypted Folio with one click. It works with the Vaultorno
    daemon, and with a plain warning without it on Linux and Windows. "Save a
    copy with new keys" replaces every key after a device was lost. The access
    code and the recovery key always work without either.
 
-Stages 4.1 to 4.3 describe the `.rne` format. It is replaced by `.rni` before
-RC1, see below.
+Stages 4.1 to 4.3 began with the `.rne` format. `.rni` has replaced it, without
+conversion, see below.
 
 ## Next, in this order
 
 1. **`.rni` design** (done). One container for a locked Folio or for a collection of
-   Folios, with a code for each member, who can be root, editor or reader. The
+   Folios, with a code for each member, who can be owner, editor or reader. The
    [design](inforno_rni/FORMAT_RNI.md) is approved.
 2. **Search** (done). One field and one results view in both apps. It finds
    chat titles and messages in the open Folio. Upper and lower case don't matter
@@ -86,8 +86,9 @@ RC1, see below.
      the code. The results stay when a result opens another Folio, except those
      from an encrypted one.
 5. **`.rni` in Desktop and Web.** First the codec (done: it creates, opens and saves
-   containers and changes their members, and no app uses it yet), then opening and
-   saving with one member, then managing members. `.rne` goes away without conversion.
+   containers and changes their members), then opening and saving with one member
+   (done), then what a device remembers and no size limit on the Web, then managing
+   members.
 6. **Discreet display.** Remove locks and "encrypted" badges from lists, tabs and
    titles, so that screenshots don't show where secrets are. The details of a
    file and the send dialog still say it.
@@ -113,12 +114,12 @@ RC1, see below.
   connection. With that scope Inforno sees only files it created or that the
   user picked once. Ask before adding Google Picker. Detect concurrent updates
   and keep local work on conflict or token expiry. Then Dropbox and others.
-- **Secrets:** a table for small encrypted entries, for root and editors, or
+- **Secrets:** a table for small encrypted entries, for the owner and editors, or
   sealed for one outside service such as ComfyUI. Needs a schema change.
 - **Note history** in tables of its own. Off by default, per Folio or chat, for
   90 days or forever. Needs a schema change.
 - **Bundles:** several Folios in one `.rni` for sending, backup and automation.
-- **AIs with their own key** through `autorno`: as reader, editor or root. A
+- **AIs with their own key** through `autorno`: as reader, editor or owner. A
   person's recovery key always opens such a Folio too. AIs get a locker of their
   own, `folio_unlock` stays Inforno's alone.
 - **Stage 4.4,** hardware unlock, as another way to a member's own key. Test lost

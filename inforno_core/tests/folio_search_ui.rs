@@ -25,7 +25,7 @@ fn folio_search_ui() {
     let base = fs::canonicalize(tmp.path()).unwrap();
     let (path, folder) = (base.join("notebook.rno"), base.join("shelf"));
     fs::create_dir(&folder).unwrap();
-    let (travel, work, secret) = (folder.join("travel_plans.rno"), folder.join("work.rno"), folder.join("secret.rne"));
+    let (travel, work, secret) = (folder.join("travel_plans.rno"), folder.join("work.rno"), folder.join("secret.rni"));
     let conn = db::connect_folio_db(&path).unwrap();
     chat(&conn, "Here", None, "the first needle");
     chat(&conn, "Other", None, "hay");
@@ -38,7 +38,7 @@ fn folio_search_ui() {
     let mut conn = db::open_scratch_folio().unwrap();
     chat(&conn, "Hidden", None, "a hidden needle");
     let pending = protected::new_credentials().unwrap();
-    let (code, key) = (pending.secrets.code.clone().unwrap(), pending.secrets.rnekey.clone().unwrap());
+    let (code, key) = (pending.secrets.code.clone().unwrap(), pending.secrets.rnikey.clone().unwrap());
     Protected::create(&secret, pending, &mut conn).unwrap();
     fs::write(folder.join("broken.rno"), vec![7; 5000]).unwrap();
     shelf::change(&base.join("home/data/inforno/folio_list.json"), |s| s.folders = vec![folder.clone()]).unwrap();
@@ -54,5 +54,5 @@ fn folio_search_ui() {
     assert_eq!([&secret, &folder.join("broken.rno")].map(|file| fs::read(file).unwrap()), before);
     let mut files: Vec<_> = fs::read_dir(&folder).unwrap().flatten().map(|e| e.file_name()).collect();
     files.sort();
-    assert_eq!(files, ["broken.rno", "secret.rne", "travel_plans.rno", "work.rno"], "nothing beside them");
+    assert_eq!(files, ["broken.rno", "secret.rni", "travel_plans.rno", "work.rno"], "nothing beside them");
 }

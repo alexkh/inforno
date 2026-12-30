@@ -1,5 +1,10 @@
 """Shared Playwright launcher for local release tests."""
 import os
+import re
+
+# What only an encrypted Folio downloads. Tests of plain Folios watch that nothing
+# like it is requested, and those of encrypted ones that it is.
+ENCRYPTION = re.compile(r"inforno_rni_web(_bg\.wasm|\.js)|rni_worker\.js")
 
 
 def launch(pw):

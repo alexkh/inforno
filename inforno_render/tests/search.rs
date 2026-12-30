@@ -324,7 +324,7 @@ impl Shelf {
         let folios: BTreeMap<PathBuf, Option<Connection>> = [
             ("/a/open.rno", Some(folio(&[("Here", "the first needle"), ("Other", "hay")]))),
             ("/a/trips.rno", Some(trips)),
-            ("/b/secret.rne", None),
+            ("/b/secret.rni", None),
             ("/b/work.rno", Some(folio(&[("Tasks", "find the NEEDLE"), ("Needles", "title")]))),
         ].into_iter().map(|(k, c)| (k.into(), c)).collect();
         let listed = folios.keys().map(|key| Place {
@@ -432,7 +432,7 @@ fn folios_and_folders_are_chosen_in_the_menu() {
     assert!(app.shows("In Folios: 4"));
     let errands = shelf.search(&mut app, "needle");
     let places: Vec<_> = errands[0].places.iter().map(|p| p.to_str().unwrap()).collect();
-    assert_eq!(places, ["/a/trips.rno", "/b/secret.rne", "/b/work.rno"], "as they are listed");
+    assert_eq!(places, ["/a/trips.rno", "/b/secret.rni", "/b/work.rno"], "as they are listed");
 }
 
 fn everywhere(shelf: &mut Shelf, key: &str) -> App {

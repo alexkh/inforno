@@ -11,7 +11,7 @@ pub(super) fn numbers(session: &Session) -> Vec<u64> {
 
 /// A new container, saved once. Its use of Argon2id isn't counted.
 fn new_container() -> (Session, Vec<u8>) {
-    let (mut prepared, _) = Session::create(Kind::Folio, "Alex", CODE).unwrap();
+    let (mut prepared, _) = Session::create(Kind::Folio, CODE).unwrap();
     let file = prepared.save(&vector("image"), TIME).unwrap();
     STRETCHED.set(0);
     (prepared.stored(), file)
@@ -20,7 +20,7 @@ fn new_container() -> (Session, Vec<u8>) {
 /// Alex, Boris and Vera, each on a device of their own, and their file.
 pub(super) fn three() -> (Vec<u8>, [Session; 3]) {
     let file = vector("many");
-    let sessions = [ROOT, BORIS, VERA].map(|c| code(&file, c).unwrap().0);
+    let sessions = [OWNER, BORIS, VERA].map(|c| code(&file, c).unwrap().0);
     (file, sessions)
 }
 
@@ -47,7 +47,7 @@ fn one_record_per_sitting() {
     assert_eq!(STRETCHED.get(), 0);
     // Nor does it replace what someone else saved under its session ID.
     let (_, [_, boris, vera]) = three();
-    let mut same = Session { id: boris.saves()[2].session(), ..code(&vector("many"), ROOT).unwrap().0 };
+    let mut same = Session { id: boris.saves()[2].session(), ..code(&vector("many"), OWNER).unwrap().0 };
     assert_ne!(same.me, boris.me);
     let file = same.save(&vector("image"), TIME).unwrap();
     assert_eq!(numbers(&reopened(&file, &vera)), [3, 4, 9, 10]);
@@ -217,7 +217,7 @@ fn a_replaced_save_must_follow_the_same_one() {
 }
 
 #[test]
-fn a_device_compares_what_root_signed() {
+fn a_device_compares_what_the_owner_signed() {
     let (file, [_, boris, vera]) = three();
     let seen = vera.seen();
     // Boris can seal the same list again. Its bytes differ, and it's the same list.

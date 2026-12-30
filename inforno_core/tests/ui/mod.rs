@@ -23,7 +23,7 @@ pub fn plain_notes(file: &Path) -> Vec<String> {
 pub fn encrypted(path: &Path) -> (String, String) {
     let pending = protected::new_credentials().unwrap();
     let code = pending.secrets.code.as_ref().unwrap().to_string();
-    let key = pending.secrets.rnekey.as_ref().unwrap().to_string();
+    let key = pending.secrets.rnikey.as_ref().unwrap().to_string();
     Protected::create(path, pending, &mut db::open_scratch_folio().unwrap()).unwrap();
     (code, key)
 }
@@ -31,18 +31,18 @@ pub fn encrypted(path: &Path) -> (String, String) {
 /// Runs the script on a new encrypted Folio in `dir`, and gives back its
 /// path, access code and recovery key.
 pub fn run(dir: &Path, mode: &str) -> (PathBuf, String, String) {
-    let path = dir.join("Notebook.rne");
+    let path = dir.join("Notebook.rni");
     let mut conn = db::open_scratch_folio().unwrap();
     let mut chat = Chat { title: "Field notes".into(), ..Default::default() };
     db::mk_chat(&conn, &mut chat).unwrap();
     let pending = protected::new_credentials().unwrap();
     let code = pending.secrets.code.clone().unwrap();
     let words = pending.secrets.words.clone().unwrap();
-    let key = pending.secrets.rnekey.clone().unwrap();
+    let key = pending.secrets.rnikey.clone().unwrap();
     Protected::create(&path, pending, &mut conn).unwrap();
     let mut bad = fs::read(&path).unwrap();
     bad[4] = 2;
-    fs::write(dir.join("Newer.rne"), &bad).unwrap();
+    fs::write(dir.join("Newer.rni"), &bad).unwrap();
     let mut child = script(&path, mode).stdin(Stdio::piped()).spawn().unwrap();
     writeln!(child.stdin.take().unwrap(), "{}\n{}\n{}", *code, *key, *words).unwrap();
     assert!(child.wait().unwrap().success());

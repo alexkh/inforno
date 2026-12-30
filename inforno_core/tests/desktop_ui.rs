@@ -9,5 +9,5 @@ fn desktop_ui() {
     let tmp = tempfile::tempdir().unwrap();
     let (path, code, _) = run(tmp.path(), "all");
     assert_eq!(notes(&path, &code), ["Saved in the desktop Folio", "Recovered after retry"]);
-    assert_eq!(notes(&tmp.path().join("Separate.rne"), &code), ["Concurrent edit"]);
+    assert_eq!(notes(&tmp.path().join("Separate.rni"), &code), ["Concurrent edit"]);
 }

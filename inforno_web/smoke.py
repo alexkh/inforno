@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 from playwright.sync_api import sync_playwright
-from browser_test import launch
+from browser_test import ENCRYPTION, launch
 
 
 def compact(browser, url, name):
@@ -17,7 +17,7 @@ def compact(browser, url, name):
     page = browser.new_page(viewport={"width": 360, "height": 740}, locale="ru",
                             accept_downloads=True)
     encryption, errors = [], []
-    page.on("request", lambda r: encryption.append(r.url) if "inforno_rne_web" in r.url or "rne_worker.js" in r.url else None)
+    page.on("request", lambda r: encryption.append(r.url) if ENCRYPTION.search(r.url) else None)
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
     page.goto(url)
@@ -59,7 +59,7 @@ def check(browser, url):
     page = browser.new_page(viewport={"width": 1320, "height": 900}, locale="en")
     requests, errors = [], []
     encryption = []
-    page.on("request", lambda r: encryption.append(r.url) if "inforno_rne_web" in r.url or "rne_worker.js" in r.url else None)
+    page.on("request", lambda r: encryption.append(r.url) if ENCRYPTION.search(r.url) else None)
     page.on("request", lambda r: requests.append(r.url))
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)

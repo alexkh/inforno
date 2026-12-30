@@ -12,7 +12,7 @@ use ui::{notes, run};
 fn new_keys_ui() {
     let tmp = tempfile::tempdir().unwrap();
     let (path, code, key) = run(tmp.path(), "new-keys");
-    let copy = path.with_file_name("Notebook_new.rne");
+    let copy = path.with_file_name("Notebook_new.rni");
     assert_eq!(notes(&path, &code), ["Before"], "the old file stays as it was");
     for old in [&code, &key] {
         assert!(Protected::open(&copy, old).is_err());
@@ -22,7 +22,7 @@ fn new_keys_ui() {
     // nothing readable is left beside it, in either file or a third one.
     for entry in fs::read_dir(tmp.path()).unwrap().flatten().filter(|e| e.path().is_file()) {
         let bytes = fs::read(entry.path()).unwrap();
-        assert!(bytes.starts_with(b"RNE\0"), "{:?}", entry.path());
+        assert!(bytes.starts_with(b"RNI\0"), "{:?}", entry.path());
         assert!(!bytes.windows(6).any(|w| w == b"Before"), "{:?}", entry.path());
     }
 }

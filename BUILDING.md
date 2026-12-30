@@ -278,7 +278,7 @@ There is no Drive connection or upload.
 Open **Folios** to create or switch Folios or import a separate browser
 copy of a local `.rno`. The original file stays untouched. Import checks
 the SQLite image and schema before replacing the current editor. The web
-import limit is 64 MiB. Use desktop for older versions, WAL databases
+import limit for plain Folios is 64 MiB. Use desktop for older versions, WAL databases
 and custom triggers on Inforno tables. Close the desktop file before
 copying it. The browser never runs migrations.
 
@@ -295,9 +295,9 @@ versions. Browser storage can be cleared or evicted. Use **Download .rno**
 for backups, especially if autosave fails. Wait for the browser to finish
 the download before closing the tab.
 
-Encrypted `.rne` Folios are optional. See [the encrypted Folio notes](inforno_web/RNE.md).
+Encrypted `.rni` Folios are optional. See [the encrypted Folio notes](inforno_web/RNI.md).
 The browser stores only their containers. The build produces a second, small
-module, `inforno_rne_web`, which the page downloads only when an encrypted
+module, `inforno_rni_web`, which the page downloads only when an encrypted
 Folio is created, opened or unlocked. It runs in its own worker.
 
 From the repository root, with a recent stable Rust toolchain, Clang and
@@ -347,8 +347,8 @@ adapt the tests to use your own data.
 ~~~sh
 python3 -m pip install playwright
 python3 -m playwright install chromium firefox
-sh inforno_web/build-rne-test.sh
-cargo test --release --locked -p inforno_rne
+sh inforno_web/build-rni-test.sh
+cargo test --release --locked -p inforno_rni
 cargo test --release --locked -p inforno_core --lib db::protected
 cargo build --release --locked -p inforno
 (
@@ -549,34 +549,10 @@ switch. Check the actual HTTPS URL in a clean browser profile, edit a
 note, reload, download and reopen it. The packaged smoke test runs the
 archive at both the root and `/demo/inforno/` before deployment.
 
-### RNE format tests
-
-Stage 4.1 adds the [draft codec](inforno_rne/FORMAT.md). The example
-module is built under `inforno_web/target/rne` and excluded from the site
-ZIP. The isolated browser test uses a dedicated worker, disposable keys
-and a temporary loopback server serving only synthetic test data. It
-opens a desktop Folio with both credentials, changes one note and returns
-encrypted bytes to Rust. A new browser-created container must also decode
-to the original SQLite image byte for byte. Use only the test fixture.
-
-The native vector needs no Python dependencies. To independently generate
-it, use Python with argon2-cffi, PyNaCl and zstandard. The two output lines
-are hex for a synthetic SQLite image and its RNE container. Another Zstandard
-version may produce a different valid compressed representation.
-
-~~~sh
-python3 inforno_rne/tests/vector.py
-cargo run --release --locked -p inforno_rne --example measure -- /path/to/test.rno
-~~~
-
-The measurement example takes a disposable local file. It reports setup,
-median save time for eleven warm saves, size and Linux peak RSS. It reads
-and verifies in memory without writing a file.
-
 ### RNI format tests
 
-`inforno_rni` is the codec of the [format that replaces `.rne`](inforno_rni/FORMAT_RNI.md).
-No app uses it yet. Its tests need no Python:
+`inforno_rni` is the codec of the [encrypted format](inforno_rni/FORMAT_RNI.md).
+Its tests need no Python:
 
 ~~~sh
 cargo test --release --locked -p inforno_rni
@@ -595,6 +571,13 @@ It also makes the test vectors. Do that only after the format changes:
 ~~~sh
 python3 inforno_rni/tests/vector.py > inforno_rni/tests/vector.hex
 ~~~
+
+`inforno_web/build-rni-test.sh` builds an example module under `inforno_web/target/rni`,
+which is not in the site ZIP. The test `rni_desktop_worker_roundtrip` runs it in a worker
+of its own, with disposable keys and a temporary loopback server that has only synthetic
+test data. It opens a desktop Folio with both credentials, changes one note and returns
+encrypted bytes to Rust. A container made in the browser must also decode to the original
+SQLite image byte for byte.
 
 ## Standalone server
 

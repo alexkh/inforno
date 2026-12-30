@@ -1,5 +1,5 @@
 """Search in the real web interface. Invoked by inforno_core/tests/web_roundtrip.rs
-with a temporary folder holding Search.rno, the same chats in Secret.rne and that
+with a temporary folder holding Search.rno, the same chats in Secret.rni and that
 file's disposable access code. The app draws on a canvas, so the marked words are
 counted by their colour. Set SCREENSHOTS to a folder to keep screenshots, and look
 at them: a count can't tell whether the right word is marked."""
@@ -12,7 +12,7 @@ import sys
 from threading import Thread
 
 from playwright.sync_api import sync_playwright
-from browser_test import launch
+from browser_test import ENCRYPTION, launch
 
 folder = Path(sys.argv[1])
 shots = Path(os.environ["SCREENSHOTS"]) if os.getenv("SCREENSHOTS") else None
@@ -72,7 +72,7 @@ def open_page(context, url):
     page = context.new_page()
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
-    page.on("request", lambda r: encryption.append(r.url) if "inforno_rne_web" in r.url or "rne_worker.js" in r.url else None)
+    page.on("request", lambda r: encryption.append(r.url) if ENCRYPTION.search(r.url) else None)
     page.goto(url)
     ready(page)
     return page
@@ -183,8 +183,9 @@ def unlock(page):
 def encrypted(context, url):
     """After locking, no result, highlight or query may stay visible."""
     page = open_page(context, url)
-    page.set_input_files("#file", folder / "Secret.rne")
+    page.set_input_files("#file", folder / "Secret.rni")
     unlock(page)
+    assert encryption, "the watch for the encryption module notices nothing"
     page.mouse.move(700, 700)
     page.wait_for_timeout(500)
     fresh = picture(page)

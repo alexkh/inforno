@@ -11,7 +11,7 @@ the static site and embedding it in the standalone server without a Python
 interpreter or Python packages. Use Rust for build logic, alongside the
 required toolchains and ordinary system tools.
 
-Keep the existing Python tests and independent RNE fixture generator. CI
+Keep the existing Python tests and independent RNI fixture generator. CI
 may install Python for test steps. Build and packaging steps must work
 independently of that test environment and must never depend on running
 those scripts.

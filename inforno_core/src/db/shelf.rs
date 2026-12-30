@@ -122,14 +122,14 @@ mod tests {
     #[test]
     fn a_folder_lists_folios_by_name_and_opens_none() {
         let dir = tempfile::tempdir().unwrap();
-        for name in ["beta.rno", "Alpha.RNO", "Мои заметки.rno", "damaged.rno", "secret.rne", ".hidden.rno",
+        for name in ["beta.rno", "Alpha.RNO", "Мои заметки.rno", "damaged.rno", "secret.rni", ".hidden.rno",
                      ".x.rno.123.inforno-tmp", "notes.txt", "beta.rno-journal", "rno"] {
             fs::write(dir.path().join(name), b"not a Folio at all").unwrap();
         }
         fs::create_dir(dir.path().join("folder.rno")).unwrap();
         fs::write(dir.path().join("folder.rno/below.rno"), b"").unwrap();
         let before: Vec<_> = fs::read_dir(dir.path()).unwrap().flatten().map(|e| e.metadata().unwrap().modified().unwrap()).collect();
-        assert_eq!(listed(dir.path()), ["Alpha.RNO", "beta.rno", "damaged.rno", "secret.rne", "Мои заметки.rno"]);
+        assert_eq!(listed(dir.path()), ["Alpha.RNO", "beta.rno", "damaged.rno", "secret.rni", "Мои заметки.rno"]);
         let after: Vec<_> = fs::read_dir(dir.path()).unwrap().flatten().map(|e| e.metadata().unwrap().modified().unwrap()).collect();
         assert_eq!(before, after, "looking changes nothing");
         let gone = dir.path().join("gone");
@@ -192,7 +192,7 @@ mod tests {
         open.execute_batch("INSERT INTO rno_chat (id, title) VALUES (1, 'found')").unwrap();
         fs::write(at("empty.rno"), b"").unwrap();
         fs::write(at("damaged.rno"), [7; 5000]).unwrap();
-        fs::write(at("secret.rne"), b"RNE\0and more, all of it encrypted").unwrap();
+        fs::write(at("secret.rni"), b"RNI\0and more, all of it encrypted").unwrap();
         let other = |name: &str, sql: &str| Connection::open(at(name)).unwrap().execute_batch(sql).unwrap();
         other("someone_elses.rno", "CREATE TABLE notes (text)");
         drop(super::super::connect_folio_db(&at("wal.rno")).unwrap());
@@ -208,7 +208,7 @@ mod tests {
         let title: String = conn.query_row("SELECT title FROM rno_chat", [], |r| r.get(0)).unwrap();
         assert_eq!(title, "found");
         assert!(conn.execute_batch("DELETE FROM rno_chat").is_err());
-        for name in ["empty.rno", "damaged.rno", "secret.rne", "someone_elses.rno", "wal.rno", "gone.rno"] {
+        for name in ["empty.rno", "damaged.rno", "secret.rni", "someone_elses.rno", "wal.rno", "gone.rno"] {
             assert!(look_into(&at(name)).is_none(), "{name}");
         }
         assert_eq!(state(), before);

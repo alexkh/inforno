@@ -22,7 +22,10 @@ pub(crate) const MAX_MEMBERS: usize = 256;
 /// Active members that Inforno makes. It reads up to `MAX_MEMBERS`.
 pub const MAX_ACTIVE: usize = 64;
 pub(crate) const MAX_FORMER: usize = 1024;
-pub(crate) const MAX_NAME: usize = 200;
+/// The longest nickname.
+pub(crate) const MAX_NAME: usize = 60;
+/// The owner's nickname, always.
+pub(crate) const OWNER: &str = "owner";
 /// Sittings that a container remembers.
 pub const MAX_RECORDS: usize = 512;
 
@@ -71,6 +74,14 @@ pub struct Overview {
     pub id: [u8; 16],
     pub(crate) access: usize,
     pub(crate) saves: usize,
+}
+
+impl Overview {
+    /// Where the file has 24 bytes that are new with each save. With them, a
+    /// program can tell two saves apart without a key.
+    pub fn stamp(&self) -> std::ops::Range<usize> {
+        START + self.access..START + self.access + NONCE
+    }
 }
 
 /// Bytes whose length was checked before.
@@ -158,9 +169,9 @@ pub(crate) struct Access<'a> {
     /// All of them, unknown kinds too.
     pub slots: Vec<Slot<'a>>,
     pub entries: &'a [[u8; ENTRY]],
-    /// The sealed root store.
+    /// The sealed owner's store.
     pub store: &'a [u8],
-    /// `P` in the format: everything that root signs besides the list.
+    /// `P` in the format: everything that the owner signs besides the list.
     pub signed: &'a [u8],
     pub list: &'a [u8],
 }
@@ -180,7 +191,7 @@ impl<'a> Access<'a> {
         for _ in 0..slot_count {
             let start = rest.first_chunk::<8>().ok_or(Error::Size)?;
             let length = u32::from_le_bytes(array(&start[4..])) as usize;
-            // Every kind has a member tag, or root couldn't remove its slots.
+            // Every kind has a member tag, or the owner couldn't remove its slots.
             if !(24..=4096).contains(&length) || !length.is_multiple_of(8) {
                 return Err(Error::Size);
             }
@@ -196,7 +207,7 @@ impl<'a> Access<'a> {
             slots.push(Slot(bytes));
         }
         let (entries, _) = take(rest, members * ENTRY)?.as_chunks();
-        // The root store has 48 bytes for each member except root.
+        // The owner's store has 48 bytes for each member except the owner.
         if take_u32(rest)? as usize != SEALED + 48 * (members - 1) {
             return Err(Error::Size);
         }
@@ -211,7 +222,7 @@ impl<'a> Access<'a> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
-    Root = 1,
+    Owner = 1,
     Editor = 2,
     Reader = 3,
 }
@@ -225,6 +236,7 @@ pub struct Member {
     pub joined: u32,
     /// The list number at which they left, `None` while active.
     pub left: Option<u32>,
+    /// `owner` for the owner, and another nickname for everyone else.
     pub name: String,
     /// Checks their signatures.
     pub(crate) key: [u8; 32],
@@ -237,6 +249,14 @@ impl Member {
             && self.joined <= list_number
             && self.left.is_none_or(|left| list_number < left)
     }
+}
+
+/// `a`–`z`, `0`–`9` and single underscores between them. Nothing that looks
+/// like the owner's nickname: nobody else may seem to be the owner.
+pub(crate) fn is_nickname(name: &str) -> bool {
+    let word = |word: &str| !word.is_empty() && word.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+    let looks = name.replace('_', "").replace('0', "o").replace('3', "e").replace("vv", "w");
+    name.len() <= MAX_NAME && name.split('_').all(word) && !looks.contains(OWNER)
 }
 
 pub(crate) fn write_list(members: &[Member]) -> Vec<u8> {
@@ -254,14 +274,14 @@ pub(crate) fn write_list(members: &[Member]) -> Vec<u8> {
 }
 
 /// Read the list of an access block with this list number and this many
-/// entries. Root's signature is checked before.
+/// entries. The owner's signature is checked before.
 pub(crate) fn read_list(bytes: &[u8], list_number: u32, active: usize) -> Result<Vec<Member>> {
     let rest = &mut &*bytes;
     let mut members: Vec<Member> = Vec::new();
     for _ in 0..take_u16(rest)? {
         let line = take(rest, 60)?;
         let role = match line[16] {
-            1 => Role::Root,
+            1 => Role::Owner,
             2 => Role::Editor,
             3 => Role::Reader,
             _ => return Err(Error::Damaged),
@@ -274,20 +294,24 @@ pub(crate) fn read_list(bytes: &[u8], list_number: u32, active: usize) -> Result
             _ => return Err(Error::Damaged),
         };
         let length = take_u16(rest)?;
-        if line[18..20] != [0, 0] || !(1..=list_number).contains(&joined) || length > MAX_NAME {
+        let name = std::str::from_utf8(take(rest, length)?).map_err(|_| Error::Damaged)?.to_owned();
+        let named = if role == Role::Owner { name == OWNER } else { is_nickname(&name) };
+        if line[18..20] != [0, 0] || !(1..=list_number).contains(&joined) || !named {
             return Err(Error::Damaged);
         }
-        let name = std::str::from_utf8(take(rest, length)?).map_err(|_| Error::Damaged)?.to_owned();
         members.push(Member { id: array(&line[..16]), role, joined, left, name, key: array(&line[28..60]) });
     }
     let current = || members.iter().filter(|m| m.left.is_none());
     let mut ids: Vec<_> = members.iter().map(|m| m.id).collect();
     ids.sort_unstable();
+    let mut names: Vec<_> = current().map(|m| &m.name).collect();
+    names.sort_unstable();
     if !rest.is_empty()
-        || current().filter(|m| m.role == Role::Root).count() != 1
+        || current().filter(|m| m.role == Role::Owner).count() != 1
         || current().count() != active
         || members.len() - active > MAX_FORMER
         || ids.windows(2).any(|two| two[0] == two[1])
+        || names.windows(2).any(|two| two[0] == two[1])
     {
         return Err(Error::Damaged);
     }

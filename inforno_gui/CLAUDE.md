@@ -89,9 +89,9 @@ Neither crate may depend on Realms, FUSE, vaultorno, tokio, ollama-rs or openrou
 - `ChatQue`, `ChatStreamEvent`, `FileOp` / `FileOpMsg`: `run_chat_stream_router` sends a query to the backend its preset's `ChatRouter` names. A `Manual` preset sends nothing anywhere
 - Conversions to the Ollama and OpenRouter message types (`WireRole`, `WireMessages`); note cells never reach a model
 
-**`db/mod.rs`**: where Folios live on disk, and opening them (`connect_folio_db`, which refuses encrypted `.rne` files)
+**`db/mod.rs`**: where Folios live on disk, and opening them (`connect_folio_db`, which refuses every `.rni`)
 
-**`db/protected.rs`**: encrypted `.rne` Folios. `Protected::open` decrypts into an in-memory connection; `save` writes complete containers atomically and refuses with `Conflict` if another program replaced the file; `new_code`, `new_recovery` and `apply` replace credentials only once stored. They keep the data key; only `copy_with_new_keys` makes a container with its own. `Identity` is the container ID and access code salt, readable without a credential. `inforno_web/RNE.md` has the rules
+**`db/protected.rs`**: encrypted `.rni` Folios. `Protected::open` decrypts into an in-memory connection; `save` writes complete containers atomically and refuses with `Conflict` if another program replaced the file; `new_code`, `new_recovery` and `apply` replace credentials only once stored. They stay in the same container; only `copy_with_new_keys` makes another one. `save_as` after a conflict takes over new credentials, but never the other list of saves. The first bytes of a file decide what it is, never its name (`is_collection`). `Identity` is the container ID and salt, readable without a credential, and the same for the life of the container. `inforno_web/RNI.md` has the rules, `inforno_rni/FORMAT_RNI.md` the format
 
 **`db/migrate.rs`**
 - Converts older Folios (version 2, and development builds of version 3) to the current format
@@ -142,7 +142,7 @@ Neither crate may depend on Realms, FUSE, vaultorno, tokio, ollama-rs or openrou
 
 **Windows**: `key_manager.rs`, `model_preset_editor.rs`, `talker_config.rs`, `realm_config.rs`, `workflow_editor.rs` (ComfyUI workflows), `folio_convert.rs`, `security_report.rs`
 
-**`protect.rs`**: encrypted Folios. `State::protection` is `Some` while an `.rne` is unlocked; its connection is in memory, so nothing reaches the file until `tick` (at the end of each frame) or `flush` saves it. `State::reload` flushes first. Opening an encrypted candidate from the Folio menu keeps the current State until validation and a second flush succeed. Explicit Lock still reloads into a blank locked State; `State::unlocked` builds a State around an unlocked connection
+**`protect.rs`**: encrypted Folios. `State::protection` is `Some` while an `.rni` is unlocked; its connection is in memory, so nothing reaches the file until `tick` (at the end of each frame) or `flush` saves it. `State::reload` flushes first. Opening an encrypted candidate from the Folio menu keeps the current State until validation and a second flush succeed. Explicit Lock still reloads into a blank locked State; `State::unlocked` builds a State around an unlocked connection
 
 **`device_unlock.rs`**: one-click unlock as the unlock dialog and the Folio menu show it (see One-Click Unlock)
 
@@ -206,7 +206,7 @@ Neither crate may depend on Realms, FUSE, vaultorno, tokio, ollama-rs or openrou
 ### One-Click Unlock
 - `inforno_core::device_unlock` keeps one record for all Folios in the `folio_unlock` locker (`vaultorno/DESIGN.md` §15). The locker is declared in three places, which tests compare: `dev_statement` in `api_keys.rs`, `MEMBERS` in `xtask/src/main.rs`, and `packaging/inforno/inforno.json`. Never give it to `autorno`
 - Only an access code may be saved. `AccessCode` can't be made from a recovery key
-- Save a code only after it has opened the Folio. For a new code, write the `.rne` first and the record second. Call `find` with the file's `Identity`; it never returns a code for a file with another ID or salt
+- Save a code only after it has opened the Folio. For a new code, write the `.rni` first and the record second. Call `find` with the file's `Identity`; it never returns a code for another container. It can't tell yet that a code is out of date, so a saved code that doesn't fit is shown as `OtherCode` after the try
 - Every call may take long. `inforno_gui/src/device_unlock.rs` runs them on their own threads (`Device::start`), and a saved code never reaches the UI state
 - Offer it only after `check`, which seals and unseals for real without the daemon. An open vault doesn't prove that saving works
 - The button that opens a Folio must not take the keyboard focus (`Sense::CLICK`), so a held Enter can't open it after Lock
@@ -237,7 +237,7 @@ Neither crate may depend on Realms, FUSE, vaultorno, tokio, ollama-rs or openrou
 - `folio_search.rs`: reads the Folios that a search looks through and that aren't open, on a thread and read-only (`db::shelf::look_into`)
 - Names that Inforno makes up come from `inforno_folio::names`, never those a person types
 - Also `Clear` (Clear Folio), `Attach` (files for the prompt), `ExportChat` (Markdown), `ExportNotebook` (`.ron`), and `OpenEditor` / `OpenMerge` with their `...Right` variants for the right pane
-- `SavePlainCopy` and `SaveEncryptedCopy` (`protect.rs`). With an `.rne` open, `SaveEncryptedCopy` is "Save a copy with new keys". For an unlocked `.rne`, `SaveAs`, `SaveCopy` and `Clear` work on the in-memory Folio instead of the file
+- `SavePlainCopy` and `SaveEncryptedCopy` (`protect.rs`). With an `.rni` open, `SaveEncryptedCopy` is "Save a copy with new keys". For an unlocked `.rni`, `SaveAs`, `SaveCopy` and `Clear` work on the in-memory Folio instead of the file
 - Uses `egui-file-dialog` crate for file dialogs (`state.file_dialog`)
 - File ops sent as `FileOpMsg` via channel (`op_tx`) to avoid blocking UI thread
 

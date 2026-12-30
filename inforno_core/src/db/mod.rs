@@ -96,7 +96,7 @@ pub fn folio_or_home_path(folio: &Option<PathBuf>) -> Result<PathBuf, MyError> {
 /// Opens the Folio at `folio`, creating the current schema if it has none.
 /// A Folio in another format is refused before anything is written to it
 /// (`prepare_folio`); `migrate::convert_legacy_folio` converts the older ones.
-/// An encrypted `.rne` Folio is refused: SQLite would read it as a damaged
+/// An `.rni` is refused: SQLite would read an encrypted Folio as a damaged
 /// database, or create a plaintext one at that path. `protected` opens it.
 pub fn connect_folio_db(folio: &Path) -> Result<Connection, MyError> {
     if protected::is_encrypted(folio) {

@@ -33,7 +33,7 @@ argon2 = "0.6.0"
 getrandom = "0.4.3"
 hex = "0.4.3"
 tempfile = "3.27.0"
-inforno_rne = { path = "../inforno_rne" }
+inforno_rni = { path = "../inforno_rni" }
 zeroize = "1.9"
 vaultorno_client = { path = "../vaultorno_client" }
 

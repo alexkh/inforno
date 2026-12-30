@@ -1,11 +1,11 @@
-//! Changing members, section 5 of the format. Only root can. Every change
+//! Changing members, section 5 of the format. Only the owner can. Every change
 //! makes a new data key and seals it for everyone who stays, so nobody else is
 //! asked for anything.
 use crate::{
-    Bytes, Error, Holder, Key, Result, Session, Unlock, check_name, credential,
+    Bytes, Error, Holder, Key, Result, Session, Unlock, credential,
     crypto::{derive, fresh, fresh_key, public_key, unseal_with_nonce},
     inspect,
-    layout::{Access, FIXED, MAX_ACTIVE, Member, Role, START, Slot, Start, array},
+    layout::{Access, FIXED, MAX_ACTIVE, Member, Role, START, Slot, Start, array, is_nickname},
     member_tag, seal_slot,
 };
 use zeroize::Zeroizing;
@@ -24,7 +24,7 @@ pub struct Change {
 pub struct NewKeys {
     pub change: Change,
     pub recovery: Key,
-    /// Everyone's new code, root first.
+    /// Everyone's new code, the owner first.
     pub codes: Vec<(Member, Zeroizing<String>)>,
 }
 
@@ -66,17 +66,22 @@ impl Change {
     }
 }
 
-/// The active member with this ID. Root comes first and is none of them.
+/// The active member with this ID. The owner comes first and is none of them.
 fn find(holders: &mut [Holder], id: [u8; 16]) -> Result<&mut Holder> {
     holders[1..].iter_mut().find(|h| h.member.id == id).ok_or(Error::Member)
 }
 
+/// Whether a member can get this nickname. No two active ones have the same.
+fn check_name(holders: &[Holder], name: &str) -> Result<()> {
+    if is_nickname(name) && holders.iter().all(|h| h.member.name != name) { Ok(()) } else { Err(Error::Name) }
+}
+
 impl Session {
-    /// Everyone active, root first, with the secrets from the root store.
+    /// Everyone active, the owner first, with the secrets from the owner's store.
     fn holders(&self) -> Result<Vec<Holder>> {
         let me = self.me();
-        if me.role != Role::Root {
-            return Err(Error::NotRoot);
+        if me.role != Role::Owner {
+            return Err(Error::NotOwner);
         }
         let access = Access::walk(&self.access)?;
         let store = unseal_with_nonce(
@@ -129,11 +134,12 @@ impl Session {
         Ok(slot)
     }
 
-    /// Add an editor or a reader. `code` comes from `credential::access_code`.
+    /// Add an editor or a reader. `name` is a nickname, section 3.2, and `code`
+    /// comes from `credential::access_code`.
     pub fn add_member(&self, name: &str, role: Role, code: &str) -> Result<Change> {
         self.change(|holders, number| {
-            check_name(name)?;
-            if role == Role::Root {
+            check_name(holders, name)?;
+            if role == Role::Owner {
                 return Err(Error::Member);
             }
             if holders.len() >= MAX_ACTIVE {
@@ -160,7 +166,7 @@ impl Session {
     pub fn set_role(&self, id: [u8; 16], role: Role) -> Result<Change> {
         self.change(|holders, number| {
             let holder = find(holders, id)?;
-            if role == Role::Root || role == holder.member.role {
+            if role == Role::Owner || role == holder.member.role {
                 return Err(Error::Member);
             }
             // A new entry, so that saves from before are still checked by the
@@ -170,19 +176,18 @@ impl Session {
         })
     }
 
-    /// Change the name of anyone active, root too. Earlier saves of theirs
-    /// then show the new name.
+    /// Change someone's nickname. Earlier saves of theirs then show the new one.
+    /// The owner is always `owner`.
     pub fn rename_member(&self, id: [u8; 16], name: &str) -> Result<Change> {
         self.change(|holders, _| {
-            check_name(name)?;
-            let holder = holders.iter_mut().find(|h| h.member.id == id).ok_or(Error::Member)?;
-            holder.member.name = name.to_owned();
+            check_name(holders, name)?;
+            find(holders, id)?.member.name = name.to_owned();
             Ok(())
         })
     }
 
     /// Replace a member's code and secret. The old code opens nothing that is
-    /// saved afterwards, even with an old copy. For root, that takes new keys.
+    /// saved afterwards, even with an old copy. For the owner, that takes new keys.
     pub fn renew_member(&self, id: [u8; 16], code: &str) -> Result<Change> {
         self.change(|holders, number| {
             let holder = find(holders, id)?;
@@ -194,24 +199,24 @@ impl Session {
         })
     }
 
-    /// Another credential for root's own secret, in place of the old one.
+    /// Another credential for the owner's own secret, in place of the old one.
     fn replace_own(&self, unlock: Unlock<'_>) -> Result<Change> {
         self.change(|holders, _| {
-            let root = &mut holders[0];
-            let slot = self.new_slot(unlock, &root.secret)?;
-            root.slots.retain(|old| old[0] != slot[0]);
-            root.slots.push(slot);
+            let owner = &mut holders[0];
+            let slot = self.new_slot(unlock, &owner.secret)?;
+            owner.slots.retain(|old| old[0] != slot[0]);
+            owner.slots.push(slot);
             Ok(())
         })
     }
 
-    /// Root forgot the code. If someone else may have seen it, this isn't
-    /// enough: with an old copy it leads to root's secret. Use `new_keys`.
+    /// The owner forgot the code. If someone else may have seen it, this isn't
+    /// enough: with an old copy it leads to the owner's secret. Use `new_keys`.
     pub fn replace_code(&self, code: &str) -> Result<Change> {
         self.replace_own(Unlock::Code(code))
     }
 
-    /// Root lost the recovery key. The same warning as for `replace_code`.
+    /// The owner lost the recovery key. The same warning as for `replace_code`.
     pub fn replace_recovery(&self) -> Result<(Change, Key)> {
         let recovery = fresh_key()?;
         Ok((self.replace_own(Unlock::Recovery(&recovery))?, recovery))
@@ -228,7 +233,7 @@ impl Session {
         for Holder { member, .. } in &old {
             let (secret, code) = (fresh_key()?, credential::access_code()?);
             let mut slots = vec![seal_slot(Unlock::Code(&code), &secret, &start)?];
-            if member.role == Role::Root {
+            if member.role == Role::Owner {
                 slots.push(seal_slot(Unlock::Recovery(&recovery), &secret, &start)?);
             }
             let holder = Holder::new(&member.name, member.role, 1, secret, slots, &start)?;
@@ -240,13 +245,13 @@ impl Session {
     }
 
     /// Go on with a newer file of the same container, without a code: someone
-    /// else saved, or root changed the members. The result is the same sitting
+    /// else saved, or the owner changed the members. The result is the same sitting
     /// with the new data key, and the image of that file. An error changes
     /// nothing, and this session can still save a copy.
     ///
     /// `Error::Ended` means that this member isn't in the file any more. Anyone
     /// with access to the folder can write a file that looks like this, so it
-    /// is no proof of what root did. Never delete anything because of it.
+    /// is no proof of what the owner did. Never delete anything because of it.
     ///
     /// The list of saves isn't compared. Ask the result to `compare` itself with
     /// what this session has `seen`, to notice a version that isn't in the file.
@@ -268,10 +273,35 @@ impl Session {
         if next.list_number == self.list_number && next.list != self.list {
             return Err(Error::OldList);
         }
-        // Nobody becomes root later. That takes a new container.
-        if next.root().key != self.root().key {
+        // Nobody becomes the owner later. That takes a new container.
+        if next.owner().key != self.owner().key {
             return Err(Error::Damaged);
         }
         Ok((Session { id: self.id, ..next }, image))
+    }
+
+    /// Before this session saves a copy: take over the members, codes and keys
+    /// of a newer file, but not its list of saves. So the copy never brings
+    /// back a code that was replaced, and it doesn't claim to follow saves
+    /// whose changes it hasn't got. Whoever has seen those is told that they
+    /// are missing. Returns whether the member list is a newer one.
+    ///
+    /// An older list, or another one with the same number, changes nothing.
+    /// Nor does an error. `Error::Changed` means that someone has saved here
+    /// whom the newer list doesn't know. That takes several members.
+    pub fn take_members(&mut self, file: &[u8], max_image: usize) -> Result<bool> {
+        let overview = inspect(file, file.len() as u64)?;
+        if file[..FIXED] != self.start.0 {
+            return Err(Error::Other);
+        }
+        if Access::walk(&file[START..START + overview.access])?.list_number <= self.list_number {
+            return Ok(false);
+        }
+        let (next, _) = self.take_over(file, max_image)?;
+        if !self.records.iter().all(|record| next.members.iter().any(|m| m.id == record.author())) {
+            return Err(Error::Changed);
+        }
+        *self = Session { records: std::mem::take(&mut self.records), ..next };
+        Ok(true)
     }
 }

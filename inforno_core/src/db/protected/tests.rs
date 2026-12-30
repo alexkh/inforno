@@ -13,12 +13,12 @@ fn value(conn: &Connection) -> String {
 }
 
 fn created(dir: &Path) -> (PathBuf, Connection, Protected, Secrets) {
-    let path = dir.join("Notes.rne");
+    let path = dir.join("Notes.rni");
     let mut conn = folio();
     let pending = new_credentials().unwrap();
     let secrets = Secrets {
         code: pending.secrets.code.clone(),
-        rnekey: pending.secrets.rnekey.clone(),
+        rnikey: pending.secrets.rnikey.clone(),
         words: pending.secrets.words.clone(),
     };
     let protected = Protected::create(&path, pending, &mut conn).unwrap();
@@ -38,7 +38,7 @@ fn every_credential_opens_an_in_memory_folio() {
     let file = fs::read(&path).unwrap();
     assert!(file.starts_with(MAGIC));
     assert!(!file.windows(11).any(|w| w == b"secret note"));
-    for text in [secrets.code.unwrap(), secrets.rnekey.unwrap(), secrets.words.unwrap()] {
+    for text in [secrets.code.unwrap(), secrets.rnikey.unwrap(), secrets.words.unwrap()] {
         let (conn, _) = Protected::open(&path, &text.to_lowercase()).unwrap();
         assert_eq!(value(&conn), "secret note");
         let store: i64 = conn.query_row("PRAGMA temp_store", [], |r| r.get(0)).unwrap();
@@ -57,28 +57,29 @@ fn rejects_wrong_input_before_touching_anything() {
     let code = secrets.code.unwrap();
     let original = fs::read(&path).unwrap();
     assert!(matches!(Protected::open(&path, "AAAAAAAAAAAAAA"),
-        Err(ProtectedError::Rne(inforno_rne::Error::Authentication))));
+        Err(ProtectedError::Rni(RniError::Locked))));
     assert!(matches!(Protected::open(&path, "hello"),
-        Err(ProtectedError::Rne(inforno_rne::Error::Credential))));
-    let damaged = dir.path().join("damaged.rne");
+        Err(ProtectedError::Rni(RniError::Credential))));
+    let damaged = dir.path().join("damaged.rni");
     let mut bytes = original.clone();
     *bytes.last_mut().unwrap() ^= 1;
     fs::write(&damaged, &bytes).unwrap();
     assert!(matches!(Protected::open(&damaged, &code),
-        Err(ProtectedError::Rne(RneError::Authentication))));
+        Err(ProtectedError::Rni(RniError::Damaged))));
     let mut newer = original.clone();
     newer[4] = 2;
     fs::write(&damaged, &newer).unwrap();
     assert!(matches!(Protected::open(&damaged, &code),
-        Err(ProtectedError::Rne(RneError::Unsupported))));
+        Err(ProtectedError::Rni(RniError::Unsupported))));
     fs::write(&damaged, &original[..original.len() - 1]).unwrap();
     assert!(matches!(Protected::open(&damaged, &code),
-        Err(ProtectedError::Rne(inforno_rne::Error::Size))));
-    // An oversized file is refused from its length alone.
-    let huge = File::create(&damaged).unwrap();
-    huge.set_len(MAX_FILE as u64 + 1).unwrap();
+        Err(ProtectedError::Rni(RniError::Size))));
+    // One that claims another length than it has is refused without reading
+    // the rest: this one would never fit in memory.
+    let huge = File::options().write(true).open(&damaged).unwrap();
+    huge.set_len(1 << 42).unwrap();
     assert!(matches!(Protected::open(&damaged, &code),
-        Err(ProtectedError::Rne(inforno_rne::Error::Size))));
+        Err(ProtectedError::Rni(RniError::Size))));
     assert_eq!(fs::read(&path).unwrap(), original);
 }
 
@@ -97,13 +98,13 @@ fn saves_replace_atomically_and_detect_other_writers() {
     assert!(matches!(b.save(&image), Err(ProtectedError::Conflict)));
     assert_eq!(value(&Protected::open(&path, &code).unwrap().0), "first");
     // The loser keeps its edits under another name; the other file stays.
-    let copy = dir.path().join("Notes (mine).rne");
+    let copy = dir.path().join("Notes (mine).rni");
     b.save_as(&copy, &image).unwrap();
     assert!(path.exists());
     assert_eq!(value(&Protected::open(&copy, &code).unwrap().0), "second");
     b.save(&image).unwrap();
     // Save As never removes the old file, and later saves leave it alone.
-    let next = dir.path().join("Next.rne");
+    let next = dir.path().join("Next.rni");
     let before = fs::read(&path).unwrap();
     a.save_as(&next, &image::encode(&mut first).unwrap()).unwrap();
     first.execute("UPDATE private_data SET v='later'", []).unwrap();
@@ -129,10 +130,10 @@ fn new_credentials_take_effect_only_when_stored() {
     assert!(Protected::open(&path, &new).is_ok());
     assert!(Protected::open(&path, &words).is_ok());
     let pending = protected.new_recovery().unwrap();
-    let rnekey = pending.secrets.rnekey.clone().unwrap();
+    let rnikey = pending.secrets.rnikey.clone().unwrap();
     protected.apply(pending, &image::encode(&mut conn).unwrap()).unwrap();
     assert!(Protected::open(&path, &words).is_err());
-    assert!(Protected::open(&path, &rnekey).is_ok());
+    assert!(Protected::open(&path, &rnikey).is_ok());
     // Later saves keep the new slots.
     protected.save(&image::encode(&mut conn).unwrap()).unwrap();
     assert!(Protected::open(&path, &new).is_ok());
@@ -156,19 +157,19 @@ fn save_as_never_restores_a_credential_replaced_elsewhere() {
     let image = image::encode(&mut other).unwrap();
     assert!(matches!(b.save(&image), Err(ProtectedError::Conflict)));
     // A Save As that fails still reports the change when it is repeated.
-    assert!(b.save_as(&dir.path().join("gone/Copy.rne"), &image).is_err());
-    let copy = dir.path().join("Copy.rne");
+    assert!(b.save_as(&dir.path().join("gone/Copy.rni"), &image).is_err());
+    let copy = dir.path().join("Copy.rni");
     assert!(b.save_as(&copy, &image).unwrap(), "the credentials changed");
     b.save(&image).unwrap();
     for text in [&old, &old_words] {
         assert!(matches!(Protected::open(&copy, text),
-            Err(ProtectedError::Rne(RneError::Authentication))));
+            Err(ProtectedError::Rni(RniError::Locked))));
     }
     for text in [&code, &words] {
         assert_eq!(value(&Protected::open(&copy, text).unwrap().0), "mine");
     }
     assert!(path.exists(), "the other version stays");
-    assert!(!b.save_as(&dir.path().join("Again.rne"), &image).unwrap());
+    assert!(!b.save_as(&dir.path().join("Again.rni"), &image).unwrap());
 }
 
 #[test]
@@ -185,7 +186,7 @@ fn save_as_keeps_a_new_credential_when_an_older_file_comes_back() {
     protected.save(&image).unwrap();
     fs::write(&path, &earlier).unwrap();
     assert!(matches!(protected.save(&image), Err(ProtectedError::Conflict)));
-    let copy = dir.path().join("Copy.rne");
+    let copy = dir.path().join("Copy.rni");
     assert!(!protected.save_as(&copy, &image).unwrap());
     assert!(Protected::open(&copy, &new).is_ok());
     assert!(Protected::open(&copy, &old).is_err());
@@ -202,7 +203,7 @@ fn save_as_works_when_the_file_is_gone_damaged_or_another_folio() {
     forged[24] ^= 1;
     fs::create_dir(dir.path().join("other")).unwrap();
     let (other, ..) = created(&dir.path().join("other"));
-    let copy = dir.path().join("Copy.rne");
+    let copy = dir.path().join("Copy.rni");
     for replacement in [Some(forged), Some(fs::read(other).unwrap()), Some(b"short".to_vec()), None] {
         match replacement {
             Some(bytes) => fs::write(&path, bytes).unwrap(),
@@ -221,15 +222,15 @@ fn interrupted_saves_leave_the_last_file_and_are_cleaned() {
     let dir = tempfile::tempdir().unwrap();
     let (path, mut conn, mut protected, secrets) = created(dir.path());
     let before = fs::read(&path).unwrap();
-    let stray = dir.path().join(format!(".Notes.rne.abc123{TEMPORARY}"));
+    let stray = dir.path().join(format!(".Notes.rni.abc123{TEMPORARY}"));
     fs::write(&stray, b"half a container").unwrap();
-    let unrelated = dir.path().join(format!(".Other.rne.abc123{TEMPORARY}"));
+    let unrelated = dir.path().join(format!(".Other.rni.abc123{TEMPORARY}"));
     fs::write(&unrelated, b"not ours").unwrap();
     assert_eq!(fs::read(&path).unwrap(), before);
     Protected::open(&path, &secrets.code.clone().unwrap()).unwrap();
     assert!(!stray.exists() && unrelated.exists());
     // A save into a folder that is gone fails and changes nothing.
-    let gone = dir.path().join("gone/Notes.rne");
+    let gone = dir.path().join("gone/Notes.rni");
     assert!(protected.save_as(&gone, &image::encode(&mut conn).unwrap()).is_err());
     assert_eq!(protected.path(), path);
     assert_eq!(fs::read(&path).unwrap(), before);
@@ -238,7 +239,7 @@ fn interrupted_saves_leave_the_last_file_and_are_cleaned() {
 #[test]
 fn plaintext_never_appears_at_an_encrypted_path() {
     let dir = tempfile::tempdir().unwrap();
-    let missing = dir.path().join("New.rne");
+    let missing = dir.path().join("New.rni");
     assert!(matches!(db::connect_folio_db(&missing), Err(MyError::EncryptedFolio)));
     assert!(matches!(db::init_folio(&missing, false), Err(MyError::EncryptedFolio)));
     assert!(!missing.exists());
@@ -249,8 +250,8 @@ fn plaintext_never_appears_at_an_encrypted_path() {
     assert!(matches!(db::connect_folio_db(&renamed), Err(MyError::EncryptedFolio)));
     assert_eq!(fs::read(&renamed).unwrap(), bytes);
     assert!(is_encrypted(&renamed) && !is_encrypted(&dir.path().join("x.rno")));
-    assert_eq!(with_extension(&dir.path().join("a"), "rne"), dir.path().join("a.rne"));
-    assert_eq!(with_extension(&dir.path().join("a.RNE"), "rne"), dir.path().join("a.RNE"));
+    assert_eq!(with_extension(&dir.path().join("a"), "rni"), dir.path().join("a.rni"));
+    assert_eq!(with_extension(&dir.path().join("a.RNI"), "rni"), dir.path().join("a.RNI"));
     // A plain copy is an ordinary Folio.
     let plain = dir.path().join("Plain.rno");
     write_plain(&plain, &mut folio()).unwrap();
@@ -297,6 +298,76 @@ fn permission_denied_preserves_state_and_credentials() {
     assert!(Protected::open(&path, &new).is_err());
 }
 
+/// What a device that has seen the file `from` would say about the file `to`.
+fn compared(to: &Path, from: &Path, text: &str) -> inforno_rni::Compared {
+    let open = |path: &Path| {
+        Session::open(&fs::read(path).unwrap(), credential::parse(text).unwrap().unlock(), usize::MAX).unwrap().0
+    };
+    open(to).compare(&open(from).seen())
+}
+
+#[test]
+fn a_copy_after_a_conflict_never_claims_the_other_save() {
+    use inforno_rni::Compared::{Fine, Missing};
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut conn, mut a, secrets) = created(dir.path());
+    let code = secrets.code.unwrap();
+    let (mut other, mut b) = Protected::open(&path, &code).unwrap();
+    // Someone saves, and changes a credential too.
+    let image = image_of(&mut conn).unwrap();
+    let recovery = a.new_recovery().unwrap();
+    a.apply(recovery, &image).unwrap();
+    other.execute("UPDATE private_data SET v='mine'", []).unwrap();
+    let image = image_of(&mut other).unwrap();
+    let copy = dir.path().join("Copy.rni");
+    assert!(matches!(b.save(&image), Err(ProtectedError::Conflict)));
+    assert!(b.save_as(&copy, &image).unwrap());
+    assert_eq!(compared(&copy, &path, &code), Missing);
+    // Without a conflict, a copy goes on from the file.
+    let next = dir.path().join("Next.rni");
+    a.save_as(&next, &image).unwrap();
+    assert_eq!(compared(&next, &path, &code), Fine);
+}
+
+#[test]
+fn collections_are_told_apart_by_their_first_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    let (path, _, _, secrets) = created(dir.path());
+    let code = secrets.code.unwrap();
+    assert!(!is_collection(&path) && !is_collection(&at("missing.rni")));
+    // An encrypted one, whatever its name, before any code is tried.
+    let (mut collection, _) = Session::create(Kind::Collection, &code).unwrap();
+    let image = image_of(&mut folio()).unwrap();
+    let bytes = collection.save(&image, 0).unwrap();
+    for name in ["index.rni", "index.rno"] {
+        fs::write(at(name), &bytes).unwrap();
+        assert!(is_collection(&at(name)));
+        assert!(matches!(Protected::open(&at(name), "no code"), Err(ProtectedError::Collection)));
+        assert!(matches!(db::connect_folio_db(&at(name)), Err(MyError::EncryptedFolio)));
+    }
+    // A plain one. The same bytes in an .rno are a Folio.
+    fs::write(at("plain.rni"), &*image).unwrap();
+    fs::write(at("plain.rno"), &*image).unwrap();
+    assert!(is_collection(&at("plain.rni")) && !is_collection(&at("plain.rno")));
+    assert!(matches!(db::connect_folio_db(&at("plain.rni")), Err(MyError::EncryptedFolio)));
+    assert!(db::connect_folio_db(&at("plain.rno")).is_ok());
+    assert_eq!(fs::read(at("plain.rni")).unwrap(), *image);
+}
+
+#[test]
+fn a_large_folio_is_no_problem() {
+    // More than the 64 MiB of the format before, and nothing that compresses.
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut conn, mut protected, secrets) = created(dir.path());
+    conn.execute_batch("CREATE TABLE large(v); INSERT INTO large VALUES (randomblob(70000000))").unwrap();
+    protected.save(&image_of(&mut conn).unwrap()).unwrap();
+    assert!(fs::metadata(&path).unwrap().len() > 70_000_000);
+    let (opened, _) = Protected::open(&path, &secrets.code.unwrap()).unwrap();
+    let blob = |conn: &Connection| conn.query_row("SELECT v FROM large", [], |r| r.get::<_, Vec<u8>>(0)).unwrap();
+    assert!(blob(&opened) == blob(&conn));
+}
+
 fn wait_for(path: &Path) {
     let start = std::time::Instant::now();
     while !path.exists() {
@@ -340,7 +411,7 @@ fn start_writer(path: &Path, key: &str) -> std::process::Child {
 fn killed_writer_leaves_only_ciphertext_and_last_good_file() {
     let dir = tempfile::tempdir().unwrap();
     let (path, _, _, secrets) = created(dir.path());
-    let key = secrets.rnekey.unwrap();
+    let key = secrets.rnikey.unwrap();
     let before = fs::read(&path).unwrap();
     let mut child = start_writer(&path, &key);
     child.kill().unwrap();
@@ -349,7 +420,7 @@ fn killed_writer_leaves_only_ciphertext_and_last_good_file() {
     assert_eq!(temps.len(), 1);
     let file = fs::read(dir.path().join(&temps[0])).unwrap();
     let credential = credential::parse(&key).unwrap();
-    let (_, plain) = Session::open(&file, credential.unlock()).unwrap();
+    let (_, plain) = Session::open(&file, credential.unlock(), usize::MAX).unwrap();
     assert_eq!(value(&image::decode(&plain).unwrap()), "child");
     assert_eq!(fs::read(&path).unwrap(), before);
     assert_eq!(value(&Protected::open(&path, &key).unwrap().0), "secret note");
@@ -360,7 +431,7 @@ fn killed_writer_leaves_only_ciphertext_and_last_good_file() {
 fn overlapping_processes_keep_both_edits() {
     let dir = tempfile::tempdir().unwrap();
     let (path, mut conn, mut file, secrets) = created(dir.path());
-    let key = secrets.rnekey.unwrap();
+    let key = secrets.rnikey.unwrap();
     let mut child = start_writer(&path, &key);
     conn.execute("UPDATE private_data SET v='parent'", []).unwrap();
     let bytes = image_of(&mut conn).unwrap();
@@ -369,7 +440,7 @@ fn overlapping_processes_keep_both_edits() {
     assert!(child.wait().unwrap().success());
     assert!(matches!(result, Err(ProtectedError::Conflict)), "{result:?}");
     assert!(matches!(file.save_as(&path, &bytes), Err(ProtectedError::Conflict)));
-    let copy = dir.path().join("Parent.rne");
+    let copy = dir.path().join("Parent.rni");
     file.save_as(&copy, &bytes).unwrap();
     assert_eq!(value(&Protected::open(&path, &key).unwrap().0), "child");
     assert_eq!(value(&Protected::open(&copy, &key).unwrap().0), "parent");
@@ -379,7 +450,7 @@ fn overlapping_processes_keep_both_edits() {
 fn open_does_not_sweep_an_active_writer() {
     let dir = tempfile::tempdir().unwrap();
     let (path, _, _, secrets) = created(dir.path());
-    let key = secrets.rnekey.unwrap();
+    let key = secrets.rnikey.unwrap();
     let mut child = start_writer(&path, &key);
     let opened = Protected::open(&path, &key);
     fs::write(path.with_extension("resume"), []).unwrap();
@@ -389,7 +460,7 @@ fn open_does_not_sweep_an_active_writer() {
 }
 
 #[test]
-fn a_new_access_code_changes_the_identity_and_nothing_else_does() {
+fn only_new_keys_change_the_identity() {
     let dir = tempfile::tempdir().unwrap();
     let (path, mut conn, mut protected, _) = created(dir.path());
     let first = Identity::read(&path).unwrap();
@@ -401,31 +472,34 @@ fn a_new_access_code_changes_the_identity_and_nothing_else_does() {
     protected.save(&image).unwrap();
     let recovery = protected.new_recovery().unwrap();
     protected.apply(recovery, &image).unwrap();
+    let code = protected.new_code().unwrap();
+    protected.apply(code, &image).unwrap();
     assert_eq!((Identity::read(&path).unwrap(), protected.identity()), (first, first));
 
-    let code = protected.new_code().unwrap();
-    assert_eq!(protected.identity(), first, "until it's stored");
-    protected.apply(code, &image).unwrap();
-    let second = Identity::read(&path).unwrap();
-    assert_eq!(protected.identity(), second);
-    assert_eq!(second.id, first.id);
-    assert_ne!(second.salt, first.salt);
+    let next = dir.path().join("Next.rni");
+    protected.save_as(&next, &image).unwrap();
+    assert_eq!((protected.identity(), Identity::read(&next).unwrap()), (first, first), "Save As keeps the container");
 
-    protected.save_as(&dir.path().join("Next.rne"), &image).unwrap();
-    assert_eq!((protected.identity(), Identity::read(protected.path()).unwrap()), (second, second));
+    let other = dir.path().join("Other.rni");
+    let (_, other) = protected.copy_with_new_keys(&other, new_credentials().unwrap(), &image).unwrap();
+    let second = Identity::read(other.path()).unwrap();
+    assert_eq!(other.identity(), second);
+    assert!(second.id != first.id && second.salt != first.salt);
 }
 
 #[test]
 fn only_a_known_container_has_an_identity() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("a.rne");
+    let path = dir.path().join("a.rni");
     assert!(matches!(Identity::read(&path), Err(ProtectedError::Io(_))));
-    fs::write(&path, b"RNE\0\x01\x01\x01\x01").unwrap();
-    assert!(matches!(Identity::read(&path), Err(ProtectedError::Rne(RneError::Format))));
+    fs::write(&path, b"RNI\0\x01\x01\x01\x01").unwrap();
+    assert!(matches!(Identity::read(&path), Err(ProtectedError::Rni(RniError::Format))));
     fs::write(&path, [&b"SQLite format 3\0"[..], &[0; 48]].concat()).unwrap();
-    assert!(matches!(Identity::read(&path), Err(ProtectedError::Rne(RneError::Format))));
-    fs::write(&path, [&b"RNE\0\x02\x01\x01\x01"[..], &[0; 48]].concat()).unwrap();
-    assert!(matches!(Identity::read(&path), Err(ProtectedError::Rne(RneError::Unsupported))));
+    assert!(matches!(Identity::read(&path), Err(ProtectedError::Rni(RniError::Format))));
+    for unknown in [b"RNI\0\x02\x01\x01\x01", b"RNI\0\x01\x01\x02\x01", b"RNI\0\x01\x01\x01\x02"] {
+        fs::write(&path, [&unknown[..], &[0; 48]].concat()).unwrap();
+        assert!(matches!(Identity::read(&path), Err(ProtectedError::Rni(RniError::Unsupported))));
+    }
 }
 
 #[test]
@@ -434,20 +508,20 @@ fn a_copy_with_new_keys_shares_nothing_with_the_old_file() {
     let (path, mut conn, mut old, secrets) = created(dir.path());
     // A lost device has this copy and its credentials.
     let lost = fs::read(&path).unwrap();
-    let old_texts = [secrets.code.unwrap(), secrets.rnekey.unwrap(), secrets.words.unwrap()];
+    let old_texts = [secrets.code.unwrap(), secrets.rnikey.unwrap(), secrets.words.unwrap()];
 
-    // Why a new access code isn't enough: a session opened before the change
-    // has the data key of what is saved after it.
-    let (mut session, _) = Session::open(&lost, credential::parse(&old_texts[0]).unwrap().unlock()).unwrap();
+    // Why a new access code isn't enough: a session of the lost copy still
+    // opens what is saved after the change.
+    let (session, _) = Session::open(&lost, credential::parse(&old_texts[0]).unwrap().unlock(), usize::MAX).unwrap();
     let code = old.new_code().unwrap();
     old.apply(code, &image_of(&mut conn).unwrap()).unwrap();
     let before = fs::read(&path).unwrap();
-    session.adopt_slots(&before).unwrap();
+    assert!(session.take_over(&before, usize::MAX).is_ok());
 
-    let new_path = dir.path().join("New.rne");
+    let new_path = dir.path().join("New.rni");
     let pending = new_credentials().unwrap();
     let new_code = pending.secrets.code.clone().unwrap();
-    let new_key = pending.secrets.rnekey.clone().unwrap();
+    let new_key = pending.secrets.rnikey.clone().unwrap();
     conn.execute("UPDATE private_data SET v = 'secret note 2'", []).unwrap();
     let image = image_of(&mut conn).unwrap();
     let (new_conn, mut new) = old.copy_with_new_keys(&new_path, pending, &image).unwrap();
@@ -455,14 +529,14 @@ fn a_copy_with_new_keys_shares_nothing_with_the_old_file() {
     assert_eq!(new_conn.path(), Some(""), "in memory");
     assert_eq!((new.path(), fs::read(&path).unwrap()), (&*new_path, before), "the old file is untouched");
 
-    // Another ID, salt and wrapped keys, all of them.
+    // Another ID and salt.
     let (a, b) = (Identity::read(&path).unwrap(), Identity::read(&new_path).unwrap());
     assert!(a.id != b.id && a.salt != b.salt);
     let file = fs::read(&new_path).unwrap();
     for text in &old_texts {
-        assert!(matches!(Protected::open(&new_path, text), Err(ProtectedError::Rne(RneError::Authentication))));
+        assert!(matches!(Protected::open(&new_path, text), Err(ProtectedError::Rni(RniError::Locked))));
     }
-    assert!(session.adopt_slots(&file).is_err(), "and neither does the old session");
+    assert!(session.take_over(&file, usize::MAX).is_err(), "and neither does the old session");
     for text in [&new_code, &new_key] {
         assert_eq!(value(&Protected::open(&new_path, text).unwrap().0), "secret note 2");
         assert!(Protected::open(&path, text).is_err());
@@ -486,10 +560,10 @@ fn a_copy_with_new_keys_never_replaces_its_own_source() {
     let (path, mut conn, old, secrets) = created(dir.path());
     let before = fs::read(&path).unwrap();
     let image = image_of(&mut conn).unwrap();
-    let mut places = vec![path.clone(), dir.path().join(".").join("Notes.rne")];
+    let mut places = vec![path.clone(), dir.path().join(".").join("Notes.rni")];
     #[cfg(unix)]
     {
-        let link = dir.path().join("Link.rne");
+        let link = dir.path().join("Link.rni");
         std::os::unix::fs::symlink(&path, &link).unwrap();
         places.push(link);
     }
@@ -507,7 +581,7 @@ fn a_copy_of_an_encrypted_folio_never_replaces_its_own_source() {
     let (path, _, protected, secrets) = created(dir.path());
     let before = fs::read(&path).unwrap();
     assert!(matches!(protected.save_copy(&path), Err(ProtectedError::SameFile)));
-    let copy = dir.path().join("Copy.rne");
+    let copy = dir.path().join("Copy.rni");
     protected.save_copy(&copy).unwrap();
     assert_eq!((fs::read(&path).unwrap(), fs::read(&copy).unwrap()), (before.clone(), before));
     assert_eq!(protected.path(), path);

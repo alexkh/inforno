@@ -10,7 +10,7 @@ use std::{
 };
 use eframe::egui::{self, RichText};
 use inforno_core::api_keys::{KeyStore, KeysError, format_date};
-use inforno_core::db::protected::{Identity, Protected};
+use inforno_core::db::protected::{Identity, Protected, ProtectedError, RniError};
 use inforno_core::device_unlock::{self as store, AccessCode, Saved, SavedFolio, Storage, SystemClock};
 use rusqlite::Connection;
 use rust_i18n::t;
@@ -148,6 +148,13 @@ impl Device {
         match self.known() {
             Some(Ok(Known::Code { expires })) => Some(*expires),
             _ => None,
+        }
+    }
+
+    /// The saved code was tried and doesn't open this file.
+    pub fn other_code(&mut self) {
+        if let Some(Some(offer)) = &mut self.offer {
+            offer.known = Ok(Known::OtherCode);
         }
     }
 
@@ -348,16 +355,21 @@ pub enum After {
     NeedsCode,
 }
 
-/// Opens the Folio at `path` with the code saved for exactly this file.
-pub fn open(keys: &KeyStore, path: &Path) -> Result<(Connection, Protected), String> {
-    let folio = Identity::read(path).map_err(|e| describe(&e))?;
-    match keys.with_vault(|vault| store::find(vault, &folio, &SystemClock)) {
-        Ok(Saved::Code { code, .. }) => Protected::open(path, code.as_str()).map_err(|e| describe(&e)),
-        Ok(Saved::OtherCode) => Err(t!("device_other_code").into()),
-        Ok(Saved::Expired) => Err(t!("device_expired").into()),
-        Ok(Saved::Nothing) => Err(t!("device_gone").into()),
-        Err(e) => Err(t!("device_unreadable", detail = e.to_string()).into()),
-    }
+/// Opens the Folio at `path` with the code saved for it. The error is a
+/// message, or None if the file has another code by now.
+pub fn open(keys: &KeyStore, path: &Path) -> Result<(Connection, Protected), Option<String>> {
+    let folio = Identity::read(path).map_err(|e| Some(describe(&e)))?;
+    Err(Some(match keys.with_vault(|vault| store::find(vault, &folio, &SystemClock)) {
+        Ok(Saved::Code { code, .. }) => match Protected::open(path, code.as_str()) {
+            Ok(opened) => return Ok(opened),
+            Err(ProtectedError::Rni(RniError::Locked)) => return Err(None),
+            Err(e) => describe(&e),
+        },
+        Ok(Saved::OtherCode) => return Err(None),
+        Ok(Saved::Expired) => t!("device_expired").into(),
+        Ok(Saved::Nothing) => t!("device_gone").into(),
+        Err(e) => t!("device_unreadable", detail = e.to_string()).into(),
+    }))
 }
 
 fn work(keys: &KeyStore, target: Target, action: Action) -> Outcome {

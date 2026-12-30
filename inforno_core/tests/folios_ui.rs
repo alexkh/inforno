@@ -18,7 +18,7 @@ fn folios_ui() {
         drop(db::connect_folio_db(file).unwrap());
     }
     fs::write(folder.join("broken.rno"), vec![7; 5000]).unwrap();
-    let secret = folder.join("secret_plans.rne");
+    let secret = folder.join("secret_plans.rni");
     let (code, key) = ui::encrypted(&secret);
     let data = base.join("home/data/inforno");
     let list = data.join("folio_list.json");

@@ -11,7 +11,7 @@ struct Forger {
 
 fn forger() -> Forger {
     let file = vector("many");
-    let [alex, boris, vera] = [ROOT, BORIS, VERA].map(|c| code(&file, c).unwrap().0);
+    let [alex, boris, vera] = [OWNER, BORIS, VERA].map(|c| code(&file, c).unwrap().0);
     Forger { file, alex, boris, vera }
 }
 
@@ -69,7 +69,7 @@ fn who_may_save() {
     // A reader, in her own name and in another's.
     assert_eq!(f.newest(&f.vera, &[(24, &id(&f.vera))]), Err(Error::Author));
     assert_eq!(f.newest(&f.vera, &[]), Err(Error::Damaged));
-    // An editor in root's name, someone unknown, and one who has left.
+    // An editor in the owner's name, someone unknown, and one who has left.
     assert_eq!(f.newest(&f.boris, &[(24, &id(&f.alex))]), Err(Error::Damaged));
     assert_eq!(f.newest(&f.boris, &[(24, &[9; 16])]), Err(Error::Author));
     assert_eq!(f.newest(&f.boris, &[(24, &eva)]), Err(Error::Author));
@@ -170,7 +170,7 @@ fn contents_belong_to_their_record() {
 #[test]
 fn a_reader_gets_no_editors_key() {
     let start = start_of(&vector("one"));
-    let holders = [Role::Root, Role::Editor, Role::Reader].map(|role| {
+    let holders = [Role::Owner, Role::Editor, Role::Reader].map(|role| {
         let secret = fresh_key().unwrap();
         let key = public_key(&secret, &start);
         let member = Member { id: fresh().unwrap(), role, joined: 1, left: None, name: String::new(), key };
@@ -193,7 +193,7 @@ fn a_reader_gets_no_editors_key() {
 }
 
 #[test]
-fn only_root_signs_the_list() {
+fn only_the_owner_signs_the_list() {
     let f = forger();
     let access = Access::walk(&f.boris.access).unwrap();
     let start = &f.boris.start;
@@ -215,14 +215,14 @@ fn only_root_signs_the_list() {
     assert_eq!(try_list(&members, &f.boris), Err(Error::Damaged));
     members[2].role = Role::Editor;
     assert_eq!(try_list(&members, &f.boris), Err(Error::Damaged));
-    // Even root can't give Vera or itself a key that isn't theirs.
+    // Even the owner can't give Vera or himself a key that isn't theirs.
     for n in [0, 2] {
         let mut wrong = f.alex.members.clone();
         wrong[n].key = wrong[1].key;
         assert_eq!(try_list(&wrong, &f.alex), Err(Error::Damaged));
     }
-    // Boris as root of a list of his own. Vera trusts the key in her entry.
-    (members[0].role, members[1].role) = (Role::Editor, Role::Root);
+    // Boris as the owner of a list of his own. Vera trusts the key in her entry.
+    (members[0].role, members[1].role) = (Role::Editor, Role::Owner);
     assert_eq!(try_list(&members, &f.boris), Err(Error::Damaged));
 }
 
@@ -238,7 +238,7 @@ fn impossible_member_lists() {
         assert_eq!(read(&members), Err(Error::Damaged), "{members:?}");
     };
     bad(&|m| m[0].role = Role::Editor);
-    bad(&|m| m[1].role = Role::Root);
+    bad(&|m| m[1].role = Role::Owner);
     bad(&|m| m[1].id = m[3].id);
     bad(&|m| m[1].joined = 0);
     bad(&|m| m[1].joined = 3);
@@ -246,7 +246,15 @@ fn impossible_member_lists() {
     bad(&|m| m[3].left = Some(3));
     bad(&|m| m[3].left = None);
     bad(&|m| drop(m.remove(2)));
-    bad(&|m| m[1].name = "x".repeat(201));
+    bad(&|m| m[0].name = "alex".into());
+    bad(&|m| m[1].name = "owner".into());
+    bad(&|m| m[1].name = "vera".into());
+    bad(&|m| m[3].name = "Eva".into());
+    // A former member may have the nickname of an active one: it can be the
+    // same person, before a new role or a new code.
+    let mut twice = good.clone();
+    twice[3].name = "boris".into();
+    assert_eq!(read(&twice).unwrap(), twice);
     bad(&|m| for n in 0..1024u32 {
         let mut former = m[3].clone();
         former.id[..4].copy_from_slice(&n.to_le_bytes());
@@ -265,6 +273,21 @@ fn impossible_member_lists() {
     assert!(layout::read_list(&[&bytes[..], &[0]].concat(), 2, 3).is_err());
     for length in 0..bytes.len() {
         assert!(layout::read_list(&bytes[..length], 2, 3).is_err(), "{length}");
+    }
+}
+
+#[test]
+fn nicknames() {
+    for good in ["a", "7", "boris", "boris_2", "work_laptop_3", "own_wer", &"x".repeat(60)] {
+        assert!(layout::is_nickname(good), "{good}");
+    }
+    for bad in [
+        "", "_", "_boris", "boris_", "boris__2", "Boris", "boris 2", "boris-2", "boris.", "борис", "bоris", "boris\n",
+        &"x".repeat(61),
+        // What could be taken for the owner
+        "owner", "owner2", "co_owner", "own_er", "0wner", "own3r", "0vvn3r_1",
+    ] {
+        assert!(!layout::is_nickname(bad), "{bad}");
     }
 }
 

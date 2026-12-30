@@ -51,7 +51,7 @@ pub enum FileOp {
     ExportNotebook,
     /// An unencrypted .rno copy of an encrypted Folio, after confirmation.
     SavePlainCopy,
-    /// An encrypted .rne copy of a plain Folio, which then opens.
+    /// An encrypted .rni copy of a plain Folio, which then opens.
     SaveEncryptedCopy,
     /// A folder for the "Folios" panel.
     AddFolder,

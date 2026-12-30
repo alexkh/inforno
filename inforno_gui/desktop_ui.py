@@ -110,7 +110,7 @@ def new_keys():
     time.sleep(1)
     shot("34-done")
     click(188, 365)  # OK
-    copy = folio.with_name("Notebook_new.rne")
+    copy = folio.with_name("Notebook_new.rni")
     before = copy.read_bytes()
     click(340, 171)
     x("type", "--delay", 35, "After")
@@ -675,8 +675,8 @@ with launch(home) as first:
         click(405, 360)
         shot("13-save-as")
         x("key", "ctrl+a")  # the suggested name
-        enter("Separate.rne")
-        assert folio.with_name("Separate.rne").is_file()
+        enter("Separate.rni")
+        assert folio.with_name("Separate.rni").is_file()
         assert folio.read_bytes() == before
         shot("14-separate")
         x("key", "alt+F4")

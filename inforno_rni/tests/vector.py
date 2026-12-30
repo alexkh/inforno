@@ -5,7 +5,7 @@ Needs PyNaCl, argon2-cffi and zstandard.
 vector.py        prints the test vectors, as lines of a name and hex. They are
                  made from fixed test constants, never from real secrets.
 vector.py read   opens what `cargo run --example interop` writes."""
-import hashlib, hmac, struct, sys
+import hashlib, hmac, re, struct, sys
 from argon2.low_level import hash_secret_raw, Type
 from nacl.bindings import crypto_aead_xchacha20poly1305_ietf_decrypt as decrypt
 from nacl.bindings import crypto_aead_xchacha20poly1305_ietf_encrypt as encrypt
@@ -64,17 +64,17 @@ class Container:
         return head + nonce + seal(self.K(x, b"RNI1/slot"), nonce, b"RNI1/slot" + self.F + head, secret)
 
     def access(self, number, slots, members, data, editors):
-        """`members` starts with root. Former ones have no entry."""
-        root = members[0]
+        """`members` starts with owner. Former ones have no entry."""
+        owner = members[0]
         active = [m for m in members if not m["left"]]
         P8 = struct.pack("<IHH", number, len(slots), len(active))
         P = P8 + b"".join(slots)
         for m in active:
             tag = self.tag(m["secret"])
-            plain = data + (bytes(32) if m["role"] == 3 else editors) + bytes(self.signer(root["secret"]).verify_key) + m["id"]
+            plain = data + (bytes(32) if m["role"] == 3 else editors) + bytes(self.signer(owner["secret"]).verify_key) + m["id"]
             P += tag + box(self.K(m["secret"], b"RNI1/entry"), b"RNI1/entry" + self.F + P8 + tag, plain)
         store = b"".join(m["id"] + m["secret"] for m in active[1:])
-        store = box(self.K(root["secret"], b"RNI1/store"), b"RNI1/store" + self.F + P8, store)
+        store = box(self.K(owner["secret"], b"RNI1/store"), b"RNI1/store" + self.F + P8, store)
         P += struct.pack("<I", len(store)) + store
         lines = struct.pack("<H", len(members))
         for m in members:
@@ -83,7 +83,7 @@ class Container:
             lines += bytes(self.signer(m["secret"]).verify_key) + struct.pack("<H", len(name)) + name
         signed = b"RNI1/access" + self.F + H(P) + lines
         self.list = H(signed)
-        signature = self.signer(root["secret"]).sign(signed).signature
+        signature = self.signer(owner["secret"]).sign(signed).signature
         lines = box(self.K(data, b"RNI1/list"), b"RNI1/list" + self.F + P8, lines + signature)
         return P + struct.pack("<I", len(lines)) + lines
 
@@ -182,6 +182,12 @@ def credential(text):
     return 1, text
 
 
+def nickname(name):
+    """Section 3.2, for everyone except the owner."""
+    alike = name.replace(b"_", b"").translate(bytes.maketrans(b"03", b"oe")).replace(b"vv", b"w")
+    return len(name) <= 60 and re.fullmatch(rb"[a-z0-9]+(_[a-z0-9]+)*", name) and b"owner" not in alike
+
+
 class Opened:
     """Section 4, step by step. With `secret`, steps 3 and 4 are left out."""
     def __init__(self, file, text=None, secret=None):
@@ -207,7 +213,7 @@ class Opened:
             slots.append(head + walk.take(length - 8))
         entries = [walk.take(168) for _ in range(count)]
         length = walk.number("I")
-        need(length == 40 + 48 * (count - 1), "length of the root store")
+        need(length == 40 + 48 * (count - 1), "length of the owner's store")
         store = walk.take(length)
         P = block[:walk.at]
         sealed = walk.take(walk.number("I"))
@@ -227,19 +233,19 @@ class Opened:
         need(entry, "wrong code, or no longer a member")
         entry, = entry
         entry = unbox(c.K(secret, b"RNI1/entry"), b"RNI1/entry" + F + P8 + tag, entry[16:], "entry")
-        data, self.editors, root_key, self.me = entry[:32], entry[32:64], entry[64:96], entry[96:]
+        data, self.editors, owner_key, self.me = entry[:32], entry[32:64], entry[64:96], entry[96:]
         lines = unbox(c.K(data, b"RNI1/list"), b"RNI1/list" + F + P8, sealed, "list")
         lines, signature = lines[:-64], lines[-64:]
         signed = b"RNI1/access" + F + H(P) + lines
-        check(root_key, signed, signature, "list not signed by root")
+        check(owner_key, signed, signature, "list not signed by owner")
         self.members = self.read_list(lines, count)
         active = [m for m in self.members.values() if not m["left"]]
-        root, = [m for m in active if m["role"] == 1]
+        owner, = [m for m in active if m["role"] == 1]
         me = self.members.get(self.me)
         need(me in active, "no longer a member")
-        need(root["key"] == root_key and me["key"] == bytes(c.signer(secret).verify_key), "key")
+        need(owner["key"] == owner_key and me["key"] == bytes(c.signer(secret).verify_key), "key")
         need((self.editors == bytes(32)) == (me["role"] == 3), "editors' key")
-        if me is root:
+        if me is owner:
             self.check_store(P8, store, active, slots, entries)
         # 6: the list of saves.
         saves = unbox(c.K(data, b"RNI1/saves"), b"RNI1/saves" + F + H(block), saves, "saves")
@@ -273,22 +279,24 @@ class Opened:
             id, role, status = walk.take(16), walk.number("B"), walk.number("B")
             zero, joined, left = walk.take(2), walk.number("I"), walk.number("I")
             key, name = walk.take(32), walk.take(walk.number("H"))
-            need(role in (1, 2, 3) and zero == bytes(2) and len(name) <= 200, "line of the list")
+            need(role in (1, 2, 3) and zero == bytes(2), "line of the list")
+            need(name == b"owner" if role == 1 else nickname(name), "nickname")
             need(1 <= joined <= self.number and (status, left) == (1, 0) or status == 2 and 1 <= joined < left <= self.number, "joined and left")
             members[id] = dict(role=role, joined=joined, left=left, key=key, name=name.decode())
         walk.end()
         active = [m["role"] for m in members.values() if not m["left"]]
+        need(len({m["name"] for m in members.values() if not m["left"]}) == len(active), "the same nickname twice")
         need(len(members) == total and len(active) == count and active.count(1) == 1 and total - count <= 1024, "list")
         return members
 
     def check_store(self, P8, store, active, slots, entries):
-        """Only for root: does everyone in the list have a secret, an entry and a slot?"""
+        """Only for owner: does everyone in the list have a secret, an entry and a slot?"""
         c = self.container
-        store = unbox(c.K(self.secret, b"RNI1/store"), b"RNI1/store" + c.F + P8, store, "root store")
+        store = unbox(c.K(self.secret, b"RNI1/store"), b"RNI1/store" + c.F + P8, store, "owner's store")
         secrets = {store[at:at + 16]: store[at + 16:at + 48] for at in range(0, len(store), 48)}
         secrets[self.me] = self.secret
         for id, secret in secrets.items():
-            need(self.members.get(id) in active and self.members[id]["key"] == bytes(c.signer(secret).verify_key), "root store")
+            need(self.members.get(id) in active and self.members[id]["key"] == bytes(c.signer(secret).verify_key), "owner's store")
         tags = sorted(map(c.tag, secrets.values()))
         need(len(tags) == len(active) and sorted(entry[:16] for entry in entries) == tags, "entries")
         need(sorted({slot[8:24] for slot in slots}) == tags, "slots")
@@ -361,33 +369,33 @@ def write():
 
     # One Folio, one member, one save.
     c = Container.new(1)
-    root = member(1, "Alex", 1)
+    owner = member(1, "owner", 1)
     recovery = fixed("recovery", 32)
     x = c.stretch("AEUXM36KYSG899")
     data, nonce = fixed("data key", 32), fixed("contents", 32)
-    access = c.access(1, [c.slot(1, x, root["secret"]), c.slot(2, recovery, root["secret"])], [root], data, fixed("editors", 32))
+    access = c.access(1, [c.slot(1, x, owner["secret"]), c.slot(2, recovery, owner["secret"])], [owner], data, fixed("editors", 32))
     contents = c.contents(data, nonce, zstandard.ZstdCompressor(level=3).compress(image))
-    show("one", c.file(data, access, [c.record(1, root, TIME, 1, 1, access, None, contents, nonce, len(image))], contents))
+    show("one", c.file(data, access, [c.record(1, owner, TIME, 1, 1, access, None, contents, nonce, len(image))], contents))
     show("one_recovery", recovery)
     show("one_stretched", x)
     show("one_locator", c.K(x, b"RNI1/locator"))
-    show("one_tag", c.tag(root["secret"]))
-    show("one_public", bytes(c.signer(root["secret"]).verify_key))
+    show("one_tag", c.tag(owner["secret"]))
+    show("one_public", bytes(c.signer(owner["secret"]).verify_key))
 
     # A collection with everything: an editor, a reader, a former editor whose save
     # is still there, an unknown kind of slot, no compression, and wrong clocks.
     c = Container.new(2)
-    root, boris, vera = member(1, "Alex", 1), member(2, "Борис", 1), member(3, "Vera", 2)
-    eva = member(2, "Eva", 1, left=2)
+    owner, boris, vera = member(1, "owner", 1), member(2, "boris", 1), member(3, "vera", 2)
+    eva = member(2, "eva", 1, left=2)
     recovery = fixed("recovery", 32)
-    slots = [c.slot(1, c.stretch(code), m["secret"]) for m, code in [(root, "RRRRRRRRRRRRRR"), (boris, "BBBBBBBBBBBBBB"), (vera, "VVVVVVVVVVVVVV")]]
+    slots = [c.slot(1, c.stretch(code), m["secret"]) for m, code in [(owner, "RRRRRRRRRRRRRR"), (boris, "BBBBBBBBBBBBBB"), (vera, "VVVVVVVVVVVVVV")]]
     unknown = bytes([77, 1, 2, 3]) + struct.pack("<I", 160) + c.tag(boris["secret"]) + fixed("unknown", 64) + bytes(72)
-    slots = [slots[0], c.slot(2, recovery, root["secret"]), slots[1], unknown, slots[2]]
+    slots = [slots[0], c.slot(2, recovery, owner["secret"]), slots[1], unknown, slots[2]]
     data, nonce = fixed("data key", 32), fixed("contents", 32)
-    access = c.access(2, slots, [root, boris, vera, eva], data, fixed("editors", 32))
+    access = c.access(2, slots, [owner, boris, vera, eva], data, fixed("editors", 32))
     contents = c.contents(data, nonce, image)
     first = c.record(3, eva, TIME + 9 * 31_536_000, 1, 1, b"an earlier access block", None, b"earlier contents", fixed("contents", 32), 4096)
-    second = c.record(4, root, TIME, 2, 1, access, first, b"other contents", fixed("contents", 32), 4096)
+    second = c.record(4, owner, TIME, 2, 1, access, first, b"other contents", fixed("contents", 32), 4096)
     third = c.record(9, boris, -1, 2, 0, access, second, contents, nonce, len(image))
     show("many", c.file(data, access, [first, second, third], contents))
     show("many_recovery", recovery)

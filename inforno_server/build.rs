@@ -21,14 +21,14 @@ const NAMES: &[&str] = &[
     "folios.js",
     "storage.js",
     "worker.js",
-    "rne.js",
+    "rni.js",
     "inforno_web.js",
     "inforno_web_bg.wasm",
     "NotoColorEmoji.ttf",
     "NotoSansCJKsc-Regular.otf",
-    "rne_worker.js",
-    "inforno_rne_web.js",
-    "inforno_rne_web_bg.wasm",
+    "rni_worker.js",
+    "inforno_rni_web.js",
+    "inforno_rni_web_bg.wasm",
 ];
 
 fn main() {

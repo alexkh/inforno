@@ -1,6 +1,6 @@
 """Folios in a folder, in the real web interface. Invoked by
 inforno_core/tests/web_roundtrip.rs with a temporary folder holding Notes.rno (one
-chat, one note: "First"), Secret.rne with the same and its disposable access code.
+chat, one note: "First"), Secret.rni with the same and its disposable access code.
 
 No program can use the browser's folder dialog. So the page gets a folder of the
 browser's own file system, which has the same interface, and the test decides what
@@ -16,12 +16,12 @@ import sys
 from threading import Thread
 
 from playwright.sync_api import sync_playwright
-from browser_test import launch
+from browser_test import ENCRYPTION, launch
 
 folder = Path(sys.argv[1])
 shots = Path(os.environ["SCREENSHOTS"]) if os.getenv("SCREENSHOTS") else None
 code = (folder / "code.txt").read_text().strip()
-plain, secret = (folder / "Notes.rno").read_bytes(), (folder / "Secret.rne").read_bytes()
+plain, secret = (folder / "Notes.rno").read_bytes(), (folder / "Secret.rni").read_bytes()
 errors, encryption = [], []
 
 STUBS = """
@@ -110,7 +110,7 @@ def open_page(context, url, state="saved"):
     page = context.new_page()
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
-    page.on("request", lambda r: encryption.append(r.url) if "inforno_rne_web" in r.url or "rne_worker.js" in r.url else None)
+    page.on("request", lambda r: encryption.append(r.url) if ENCRYPTION.search(r.url) else None)
     page.goto(url)
     status(page, state)
     return page
@@ -161,7 +161,7 @@ def allow(page, permission, answer="granted"):
 def plain_files(context, url):
     page = open_page(context, url)
     for name, data in [("first_draft.rno", plain), ("My notes.rno", plain), ("broken.rno", b"x" * 5000),
-                       ("secret_plans.rne", secret), (".hidden.rno", plain), ("photo.png", b"no")]:
+                       ("secret_plans.rni", secret), (".hidden.rno", plain), ("photo.png", b"no")]:
         put(page, name, data)
     before = names(page)
     page.click("#foliosTab")
@@ -358,18 +358,19 @@ def secrets(page):
     page.fill("#credential", code)
     page.click("#unlockSubmit")
     status(page, "filed")
-    assert get(page, "secret_plans.rne") == secret
+    assert encryption, "the watch for the encryption module notices nothing"
+    assert get(page, "secret_plans.rni") == secret
     write(page, "Hidden")
     status(page, "filed")
-    ours = get(page, "secret_plans.rne")
-    assert ours[:4] == b"RNE\0" and ours != secret and b"Hidden" not in ours
-    (folder / "from_browser.rne").write_bytes(ours)
+    ours = get(page, "secret_plans.rni")
+    assert ours[:4] == b"RNI\0" and ours != secret and b"Hidden" not in ours
+    (folder / "from_browser.rni").write_bytes(ours)
     folios(page)
     assert "🔒" not in page.inner_text("#library")
     shot(page, "10-secret-is-open")
     page.click("#chatsTab")
     # Another program replaced it. The code is needed to read that version.
-    put(page, "secret_plans.rne", secret)
+    put(page, "secret_plans.rni", secret)
     status(page, "locked")
     reason(page, "Unlock it again")
     page.click("#unlock")

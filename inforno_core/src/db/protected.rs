@@ -1,24 +1,27 @@
-//! Encrypted Folios on disk (`.rne`, see `inforno_rne/FORMAT.md`).
+//! Encrypted Folios on disk (`.rni`, see `inforno_rni/FORMAT_RNI.md`).
 //!
 //! The decrypted Folio lives only in an in-memory SQLite connection, whose
 //! journal and temporary storage stay in memory. A file only ever receives a
 //! complete container, written beside it and atomically renamed over it.
-//! Plaintext is never created at an `.rne` path.
+//! Plaintext is never created at an `.rni` path.
 use std::{
     fs::{self, File, Permissions},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use inforno_folio::image::{self, OpenError};
-use inforno_rne::{MAX_FILE, Session, credential};
-pub use inforno_rne::Error as RneError;
+use inforno_rni::{Change, Kind, Prepared, Session, credential, inspect};
+pub use inforno_rni::Error as RniError;
 use rusqlite::{Connection, OpenFlags, backup::{Backup, StepResult}};
 use tempfile::NamedTempFile;
 use zeroize::Zeroizing;
 
-pub const EXTENSION: &str = "rne";
-const MAGIC: &[u8; 4] = b"RNE\0";
+pub const EXTENSION: &str = "rni";
+const MAGIC: &[u8; 4] = b"RNI\0";
+const SQLITE: &[u8; 16] = b"SQLite format 3\0";
+/// The visible start of a container.
+const START: usize = 64;
 /// Temporary files are written beside the destination and end with this.
 const TEMPORARY: &str = ".inforno-tmp";
 
@@ -27,7 +30,7 @@ pub enum ProtectedError {
     #[error("{0}")]
     Io(#[from] io::Error),
     #[error("{0}")]
-    Rne(#[from] inforno_rne::Error),
+    Rni(#[from] RniError),
     #[error("{0}")]
     Folio(#[from] OpenError),
     #[error("{0}")]
@@ -38,16 +41,32 @@ pub enum ProtectedError {
     /// A copy was asked for at the place of the open Folio's own file.
     #[error("this is the open Folio's own file")]
     SameFile,
+    /// The other thing that an `.rni` can be.
+    #[error("collections can't be opened yet")]
+    Collection,
 }
 
 type Result<T> = std::result::Result<T, ProtectedError>;
 
-/// An `.rne` name, or a file that starts like a container.
+fn has_extension(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION))
+}
+
+fn starts_with(path: &Path, start: &[u8]) -> bool {
+    let mut bytes = vec![0; start.len()];
+    File::open(path).and_then(|mut f| f.read_exact(&mut bytes)).is_ok() && bytes == start
+}
+
+/// An `.rni` name, or a file that starts like a container. SQLite never gets
+/// one of these: it would create a plain file at a path that is still free.
 pub fn is_encrypted(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION)) || {
-        let mut start = [0; 4];
-        File::open(path).and_then(|mut f| f.read_exact(&mut start)).is_ok() && &start == MAGIC
-    }
+    has_extension(path) || starts_with(path, MAGIC)
+}
+
+/// A collection, encrypted or not. The first bytes say so, before anyone is
+/// asked for a code. What is wrong with a file is found out when it's opened.
+pub fn is_collection(path: &Path) -> bool {
+    matches!(read_start(path), Err(ProtectedError::Collection))
 }
 
 /// `path` with the given extension, unless it already has it.
@@ -66,7 +85,7 @@ pub fn with_extension(path: &Path, extension: &str) -> PathBuf {
 #[derive(Default)]
 pub struct Secrets {
     pub code: Option<Zeroizing<String>>,
-    pub rnekey: Option<Zeroizing<String>>,
+    pub rnikey: Option<Zeroizing<String>>,
     pub words: Option<Zeroizing<String>>,
 }
 
@@ -74,58 +93,67 @@ impl Secrets {
     fn recovery(key: &[u8; 32]) -> Self {
         Self {
             code: None,
-            rnekey: Some(credential::recovery_code(key)),
+            rnikey: Some(credential::recovery_code(key)),
             words: Some(credential::recovery_words(key)),
         }
     }
 }
 
-/// A session with new credentials. It replaces nothing until a container
-/// saved with it has been stored, so cancelling changes nothing.
+/// New credentials. They open nothing until a container saved with them has
+/// been stored, so cancelling changes nothing.
 pub struct Pending {
-    session: Session,
+    keys: Keys,
     pub secrets: Secrets,
 }
 
-/// A new Folio key with a fresh access code and recovery key. Runs Argon2id.
-pub fn new_credentials() -> Result<Pending> {
-    let code = credential::access_code()?;
-    let (session, key) = Session::create(&code)?;
-    let mut secrets = Secrets::recovery(&key);
-    secrets.code = Some(code);
-    Ok(Pending { session, secrets })
+enum Keys {
+    /// For a Folio in a container of its own.
+    New(Prepared),
+    /// For the container of the open Folio.
+    Changed(Change),
 }
 
-/// Read a container without allocating more than the format allows.
-fn read_container(path: &Path) -> Result<Vec<u8>> {
-    let file = File::open(path)?;
-    if file.metadata()?.len() > MAX_FILE as u64 {
-        return Err(inforno_rne::Error::Size.into());
+/// A new container with a fresh access code and recovery key. Runs Argon2id.
+pub fn new_credentials() -> Result<Pending> {
+    let code = credential::access_code()?;
+    let (prepared, key) = Session::create(Kind::Folio, &code)?;
+    let mut secrets = Secrets::recovery(&key);
+    secrets.code = Some(code);
+    Ok(Pending { keys: Keys::New(prepared), secrets })
+}
+
+/// Unix seconds, for the list of saves. Nothing is decided by them.
+fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs() as i64)
+}
+
+/// The start of a container that holds a Folio, and the rest of the file.
+/// Everything that can be refused by its start is refused here.
+fn read_start(path: &Path) -> Result<(Vec<u8>, File)> {
+    let mut file = File::open(path)?;
+    let length = file.metadata()?.len();
+    let mut start = Vec::with_capacity(START);
+    Read::by_ref(&mut file).take(START as u64).read_to_end(&mut start)?;
+    if has_extension(path) && start.starts_with(SQLITE) || inspect(&start, length)?.kind == Kind::Collection {
+        return Err(ProtectedError::Collection);
     }
-    let mut bytes = Vec::new();
-    file.take(MAX_FILE as u64 + 1).read_to_end(&mut bytes)?;
+    Ok((start, file))
+}
+
+/// A container that holds a Folio. A file that isn't one, or claims another
+/// length than it has, is refused before the rest is read.
+fn read_container(path: &Path) -> Result<Vec<u8>> {
+    let (mut bytes, mut file) = read_start(path)?;
+    file.read_to_end(&mut bytes)?;
     Ok(bytes)
 }
 
-/// The payload nonce. Every save draws a fresh one, so it names one save.
-fn stamp(file: &[u8]) -> [u8; 24] {
-    let mut stamp = [0; 24];
-    if let Some(bytes) = file.get(192..216) {
-        stamp.copy_from_slice(bytes);
-    }
-    stamp
-}
+/// Bytes that are new with each save, so they name one save.
+type Stamp = [u8; 24];
 
-/// The Folio ID and both wrapped keys, bytes 0..184 of the format. They
-/// change only with a credential, not with every save.
-type Slots = [u8; 184];
-
-fn slots(file: &[u8]) -> Slots {
-    let mut slots = [0; 184];
-    if let Some(bytes) = file.get(..184) {
-        slots.copy_from_slice(bytes);
-    }
-    slots
+fn stamp(file: &[u8]) -> Option<Stamp> {
+    let overview = inspect(file, file.len() as u64).ok()?;
+    file.get(overview.stamp())?.try_into().ok()
 }
 
 // Keep the guard alive through the rename. On Unix the lock stays on
@@ -159,9 +187,8 @@ fn writer(path: &Path) -> Result<File> {
     }
 }
 
-/// Which Folio a container holds, and which access code opens it. Both are
-/// readable without any credential. The ID stays for the life of the Folio.
-/// The salt changes with every new access code, not with a new recovery key.
+/// Which container this is. Both parts are readable without any credential,
+/// and stay the same for its life. New keys make another container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Identity {
     pub id: [u8; 16],
@@ -173,15 +200,15 @@ impl Identity {
     pub fn read(path: &Path) -> Result<Self> {
         let mut head = [0; 40];
         File::open(path)?.read_exact(&mut head).map_err(|e| match e.kind() {
-            io::ErrorKind::UnexpectedEof => inforno_rne::Error::Format.into(),
+            io::ErrorKind::UnexpectedEof => RniError::Format.into(),
             _ => ProtectedError::Io(e),
         })?;
         if !head.starts_with(MAGIC) {
-            return Err(inforno_rne::Error::Format.into());
+            return Err(RniError::Format.into());
         }
-        // The version and algorithms this layout belongs to.
-        if head[4..8] != [1; 4] {
-            return Err(inforno_rne::Error::Unsupported.into());
+        // The version, key stretching and algorithms this layout belongs to.
+        if [head[4], head[6], head[7]] != [1; 3] {
+            return Err(RniError::Unsupported.into());
         }
         Ok(Self::of(&head))
     }
@@ -192,14 +219,18 @@ impl Identity {
     }
 }
 
-fn stamp_on_disk(path: &Path) -> Result<Option<[u8; 24]>> {
-    let mut head = Vec::with_capacity(256);
-    match File::open(path) {
-        Ok(file) => file.take(256).read_to_end(&mut head)?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.into()),
+/// The stamp of the save in a file. None if there is no complete container.
+fn stamp_on_disk(path: &Path) -> Result<Option<Stamp>> {
+    let (start, mut file) = match read_start(path) {
+        Ok(read) => read,
+        Err(ProtectedError::Io(e)) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+        Err(_) => return Ok(None),
     };
-    Ok(Some(stamp(&head)))
+    let Ok(overview) = inspect(&start, file.metadata()?.len()) else { return Ok(None) };
+    let mut stamp = Stamp::default();
+    file.seek(SeekFrom::Start(overview.stamp().start as u64))?;
+    file.read_exact(&mut stamp)?;
+    Ok(Some(stamp))
 }
 
 fn temporary_prefix(path: &Path) -> io::Result<String> {
@@ -341,38 +372,34 @@ pub fn memory_copy(conn: &mut Connection) -> Result<Connection> {
     Ok(image::decode(&image)?)
 }
 
-/// The unlocked `.rne` file behind an in-memory Folio.
+/// The unlocked `.rni` file behind an in-memory Folio.
 pub struct Protected {
     path: PathBuf,
     session: Session,
+    identity: Identity,
     /// Which save is on disk, as far as this process knows.
-    stamp: Option<[u8; 24]>,
-    /// The key slots of that save.
-    slots: Slots,
-    /// Slots this process used before, so older than `slots`.
-    replaced: Vec<Slots>,
+    stamp: Option<Stamp>,
+    /// The number of its member list. Each new credential raises it.
+    list_number: u32,
 }
 
 impl Protected {
     fn new(path: &Path, session: Session, file: &[u8]) -> Self {
         Self {
             path: path.to_owned(),
+            identity: Identity::of(file),
+            stamp: stamp(file),
+            list_number: session.list_number(),
             session,
-            stamp: Some(stamp(file)),
-            slots: slots(file),
-            replaced: Vec::new(),
         }
     }
 
-    /// Remember the save just written. Returns whether its slots are new.
+    /// Remember the save just written. Returns whether it has other
+    /// credentials than the one before.
     fn stored(&mut self, file: &[u8]) -> bool {
-        self.stamp = Some(stamp(file));
-        let previous = std::mem::replace(&mut self.slots, slots(file));
-        let changed = previous != self.slots;
-        if changed {
-            self.replaced.push(previous);
-        }
-        changed
+        self.stamp = stamp(file);
+        let before = std::mem::replace(&mut self.list_number, self.session.list_number());
+        before != self.list_number
     }
 
     /// Decrypt `path` with an access code or either spelling of its recovery
@@ -380,7 +407,7 @@ impl Protected {
     pub fn open(path: &Path, text: &str) -> Result<(Connection, Self)> {
         let file = read_container(path)?;
         let credential = credential::parse(text)?;
-        let (session, plain) = Session::open(&file, credential.unlock())?;
+        let (session, plain) = Session::open(&file, credential.unlock(), usize::MAX)?;
         let conn = image::decode(&plain)?;
         drop(plain);
         sweep(path);
@@ -389,9 +416,15 @@ impl Protected {
 
     /// Encrypt an in-memory Folio into a new file at `path`.
     pub fn create(path: &Path, pending: Pending, conn: &mut Connection) -> Result<Self> {
-        let image = Zeroizing::new(image::encode(conn)?);
-        let file = store(&pending.session, path, &image)?;
-        Ok(Self::new(path, pending.session, &file))
+        Self::begin(path, pending, &image_of(conn)?)
+    }
+
+    /// The first save of a new container. `pending` is from [`new_credentials`].
+    fn begin(path: &Path, pending: Pending, image: &[u8]) -> Result<Self> {
+        let Keys::New(mut prepared) = pending.keys else { return Err(RniError::Other.into()) };
+        let file = prepared.save(image, now())?;
+        atomic_write(path, &file)?;
+        Ok(Self::new(path, prepared.stored(), &file))
     }
 
     pub fn path(&self) -> &Path {
@@ -403,9 +436,8 @@ impl Protected {
         is_same_file(&self.path, path)
     }
 
-    /// The identity of the file as this process last opened or stored it.
     pub fn identity(&self) -> Identity {
-        Identity::of(&self.slots)
+        self.identity
     }
 
     fn begin_save(&self) -> Result<File> {
@@ -419,20 +451,21 @@ impl Protected {
     /// Save a complete image. Refuses if another program replaced the file.
     pub fn save(&mut self, image: &[u8]) -> Result<()> {
         let _guard = self.begin_save()?;
-        let file = store(&self.session, &self.path, image)?;
+        let file = self.session.save(image, now())?;
+        atomic_write(&self.path, &file)?;
         self.stored(&file);
         Ok(())
     }
 
     /// Take over an access code or recovery key that another window or
     /// device stored in the file, so a copy cannot bring back the old one.
-    /// A file this process already moved on from is older, for example one
-    /// restored by a sync service. A file that is gone, damaged or another
-    /// Folio changes nothing: Save As must still rescue the edits.
-    fn adopt_newer_slots(&mut self) {
-        let Ok(file) = read_container(&self.path) else { return };
-        if !self.replaced.contains(&slots(&file)) {
-            let _ = self.session.adopt_slots(&file);
+    /// Only that, not its list of saves: the copy hasn't got their changes.
+    /// An older file, for example one restored by a sync service, changes
+    /// nothing. Nor does one that is gone, damaged or another Folio: Save As
+    /// must still rescue the edits.
+    fn adopt_newer_credentials(&mut self) {
+        if let Ok(file) = read_container(&self.path) {
+            let _ = self.session.take_members(&file, usize::MAX);
         }
     }
 
@@ -443,8 +476,9 @@ impl Protected {
         if self.is_at(path) {
             return self.save(image).map(|()| false);
         }
-        self.adopt_newer_slots();
-        let file = store(&self.session, path, image)?;
+        self.adopt_newer_credentials();
+        let file = self.session.save(image, now())?;
+        atomic_write(path, &file)?;
         self.path = path.to_owned();
         Ok(self.stored(&file))
     }
@@ -458,46 +492,41 @@ impl Protected {
     }
 
     /// A new Folio at `path` with the contents in `image`. `pending` is from
-    /// [`new_credentials`], so it has a container ID and a data key of its
-    /// own: nothing that opens this file, or any earlier copy of it, opens
-    /// the new one. A new access code or recovery key can't do that, since
-    /// they only wrap the same data key again. This file stays as it is.
+    /// [`new_credentials`], so it has a container ID and secrets of its own:
+    /// nothing that opens this file, or any earlier copy of it, opens the new
+    /// one. A new access code or recovery key can't do that, since they only
+    /// lead to the same member secret again. This file stays as it is.
     pub fn copy_with_new_keys(&self, path: &Path, pending: Pending, image: &[u8]) -> Result<(Connection, Self)> {
         if self.is_at(path) {
             return Err(ProtectedError::SameFile);
         }
         let conn = image::decode(image)?;
-        let file = store(&pending.session, path, image)?;
-        Ok((conn, Self::new(path, pending.session, &file)))
+        Ok((conn, Self::begin(path, pending, image)?))
     }
 
     /// The same Folio with a new access code. Runs Argon2id.
     pub fn new_code(&self) -> Result<Pending> {
         let code = credential::access_code()?;
-        let session = self.session.with_passphrase(&code)?;
-        Ok(Pending { session, secrets: Secrets { code: Some(code), ..Default::default() } })
+        let keys = Keys::Changed(self.session.replace_code(&code)?);
+        Ok(Pending { keys, secrets: Secrets { code: Some(code), ..Default::default() } })
     }
 
     /// The same Folio with a new recovery key.
     pub fn new_recovery(&self) -> Result<Pending> {
-        let (session, key) = self.session.with_new_recovery()?;
-        Ok(Pending { session, secrets: Secrets::recovery(&key) })
+        let (change, key) = self.session.replace_recovery()?;
+        Ok(Pending { keys: Keys::Changed(change), secrets: Secrets::recovery(&key) })
     }
 
     /// Store a save made with new credentials, then use them from now on.
     pub fn apply(&mut self, pending: Pending, image: &[u8]) -> Result<()> {
+        let Keys::Changed(mut change) = pending.keys else { return Err(RniError::Other.into()) };
         let _guard = self.begin_save()?;
-        let file = store(&pending.session, &self.path, image)?;
-        self.session = pending.session;
+        let file = change.save(&self.session, image, now())?;
+        atomic_write(&self.path, &file)?;
+        self.session = change.stored();
         self.stored(&file);
         Ok(())
     }
-}
-
-fn store(session: &Session, path: &Path, image: &[u8]) -> Result<Vec<u8>> {
-    let file = session.save(image)?;
-    atomic_write(path, &file)?;
-    Ok(file)
 }
 
 #[cfg(test)]

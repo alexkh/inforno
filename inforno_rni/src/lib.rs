@@ -15,7 +15,7 @@ pub use layout::{Kind, MAX_ACTIVE, MAX_RECORDS, Member, Overview, Record, Role, 
 pub use members::{Change, NewKeys};
 pub use seen::{Compared, Seen};
 use crypto::{derive, fresh, fresh_key, hash, public_key, seal, sign, stretch, unseal, unseal_with_nonce, verify};
-use layout::{Access, MAX_ACCESS, MAX_NAME, RECORD, SAVES, SIGNATURE, START, Slot, Start, array};
+use layout::{Access, MAX_ACCESS, RECORD, SAVES, SIGNATURE, START, Slot, Start, array};
 
 pub type Key = Zeroizing<[u8; 32]>;
 type Bytes = Zeroizing<Vec<u8>>;
@@ -39,8 +39,8 @@ pub enum Error {
     Author,
     #[error("readers can't save")]
     ReadOnly,
-    #[error("only root can change members")]
-    NotRoot,
+    #[error("only the owner can change members")]
+    NotOwner,
     #[error("no such active member, or not possible for them")]
     Member,
     #[error("too many members")]
@@ -57,7 +57,7 @@ pub enum Error {
     Compression,
     #[error("not a SQLite image")]
     Image,
-    #[error("a name must have 1 to 200 bytes")]
+    #[error("not a nickname, already taken, or too similar to `owner`")]
     Name,
     #[error("secure randomness unavailable")]
     Random,
@@ -81,7 +81,7 @@ pub struct Session {
     /// The access block as it is in the file.
     access: Vec<u8>,
     list_number: u32,
-    /// Fingerprint of what root signed.
+    /// Fingerprint of what the owner signed.
     list: [u8; 32],
     me: [u8; 16],
     members: Vec<Member>,
@@ -94,16 +94,12 @@ pub struct Session {
 /// from `save` are stored, so dropping it before changes nothing.
 pub struct Prepared(Session);
 
-/// One active member with everything that only root knows.
+/// One active member with everything that only the owner knows.
 struct Holder {
     member: Member,
     secret: Key,
     /// Their sealed credentials, whole and of any kind.
     slots: Vec<Vec<u8>>,
-}
-
-fn check_name(name: &str) -> Result<()> {
-    if (1..=MAX_NAME).contains(&name.len()) { Ok(()) } else { Err(Error::Name) }
 }
 
 impl Holder {
@@ -152,11 +148,11 @@ fn seal_slot(unlock: Unlock<'_>, secret: &Key, start: &Start) -> Result<Vec<u8>>
     Ok(slot)
 }
 
-/// An access block with new keys for these active members, root first.
+/// An access block with new keys for these active members, the owner first.
 struct Sealed {
     block: Vec<u8>,
     data_key: Key,
-    /// Of what root signed.
+    /// Of what the owner signed.
     fingerprint: [u8; 32],
     /// Everyone in the list, as a reader finds them there.
     members: Vec<Member>,
@@ -164,7 +160,7 @@ struct Sealed {
 
 fn seal_access(start: &Start, list_number: u32, holders: &[Holder], former: Vec<Member>) -> Result<Sealed> {
     let (data_key, editors_key) = (fresh_key()?, fresh_key()?);
-    let root = &holders[0];
+    let owner = &holders[0];
     let mut block = list_number.to_le_bytes().to_vec();
     let slots: usize = holders.iter().map(|h| h.slots.len()).sum();
     if slots > layout::MAX_SLOTS {
@@ -181,7 +177,7 @@ fn seal_access(start: &Start, list_number: u32, holders: &[Holder], former: Vec<
         let mut plain = Zeroizing::new(data_key.to_vec());
         plain.reserve_exact(96);
         plain.extend_from_slice(if member.role == Role::Reader { &[0; 32] } else { &*editors_key });
-        plain.extend_from_slice(&root.member.key);
+        plain.extend_from_slice(&owner.member.key);
         plain.extend_from_slice(&member.id);
         block.extend_from_slice(&tag);
         block.extend(crypto::seal_with_nonce(
@@ -196,7 +192,7 @@ fn seal_access(start: &Start, list_number: u32, holders: &[Holder], former: Vec<
         store.extend_from_slice(&*holder.secret);
     }
     let store = crypto::seal_with_nonce(
-        &derive(&root.secret, start, &[b"RNI1/store"]), &[b"RNI1/store", &start.0, &head], &store)?;
+        &derive(&owner.secret, start, &[b"RNI1/store"]), &[b"RNI1/store", &start.0, &head], &store)?;
     block.extend_from_slice(&(store.len() as u32).to_le_bytes());
     block.extend_from_slice(&store);
 
@@ -204,7 +200,7 @@ fn seal_access(start: &Start, list_number: u32, holders: &[Holder], former: Vec<
     let mut list = layout::write_list(&members);
     let signed = hash(&[&block]);
     let message: [&[u8]; 4] = [b"RNI1/access", &start.0, &signed, &list];
-    let (fingerprint, signature) = (hash(&message), sign(&root.secret, start, &message));
+    let (fingerprint, signature) = (hash(&message), sign(&owner.secret, start, &message));
     list.extend_from_slice(&signature);
     let list = crypto::seal_with_nonce(
         &derive(&data_key, start, &[b"RNI1/list"]), &[b"RNI1/list", &start.0, &head], &list)?;
@@ -249,21 +245,20 @@ fn check_records(records: &[Record], members: &[Member], start: &Start) -> Resul
 }
 
 impl Session {
-    /// A new container with `name` as root and only member, and the only copy
-    /// of the recovery key. `code` comes from `credential::access_code`.
-    pub fn create(kind: Kind, name: &str, code: &str) -> Result<(Prepared, Key)> {
-        check_name(name)?;
+    /// A new container whose only member is its owner, and the only copy of the
+    /// recovery key. `code` comes from `credential::access_code`.
+    pub fn create(kind: Kind, code: &str) -> Result<(Prepared, Key)> {
         let start = Start::new(kind, fresh()?, fresh()?);
         let (secret, recovery) = (fresh_key()?, fresh_key()?);
         let slots = vec![
             seal_slot(Unlock::Code(code), &secret, &start)?,
             seal_slot(Unlock::Recovery(&recovery), &secret, &start)?,
         ];
-        let root = Holder::new(name, Role::Root, 1, secret, slots, &start)?;
-        Ok((Prepared(Self::begin(start, 1, &[root], Vec::new())?), recovery))
+        let owner = Holder::new(layout::OWNER, Role::Owner, 1, secret, slots, &start)?;
+        Ok((Prepared(Self::begin(start, 1, &[owner], Vec::new())?), recovery))
     }
 
-    /// Root's session with a new access block and no saves yet.
+    /// The owner's session with a new access block and no saves yet.
     fn begin(start: Start, list_number: u32, holders: &[Holder], former: Vec<Member>) -> Result<Self> {
         let Sealed { block, data_key, fingerprint, members } = seal_access(&start, list_number, holders, former)?;
         Ok(Self {
@@ -314,7 +309,7 @@ impl Session {
             &entry[16..],
         )?;
         let data_key: Key = Zeroizing::new(array(&entry[..32]));
-        let root_key: [u8; 32] = array(&entry[64..96]);
+        let owner_key: [u8; 32] = array(&entry[64..96]);
         let me: [u8; 16] = array(&entry[96..112]);
 
         let list = unseal_with_nonce(
@@ -322,12 +317,12 @@ impl Session {
         let (list, signature) = list.split_last_chunk::<SIGNATURE>().ok_or(Error::Damaged)?;
         let signed = hash(&[access.signed]);
         let message: [&[u8]; 4] = [b"RNI1/access", &start.0, &signed, list];
-        verify(&root_key, &message, signature)?;
+        verify(&owner_key, &message, signature)?;
         let members = layout::read_list(list, access.list_number, access.entries.len())?;
         let active = |m: &&Member| m.left.is_none();
-        let root = members.iter().filter(active).find(|m| m.role == Role::Root);
+        let owner = members.iter().filter(active).find(|m| m.role == Role::Owner);
         let own = members.iter().filter(active).find(|m| m.id == me).ok_or(Error::Locked)?;
-        if root.is_none_or(|root| root.key != root_key) || own.key != public_key(&secret, &start) {
+        if owner.is_none_or(|owner| owner.key != owner_key) || own.key != public_key(&secret, &start) {
             return Err(Error::Damaged);
         }
 
@@ -463,8 +458,8 @@ impl Session {
         self.members.iter().find(|m| m.id == self.me).expect("checked when opening")
     }
 
-    fn root(&self) -> &Member {
-        self.members.iter().find(|m| m.role == Role::Root && m.left.is_none()).expect("checked when opening")
+    fn owner(&self) -> &Member {
+        self.members.iter().find(|m| m.role == Role::Owner && m.left.is_none()).expect("checked when opening")
     }
 
     /// Who saved and when, from the oldest to the newest.

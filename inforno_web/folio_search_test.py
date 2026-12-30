@@ -1,6 +1,6 @@
 """A search in several Folios, in the real web interface. Invoked by
 inforno_core/tests/web_roundtrip.rs with a temporary folder holding Notes.rno (one
-chat, "Here"), Travel.rno ("Riga" under "Trips"), Work.rno ("Tasks"), Secret.rne
+chat, "Here"), Travel.rno ("Riga" under "Trips"), Work.rno ("Tasks"), Secret.rni
 ("Hidden") and its disposable access code. Each has the word "needle" once. What was
 opened is read from the page, what was written from the files, and the marked words
 are counted by their colour. Set SCREENSHOTS to a folder to keep screenshots, and look
@@ -18,7 +18,7 @@ from folder_test import STUBS, choose, code, encryption, errors, folder, get, na
 from search_test import marks
 
 FILES = {"travel_plans.rno": (folder / "Travel.rno").read_bytes(), "work.rno": (folder / "Work.rno").read_bytes(),
-         "secret.rne": secret, "broken.rno": b"x" * 5000}
+         "secret.rni": secret, "broken.rno": b"x" * 5000}
 # On the canvas: the search field, the menu beside it, and "All" in the menu
 FIELD, MENU, ALL = (85, 131), (192, 131), (194, 185)
 # The results "Here", "Riga" and "Tasks" when all were found, and the results' tab
@@ -133,7 +133,7 @@ def wide(context, url):
     assert marks(page) == 1
     page.evaluate("() => { localStorage.clear(); }")
     assert not encryption, "looking for encrypted Folios doesn't need the module"
-    for name in ("secret.rne", "broken.rno"):
+    for name in ("secret.rni", "broken.rno"):
         assert get(page, name) == FILES[name]
     page.close()
 
