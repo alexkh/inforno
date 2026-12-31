@@ -253,6 +253,10 @@ pub(super) fn render_note_cell(
     let edit_mode_id = ui.scope_id().with(format!("note_edit_mode_{}", msg.id));
     let mut is_edit_mode = ui.data(|d| d.get_temp::<bool>(edit_mode_id).unwrap_or(false));
 
+    if std::mem::take(&mut msg_ui.leave_edit) && is_edit_mode {
+        leave_edit_mode(ui, edit_mode_id);
+        is_edit_mode = false;
+    }
     if msg_ui.open_in_edit {
         msg_ui.open_in_edit = false;
         enter_edit_mode(ui, edit_mode_id, &note_content);
@@ -282,6 +286,13 @@ pub(super) fn render_note_cell(
                     if save_cancel_buttons(ui, actions, msg, &note_content, edit_mode_id) {
                         cancel_edit(ui, actions, msg, msg_ui, &note_content, edit_mode_id);
                         is_edit_mode = false;
+                    }
+                } else if let Some(local) = ctx.local {
+                    // Whether it is saved in the open Folio doesn't matter here: the
+                    // file never gets it.
+                    if msg.is_unsaved || local.contains_key(&msg.id) {
+                        ui.label(RichText::new(rust_i18n::t!("note_local")).color(ui.visuals().warn_fg_color).small())
+                            .on_hover_text(rust_i18n::t!("note_local_hint"));
                     }
                 } else if cfg!(not(target_arch = "wasm32")) {
                     // In the browser the Folio status covers even the active draft.
@@ -540,6 +551,7 @@ pub(super) fn commit_draft(
             for talker in target_chat.talkers.iter_mut() {
                 talker.msg_ids.push(new_msg.id);
             }
+            if let Some(changed) = &mut view.changed { changed.insert(new_msg.id, None); }
             target_chat.msg_pool.insert(new_msg.id, new_msg);
         }
         Err(e) => keep_draft(view, host, actual_chat_id, draft_content, &e),

@@ -14,7 +14,7 @@ use std::{
 use inforno_folio::image;
 pub use inforno_folio::image::{LARGE, OpenError, is_memory};
 use inforno_rni::{Change, Compared, Kind, Prepared, Seen, Session, credential, inspect};
-pub use inforno_rni::{Error as RniError, Locator, Older};
+pub use inforno_rni::{Error as RniError, Locator, Older, Role};
 use rusqlite::{Connection, OpenFlags, backup::{Backup, StepResult}};
 use tempfile::NamedTempFile;
 use zeroize::Zeroizing;
@@ -48,6 +48,10 @@ pub enum ProtectedError {
     /// continues from it.
     #[error("an older or separate version")]
     Older,
+    /// The owner changed the coauthors elsewhere, and someone who isn't one any
+    /// more has saved in this version.
+    #[error("the newer member list doesn't know everyone who saved here")]
+    Coauthors,
     /// The other thing that an `.rni` can be.
     #[error("collections can't be opened yet")]
     Collection,
@@ -370,7 +374,7 @@ pub fn memory_copy(conn: &mut Connection) -> Result<Connection> {
 
 /// Looks once a second, on a thread of its own, whether someone else has saved
 /// in the file of `folio`, and ends with it. Then the flag is set, once for each
-/// save, and `wake` is called.
+/// save, and `wake` is called. Also when the save that is open here comes back.
 pub fn watch(folio: &Arc<Mutex<Protected>>, wake: impl Fn() + Send + 'static) -> Arc<AtomicBool> {
     watch_every(Duration::from_secs(1), folio, wake)
 }
@@ -387,10 +391,14 @@ fn watch_every(every: Duration, folio: &Arc<Mutex<Protected>>, wake: impl Fn() +
             if let Some((path, stamp)) = known
                 && let Ok(now @ Some(_)) = stamp_on_disk(&path)
             {
-                if now == stamp {
-                    noticed = None; // the same one may come back later
-                } else if now != noticed {
-                    noticed = now;
+                let news = if now == stamp {
+                    // The save that is open here is no news, unless it comes back
+                    // after another one.
+                    noticed.take().is_some_and(|other| Some(other) != stamp)
+                } else {
+                    std::mem::replace(&mut noticed, now) != now
+                };
+                if news {
                     flag.store(true, Ordering::Release);
                     wake();
                 }
@@ -424,6 +432,17 @@ pub struct Newer {
     session: Session,
     stamp: Option<Stamp>,
     older: Option<Older>,
+}
+
+/// What the file now says about whoever has this Folio open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Standing {
+    /// None: their access has ended. The file only looks like it, since anyone who
+    /// can write to the folder can make one like that. So nothing is ever deleted
+    /// because of it.
+    pub role: Option<Role>,
+    /// Someone else has saved since it was opened or last saved here.
+    pub newer: bool,
 }
 
 impl Protected {
@@ -526,7 +545,22 @@ impl Protected {
         self.session.locator()
     }
 
+    /// What whoever unlocked it may do. The file can have another role for them by
+    /// now, see `standing`.
+    pub fn role(&self) -> Role {
+        self.session.me().role
+    }
+
+    /// Nobody can remove the owner from their own container. So a file without the
+    /// owner is damaged or forged, whatever it looks like.
+    fn or_forged(&self, error: RniError) -> RniError {
+        if error == RniError::Ended && self.role() == Role::Owner { RniError::Damaged } else { error }
+    }
+
     fn begin_save(&self) -> Result<File> {
+        if self.role() == Role::Reader {
+            return Err(RniError::ReadOnly.into());
+        }
         if self.older.is_some() {
             return Err(ProtectedError::Older);
         }
@@ -552,23 +586,45 @@ impl Protected {
     /// ready. `Conflict` means that the file isn't a later version of this one.
     pub fn newer(&self) -> Result<Option<(Connection, Newer)>> {
         let file = read_container(&self.path)?;
-        let stamp = stamp(&file);
-        if stamp == self.stamp {
-            return Ok(None);
-        }
-        let (session, image) = self.session.take_over(&file, usize::MAX).map_err(|e| match e {
+        if stamp(&file) == self.stamp { Ok(None) } else { self.follow(&file).map(Some) }
+    }
+
+    /// The file as it is now, also if nobody else has saved: for someone who drops
+    /// what they changed here. Otherwise like `newer`.
+    pub fn again(&self) -> Result<(Connection, Newer)> {
+        self.follow(&read_container(&self.path)?)
+    }
+
+    fn follow(&self, file: &[u8]) -> Result<(Connection, Newer)> {
+        let (session, image) = self.session.take_over(file, usize::MAX).map_err(|e| match e {
             RniError::OldList | RniError::Other => ProtectedError::Conflict,
-            e => e.into(),
+            e => self.or_forged(e).into(),
         })?;
         if session.compare(&self.seen) != Compared::Fine {
             return Err(ProtectedError::Conflict);
         }
         let older = self.memory.as_ref().and_then(|memory| memory.judge(&self.path, &session));
-        Ok(Some((image::decode(&image)?, Newer { session, stamp, older })))
+        Ok((image::decode(&image)?, Newer { session, stamp: stamp(file), older }))
     }
 
-    /// Go on with that version. Everything here must have been saved. Returns
-    /// whether it has other credentials. Call `remember` afterwards.
+    /// For someone who has changes here, and so can't go on with the file: what does
+    /// it say about them? None if it says nothing, because it is gone, damaged, or
+    /// not a later version of this one.
+    pub fn standing(&self) -> Option<Standing> {
+        let file = read_container(&self.path).ok()?;
+        let newer = stamp(&file) != self.stamp;
+        if !newer {
+            return Some(Standing { role: Some(self.role()), newer });
+        }
+        match self.follow(&file) {
+            Ok((_, there)) => Some(Standing { role: Some(there.session.me().role), newer }),
+            Err(ProtectedError::Rni(RniError::Ended)) => Some(Standing { role: None, newer }),
+            Err(_) => None,
+        }
+    }
+
+    /// Go on with that version. Everything here must have been saved, or be given
+    /// up. Returns whether it has other credentials. Call `remember` afterwards.
     pub fn go_on(&mut self, newer: Newer) -> bool {
         // It follows the version that is open. So it can only be an older one if
         // that was one. (Another window may have saved and remembered once more.)
@@ -578,26 +634,34 @@ impl Protected {
         std::mem::replace(&mut self.list_number, self.session.list_number()) != self.list_number
     }
 
-    /// Take over an access code or recovery key that another window or
-    /// device stored in the file, so a copy cannot bring back the old one.
-    /// Only that, not its list of saves: the copy hasn't got their changes.
-    /// An older file, for example one restored by a sync service, changes
-    /// nothing. Nor does one that is gone, damaged or another Folio: Save As
-    /// must still rescue the edits.
-    fn adopt_newer_credentials(&mut self) {
-        if let Ok(file) = read_container(&self.path) {
-            let _ = self.session.take_members(&file, usize::MAX);
+    /// Take over the members, codes and keys that another window or device
+    /// stored in the file, so a copy cannot bring back an old code or someone
+    /// who was removed. Only that, not its list of saves: the copy hasn't got
+    /// their changes. An older file, for example one restored by a sync service,
+    /// changes nothing. Nor does one that is gone, damaged or another Folio:
+    /// Save As must still rescue the edits.
+    ///
+    /// It is an error if there is a newer list that this session can't take over.
+    /// A copy with the old one would open with the codes of people who were
+    /// removed. A copy in a container of its own still works.
+    fn adopt_newer_members(&mut self) -> Result<()> {
+        let Ok(file) = read_container(&self.path) else { return Ok(()) };
+        match self.session.take_members(&file, usize::MAX).map_err(|e| self.or_forged(e)) {
+            Err(RniError::Ended) => Err(RniError::Ended.into()),
+            Err(RniError::Changed) => Err(ProtectedError::Coauthors),
+            _ => Ok(()),
         }
     }
 
     /// Save to `path` and continue there. The old file stays as it is.
     /// Returns true if a credential was changed elsewhere, so that the new
     /// file opens with other credentials than this process used so far.
+    /// Whoever may not save here may not do it there either.
     pub fn save_as(&mut self, path: &Path, image: &[u8]) -> Result<bool> {
         if self.is_at(path) {
             return self.save(image).map(|()| false);
         }
-        self.adopt_newer_credentials();
+        self.adopt_newer_members()?;
         let file = self.session.save(image, now())?;
         atomic_write(path, &file)?;
         self.path = path.to_owned();

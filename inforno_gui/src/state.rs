@@ -605,7 +605,7 @@ impl State {
     pub fn open(&mut self, realm: Option<String>, folio: Option<PathBuf>) {
         // An encrypted Folio exists only in memory. Save it first, or stay.
         if let Err(message) = crate::protect::flush(self) {
-            self.error_msg = Some(rust_i18n::t!("protect_reload_failed", detail = message).into());
+            self.error_msg = Some(crate::protect::stays(self, message));
             self.is_modal_open = true;
             return;
         }
@@ -999,8 +999,10 @@ impl eframe::App for MyApp {
             } else if let Some(op) = state.pending_file_dialog_op.take() {
                 // If it's an export, write it directly and skip the channel
                 if matches!(op, inforno_core::common::FileOp::ExportChat | inforno_core::common::FileOp::ExportNotebook) {
-                    if let Some(content) = state.pending_export_content.take() {
-                        let _ = std::fs::write(&path, content);
+                    if let Some(content) = state.pending_export_content.take()
+                        && let Err(e) = std::fs::write(&path, content)
+                    {
+                        state.error_msg = Some(rust_i18n::t!("export_failed", detail = e.to_string()).into());
                     }
                 } else {
                     let _ = state.op_tx.send(inforno_core::common::FileOpMsg {

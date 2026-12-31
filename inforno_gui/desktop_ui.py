@@ -366,6 +366,178 @@ def versions():
     assert app.wait(timeout=15) == 0
 
 
+def roles():
+    """A reader, then an editor, while the owner changes their role and removes them.
+
+    `code` is the one of boris, an editor, and `key` the one of vera, a reader. The
+    test itself is the owner.
+    """
+    global app
+
+    def owner(what):
+        ask = folio.with_name("ask")
+        ask.write_text(what + "\n")
+        for _ in range(200):
+            if not ask.exists():
+                return folio.read_bytes()
+            time.sleep(0.05)
+        raise AssertionError("the owner doesn't answer: " + what)
+
+    def write(text, y):
+        click(400, y)
+        x("type", "--delay", 35, text)
+        time.sleep(0.4)
+        click(600, 480)  # Leave the draft editor to commit the note.
+
+    def saved(before):
+        for _ in range(60):
+            if folio.read_bytes() != before:
+                time.sleep(0.8)
+                return
+            time.sleep(0.2)
+        raise AssertionError("not saved")
+
+    enter(key)
+    shot("b01-reader")
+    click(60, 35)
+    shot("b02-menu")
+    x("key", "Escape")
+    before = folio.read_bytes()
+    write("Only Vera sees this", 171)
+    time.sleep(4)
+    shot("b03-changed")
+    assert folio.read_bytes() == before, "a reader has saved"
+    click(376, 57)  # Export this chat…
+    time.sleep(1)
+    shot("b04-export")
+    x("key", "ctrl+a")
+    x("type", "--delay", 35, "vera.md")
+    time.sleep(0.4)
+    x("key", "Return")
+    time.sleep(1)
+    shot("b05-exported")
+    x("key", "alt+F4")
+    time.sleep(1)
+    shot("b06-close")
+    assert app.poll() is None
+    click(217, 346)  # Keep editing
+    first = folio.read_bytes()
+    owner("save Owner two")
+    time.sleep(3)
+    shot("b07-outdated")
+    click(501, 57)  # Drop my changes
+    time.sleep(2)
+    shot("b08-as-in-the-file")
+
+    # Someone puts an older version back. She keeps the newer one on the screen.
+    strip = (5, 48, 440, 18)
+    second, open_ = folio.read_bytes(), region(*strip)
+    folio.write_bytes(first)
+    time.sleep(3)
+    shot("b08-an-older-file")
+    assert region(*strip) != open_, "nothing says so"
+    folio.write_bytes(second)
+    time.sleep(3)
+    assert region(*strip) == open_, "it doesn't go on"
+
+    # She may edit from now on, without unlocking again.
+    before = owner("role vera editor")
+    time.sleep(3)
+    write("Vera may edit", 249)
+    saved(before)
+    shot("b09-editor")
+    # And not any more, while something is unsaved.
+    write("Typed too late", 327)
+    time.sleep(0.3)
+    before = owner("role vera reader")
+    time.sleep(5)
+    shot("b10-reader-again")
+    assert folio.read_bytes() == before, "a reader has saved"
+    click(60, 35)
+    click(140, 201)  # Save an encrypted copy of your own…
+    time.sleep(1)
+    x("key", "Return")  # the suggested name
+    time.sleep(2)
+    shot("b11-own-copy")
+    click(149, 497)  # stored
+    click(239, 528)
+    time.sleep(1)
+    shot("b12-own-copy-is-open")
+    assert folio.read_bytes() == before
+    assert folio.with_name("Notebook_new.rni").exists(), "there is no copy"
+    x("key", "alt+F4")
+    assert app.wait(timeout=15) == 0
+
+    # The longer texts, in Russian
+    app = launch(home / "ru", folio.parent, "--la", "ru", "--folio", folio)
+    activate(app)
+    enter(key)
+    write("In Russian", 327)
+    time.sleep(1)
+    shot("b13-ru")
+    click(60, 35)
+    shot("b13-ru-menu")
+    x("key", "Escape")
+    x("key", "alt+F4")
+    time.sleep(1)
+    shot("b13-ru-close")
+    app.terminate()
+    app.wait(timeout=15)
+    assert folio.read_bytes() == before
+
+    app = launch(home / "boris")
+    activate(app)
+    enter(code)
+    write("Boris in time", 327)
+    saved(before)
+    his, open_ = folio.read_bytes(), region(*strip)
+    removed = owner("remove boris")
+    time.sleep(3)
+    shot("b13-ended")
+    assert region(*strip) != open_, "nothing says that his access has ended"
+    # Anyone with the folder can make a file that looks like this. With the one from
+    # before, everything goes on.
+    folio.write_bytes(his)
+    time.sleep(3)
+    assert region(*strip) == open_, "it doesn't go on"
+    folio.write_bytes(removed)
+    time.sleep(3)
+    assert region(*strip) != open_
+    x("key", "alt+F4")
+    time.sleep(1)
+    shot("b14-close")
+    click(220, 346)  # Keep editing
+    click(76, 80)  # Close without a copy
+    time.sleep(1)
+    locked = region(*strip)
+    enter(code)
+    shot("b15-no-coauthor-any-more")
+    assert region(*strip) == locked, "it opens for someone who was removed"
+
+    owner("add boris")
+    enter(code)
+    assert region(*strip) != locked
+    write("Boris too late", 405)
+    time.sleep(0.3)
+    before = owner("remove boris")
+    time.sleep(5)
+    shot("b16-ended-with-unsaved-text")
+    click(458, 57)  # Save a plain copy…
+    time.sleep(0.5)
+    shot("b17-plain-copy")
+    click(331, 365)  # Choose where to save…
+    time.sleep(1)
+    x("key", "ctrl+a")
+    x("type", "--delay", 35, "boris.rno")
+    time.sleep(0.4)
+    x("key", "Return")
+    time.sleep(2)
+    shot("b18-copied")
+    assert folio.read_bytes() == before, "someone who was removed has saved"
+    x("key", "alt+F4")
+    assert app.wait(timeout=15) == 0, "everything is in the copy, so nothing is left to ask"
+
+
 def save_as():
     """A plain Folio: Save As and Save a Copy to another drive, and mistakes.
 
@@ -736,7 +908,7 @@ def folio_search():
 assert x("getdisplaygeometry") == "800 600", "use a dedicated 800x600 Xvfb display"
 steps = {"one-click": one_click, "new-keys": new_keys, "saved-list": saved_list,
          "chat-tree": chat_tree, "save-as": save_as, "copies": copies, "two-windows": two_windows, "folios": folios,
-         "folio-search": folio_search, "versions": versions}.get(sys.argv[2])
+         "folio-search": folio_search, "versions": versions, "roles": roles}.get(sys.argv[2])
 if steps:
     with launch(home, sys.argv[3] if sys.argv[2] == "save-as" else folio.parent) as app:
         try:

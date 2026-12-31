@@ -29,6 +29,9 @@ The first bytes decide, never the name: `SQLite format 3\0` or `RNI\0`.
 removes and changes members. The owner has an access code and a recovery key. Every
 other member has an access code, which the owner creates and passes on.
 
+This document and the code say **member**. The apps say **coauthor** for the same
+people, whatever their role: owner, editors and readers.
+
 **The main idea.** Each member has a random *member secret*. Their access code
 unseals it, and it unseals the *data key*. The owner keeps a sealed list of all
 member secrets. To remove someone, the owner makes a new data key and seals it for
@@ -508,7 +511,9 @@ works the same way.
 | **…after the rename** | New file, complete |
 | **Someone saved in the meantime** | With unsaved edits here: conflict, nothing is written. Inforno reads the newer file and applies the change to *its* list |
 | **The owner changes members on two devices at once,** through a sync service | Two files with the same list number but different lists. Whichever device has seen one refuses the other. The owner is shown both. Suggested result: whoever was removed in either stays removed, whoever was added in either is added. Number = higher one plus 1. The codec doesn't combine lists: that waits for stage D, where the owner sees both |
-| **A removed member still has the Folio open** | Their save finds a changed file and stops, as today. The new file doesn't open for them. They read: "Your access to this Folio has ended. Your unsaved text is still here." They can save a plain copy |
+| **A removed member still has the Folio open** | Their save finds a changed file and stops. The new file doesn't open for them, with or without unsaved text. They read: "Your access to this Folio has ended. Your unsaved text is still here." They can save a plain copy, or an encrypted one in a container of their own. A copy in the same container is refused: it would have the old list, and open with their code |
+| **An editor with unsaved text becomes a reader** | No conflict that a copy in the same container could solve. What they typed stays, as for any reader (5.7) |
+| **A copy is saved after someone in it was removed** | The owner, or an editor, has a save by someone in their list of saves whom the newer member list doesn't know. The newer list can't be taken over then, and the old one would open for whoever was removed. So a copy in the same container is refused, and the other two are offered |
 | **Another member has it open** | Their session takes the new access block from the newer file, after checking the owner's signature, and gets the new data key (5.6). It never writes an older list. This replaces `adopt_slots` and `replaced` |
 | **Another member has it open, and the owner made new keys** | It is another container, so their session can't go on with it. They need their new code. Their unsaved text is still there |
 
@@ -535,8 +540,10 @@ As" after a conflict. The session then takes over only the newer access block, w
 members, codes and keys, and keeps its own list of saves. So the copy never brings back a
 code that was replaced, and a device that knows the other saves notices that they are
 missing. With the newer list of saves, the copy would claim to follow changes that it
-doesn't have. Everyone who saved must be in the newer member list. An older or a rival
-list changes nothing, and the copy keeps the list it has.
+doesn't have. Everyone who saved must be in the newer member list. If they aren't, or if whoever
+saves the copy isn't in it themselves, there is no copy in this container (5.5). An older
+or a rival list changes nothing, and the copy keeps the list it has. The same goes for a
+file that is gone, damaged or another container, so that the edits can still be rescued.
 
 **If the session is lost but the document isn't,** for example because the encryption
 worker of a browser stopped, the code brings the keys back from the newest stored file. If
@@ -549,7 +556,31 @@ plain copy can keep the edits.
 this member. The member has no key for that file, so nobody can prove it to them.
 Anyone who can write to the folder can make a file that looks like this. So
 the app only says it, keeps the text, and never deletes anything because of it, such as
-a saved code or what the device remembers.
+a saved code or what the device remembers. If the save that is open comes back into the
+file, everything goes on as before.
+
+**The owner's access never ends.** Nobody can remove the owner from their own container,
+so a file that looks like this to the owner is damaged or forged. The app treats it like
+any other damaged file, and the owner can still save a copy in the same container.
+
+**With unsaved text,** an app can't go on with the newer file, but it looks at it all the
+same, because the role in it may be another one, or none.
+
+### 5.7 What someone can do who may only read
+
+Someone with the role `reader`, or without access any more, can still change what is open
+in their window: try something out, run a script, ask a model. It works like a notebook
+that isn't saved. The app must say so where they work, without a popup:
+
+- **Nothing goes into the file.** There is no autosave, and no Save As in the same
+  container. The bar says "Only for reading", and each note that the file hasn't got is marked.
+- **To pass it on,** they export the chat and send it to someone who may edit. They can
+  also save a plain copy, or an encrypted copy in a container of their own. An editor
+  can make one of those too.
+- **The file as it is** can be copied by anyone whom it still opens for.
+- **While there are such changes,** the window doesn't go on with a newer file by itself. It
+  says that there is one, and "Drop my changes" shows it.
+- Such changes never go silently when the window closes, locks or opens another Folio.
 
 ## 6 What a device remembers
 
@@ -880,12 +911,14 @@ No confirmation popups. The remarks stand next to the buttons.
 | The owner's code | I forgot my code | Я забыл(а) код |
 | The owner's code | Someone may have seen my code | Мой код мог увидеть кто-то ещё |
 | Next to New keys | Everyone needs a new code. The old file still opens with the old ones, so delete it. | Всем понадобятся новые коды. Старый файл по-прежнему открывается старыми, поэтому удалите его. |
-| Error | Wrong code, or you are no longer a member of this Folio. | Неверный код, или у вас больше нет доступа к этому Фолианту. |
-| Error | Your access to this Folio has ended. Your unsaved text is still here. | Ваш доступ к этому Фолианту закончился. Несохранённый текст остался здесь. |
+| Error | Wrong code, or you are no longer a coauthor of this Folio. | Неверный код, или вы больше не соавтор этого Фолианта. |
+| Error | Your access to this Folio has ended. Your unsaved text is still here. | Ваш доступ к этому Фолианту прекращён. Несохранённый текст остался здесь. |
 | Error | This file has an older member list than you have already seen. Someone may have put back an old copy. | В этом файле более старый список участников, чем вы уже видели. Возможно, кто-то вернул старую копию. |
-| Error | This version was saved by someone who may only read. | Эту версию сохранил участник, которому разрешено только чтение. |
+| Error | This version was saved by a coauthor who may only read. | Эту версию сохранил соавтор, которому разрешено только чтение. |
 | Error | A version you saw on {date} is missing here. | Здесь нет версии от {date}, которую вы уже видели. |
-| Reader | You can read this Folio, but not save it. Save a copy to edit it. | Вы можете читать этот Фолиант, но не сохранять. Чтобы редактировать, сохраните копию. |
+| Reader, in the bar | Only for reading | Только для чтения |
+| Reader, with changes | Your changes are only in this window, not in the file. | Ваши изменения есть только в этом окне, а не в файле. |
+| Copy for anyone but the owner | Save an encrypted copy of your own… | Сохранить свою зашифрованную копию… |
 | Sending | Not encrypted. Anyone who gets this file can read it. | Файл не зашифрован. Его сможет прочитать любой, кто его получит. |
 
 The Web uses the same texts with «фолио» instead of «Фолиант»: «к этому фолио»,
@@ -924,7 +957,7 @@ layout above. It passes 29 checks and isn't part of the repository.
 | Two people save at once; the owner changes the list on two devices | Noticed |
 | 372 changed bits; 700 truncated files; a claimed size of 1 EiB | Refused. The truncated and oversized files before Argon2id ran |
 | One Argon2id run per unlock, none with the recovery key | Passed |
-| A removed member still has the Folio open | Not in the model. In the crate below, and in the apps in stage D |
+| A removed member still has the Folio open | Not in the model. In the crate below, on the Desktop, and on the Web in the next step of stage D |
 | Removal interrupted at every step | Not in the model. In the crate below, and in the apps in stages C and D |
 
 Your second test can't hold for *every* member, only for devices that have seen
@@ -988,7 +1021,9 @@ alone and shares no code with the crate.
   `inforno_rne` is deleted (done). (2) The new record of saved codes, at the end of
   section 6 (done). (3) What a device remembers, and going on with a newer file (done). (4) No
   size limit on the Web, and the note of 3.3 (done).
-- **D. Members.**
+- **D. Members.** (1) Being a member: on the Desktop (done), then on the Web. (2) The owner
+  manages them on the Desktop. (3) The same on the Web. (4) New keys for a shared
+  Folio, and two lists.
 - **Outside review,** before RC1.
 - Later: collections, secrets, history, `autorno`.
 
@@ -1026,6 +1061,9 @@ alone and shares no code with the crate.
     opens read-only until someone continues from it (section 6).
 18. No ID that is a number is larger than 9,007,199,254,740,991 (2^53 - 1), so that it
     can go through JSON and back without being changed ([DESIGN.md](../DESIGN.md#ids)).
+19. The apps call every member a coauthor, whatever their role (section 1).
+20. A reader can change what is open and export it, but nothing goes into the file. They
+    can save a plain copy, or an encrypted one of their own (5.7).
 
 **For an outside reviewer**
 

@@ -9,9 +9,10 @@ use std::{
 };
 use eframe::egui;
 use inforno_core::common::FileOp;
-use inforno_core::db::protected::{self, Identity, Newer, Older, OpenError, Pending, Protected, ProtectedError, is_memory};
+use inforno_core::db::protected::{self, Identity, Newer, Older, OpenError, Pending, Protected, ProtectedError, Role, Standing, is_memory};
 use inforno_core::db::versions::Memory;
 use inforno_core::device_unlock::{Credential, Kind};
+use inforno_render::view::Changed;
 use rusqlite::Connection;
 use rust_i18n::t;
 use zeroize::{Zeroize, Zeroizing};
@@ -33,6 +34,9 @@ pub fn describe(error: &ProtectedError) -> String {
         ProtectedError::SameFile => t!("protect_err_same_file").into(),
         ProtectedError::Collection => t!("protect_err_collection").into(),
         ProtectedError::Older => t!("older_unsaved").into(),
+        ProtectedError::Coauthors => t!("protect_err_coauthors").into(),
+        ProtectedError::Rni(E::NotOwner) => t!("protect_err_not_owner").into(),
+        ProtectedError::Rni(E::Changed) => t!("protect_changed_meanwhile").into(),
         ProtectedError::Rni(E::Ended) => t!("protect_err_ended").into(),
         ProtectedError::Rni(E::Locked) => t!("protect_err_auth").into(),
         ProtectedError::Rni(E::Credential) => t!("protect_err_credential").into(),
@@ -76,21 +80,33 @@ struct Job {
     work: Work,
     /// The generation that is written.
     generation: u64,
+    /// The notes that it brings into the file, see `ChatView::changed`.
+    notes: Changed,
     rx: Receiver<Outcome>,
 }
 
 struct Outcome {
     /// Whether the Folio's own file has it now, if that was tried.
     saved: Option<SaveResult>,
-    /// What became of the copy: which container the open Folio is in now, and
-    /// whether that has other credentials than before.
-    copy: Result<Option<(Identity, bool)>, String>,
+    /// What became of the copy: which container the open Folio is in now, the
+    /// role there, and whether it has other credentials than before.
+    copy: Result<Option<(Identity, Role, bool)>, String>,
 }
 
 impl Outcome {
     fn saved(result: SaveResult) -> Self {
         Self { saved: Some(result), copy: Ok(None) }
     }
+}
+
+/// Why what is open can't go on with its file, not even without changes here.
+#[derive(Clone, Copy, PartialEq)]
+enum Cut {
+    /// The person isn't a coauthor there any more, or it looks like it.
+    Ended,
+    /// For a reader: the file isn't a later version of this one. For anyone else
+    /// that is a conflict.
+    Apart,
 }
 
 /// The open encrypted Folio and its save state.
@@ -115,6 +131,19 @@ pub struct Protection {
     /// An older or separate version. Autosave waits until the person continues
     /// from it.
     older: Option<Older>,
+    /// What the person may do in the container.
+    role: Role,
+    cut: Option<Cut>,
+    /// For a reader with changes: the file has a newer version by now.
+    outdated: bool,
+    /// The generation that is in a plain copy, if nothing goes into the file.
+    kept: Option<u64>,
+    /// What the strip about local changes says, if it is there.
+    strip: Option<(Option<Cut>, bool)>,
+    /// With changes here: what a newer file says about the person.
+    standing: Option<Receiver<Option<Standing>>>,
+    /// The changes here are given up. `newer` brings what is in the file.
+    dropping: bool,
     /// Someone else has saved, and what they saved, once it has been read.
     outside: Option<Arc<AtomicBool>>,
     newer: Option<Receiver<Result<Option<(Connection, Newer)>, ProtectedError>>>,
@@ -129,6 +158,13 @@ impl Protection {
     pub fn new(folio: Protected, conn: &Connection) -> Self {
         Self {
             older: folio.older(),
+            role: folio.role(),
+            cut: None,
+            outdated: false,
+            kept: None,
+            strip: None,
+            standing: None,
+            dropping: false,
             outside: None,
             newer: None,
             path: folio.path().to_owned(),
@@ -171,6 +207,38 @@ impl Protection {
         self.generation != self.saved
     }
 
+    /// Nothing goes from here into the file: the person may only read it, or their
+    /// access has ended. Everything else works, and stays in this window.
+    fn local(&self) -> bool {
+        self.role == Role::Reader || self.cut.is_some()
+    }
+
+    /// Whether something would be lost with this window.
+    fn unsaved(&self) -> bool {
+        (self.dirty() || self.cut.is_some()) && !(self.local() && self.kept == Some(self.generation))
+    }
+
+    /// Why a Folio with local changes stays open.
+    fn only_here(&self) -> String {
+        if self.cut.is_some() { t!("cut_unsaved") } else { t!("reader_unsaved") }.into()
+    }
+
+    /// There are changes here, so what is open can't go on with the file. But the
+    /// person can have another role there by now, or none.
+    fn stand(&mut self, standing: Standing) {
+        let was_local = self.local();
+        self.cut = if standing.role.is_none() { Some(Cut::Ended) } else { None };
+        self.role = standing.role.unwrap_or(self.role);
+        self.outdated = standing.newer;
+        if self.local() {
+            // It was no ordinary conflict. Save As wouldn't help.
+            (self.conflict, self.problem, self.retry) = (false, None, None);
+        } else if was_local && standing.newer {
+            // They may save again, but what was changed here follows an older version.
+            (self.conflict, self.problem) = (true, Some(t!("protect_err_conflict").into()));
+        }
+    }
+
     fn observe(&mut self, conn: &Connection) {
         let changes = conn.total_changes();
         if changes != self.seen {
@@ -208,6 +276,11 @@ fn begin(state: &mut State, work: Work, ctx: Option<egui::Context>) -> Result<()
     p.observe(&state.view.db_conn);
     let (generation, dirty) = (p.generation, p.dirty());
     let copy = matches!(work, Work::Copy(_));
+    if copy && p.cut.is_some() {
+        return Err(p.only_here());
+    }
+    // A reader gets the file as it is.
+    let dirty = dirty && !p.local();
     if copy && dirty {
         if p.conflict {
             return Err(p.problem.clone().unwrap_or_else(|| t!("protect_err_conflict").into()));
@@ -242,7 +315,7 @@ fn begin(state: &mut State, work: Work, ctx: Option<egui::Context>) -> Result<()
             },
             (Some(path), Some(image)) if !copy => {
                 let mut folio = folio.lock().unwrap();
-                let moved = folio.save_as(path, image).map(|changed| Some((folio.identity(), changed)));
+                let moved = folio.save_as(path, image).map(|changed| Some((folio.identity(), folio.role(), changed)));
                 Outcome { saved: None, copy: moved.map_err(|e| describe(&e)) }
             }
             (Some(path), _) => {
@@ -259,7 +332,9 @@ fn begin(state: &mut State, work: Work, ctx: Option<egui::Context>) -> Result<()
             ctx.request_repaint();
         }
     });
-    p.job = Some(Job { work, generation, rx });
+    // A copy of the file as it is, or a plain one, brings nothing into the file.
+    let notes = if plain || !dirty && copy { None } else { state.view.changed.replace(Changed::new()) };
+    p.job = Some(Job { work, generation, notes: notes.unwrap_or_default(), rx });
     Ok(())
 }
 
@@ -267,6 +342,13 @@ fn begin(state: &mut State, work: Work, ctx: Option<egui::Context>) -> Result<()
 /// saved is in `problem`.
 fn collect(state: &mut State, job: Job, outcome: Option<Outcome>) -> Result<(), String> {
     let Some(p) = state.protection.as_mut() else { return Ok(()) };
+    let filed = outcome.as_ref().is_some_and(|o| match o.saved {
+        Some(ref saved) => saved.is_ok(),
+        None => o.copy.is_ok(),
+    });
+    if !filed {
+        state.view.not_filed(job.notes);
+    }
     let Some(Outcome { saved, copy }) = outcome else {
         // The thread is gone. Autosave tries again by itself.
         return if matches!(job.work, Work::Save) { Ok(()) } else { Err(t!("save_stopped").into()) };
@@ -275,11 +357,12 @@ fn collect(state: &mut State, job: Job, outcome: Option<Outcome>) -> Result<(), 
         p.finish(job.generation, saved);
     }
     match (copy?, job.work) {
-        (Some((identity, changed)), Work::As(path)) => {
+        (Some((identity, role, changed)), Work::As(path)) => {
             p.conflict = false;
             p.older = None;
-            // It was about the old file.
-            p.newer = None;
+            (p.role, p.cut, p.outdated) = (role, None, false);
+            // They were about the old file.
+            (p.newer, p.standing) = (None, None);
             p.identity = identity;
             p.path = path.clone();
             p.finish(job.generation, Ok(()));
@@ -290,10 +373,13 @@ fn collect(state: &mut State, job: Job, outcome: Option<Outcome>) -> Result<(), 
                 // Anything prepared earlier would bring the old ones back.
                 state.protect_ui.preparing = None;
                 state.protect_ui.credentials = None;
-                state.protect_ui.notice = Some(t!("protect_save_as_changed").into());
+                // Only the owner can make new codes.
+                state.protect_ui.notice = Some(if role == Role::Owner { t!("protect_save_as_changed") }
+                    else { t!("save_as_newer_list") }.into());
             }
         }
         (_, Work::Plain(path)) => {
+            p.kept = Some(job.generation);
             state.protect_ui.notice = Some(t!("protect_plain_saved", path = path.display().to_string()).into());
         }
         _ => {}
@@ -443,7 +529,9 @@ pub fn tick(ctx: &egui::Context, state: &mut State) {
     }
     go_on(ctx, state);
     let Some(p) = state.protection.as_mut() else { return };
-    if p.closing && p.older.is_some() && p.dirty() {
+    if p.closing && p.local() {
+        p.problem = p.unsaved().then(|| p.only_here());
+    } else if p.closing && p.older.is_some() && p.dirty() {
         p.problem = Some(t!("older_unsaved").into());
     }
     let now = Instant::now();
@@ -453,7 +541,7 @@ pub fn tick(ctx: &egui::Context, state: &mut State) {
     } else if let Some(asked) = p.asked.pop_front() {
         Some(asked)
     } else {
-        (p.dirty() && !p.conflict && p.older.is_none() && due && !(p.closing && p.problem.is_some())).then_some(Work::Save)
+        (p.dirty() && !p.local() && !p.conflict && p.older.is_none() && due && !(p.closing && p.problem.is_some())).then_some(Work::Save)
     };
     if let Some(work) = next
         && let Err(message) = begin(state, work, Some(ctx.clone()))
@@ -461,7 +549,7 @@ pub fn tick(ctx: &egui::Context, state: &mut State) {
         copy_failed(state, message);
     }
     let Some(p) = state.protection.as_mut() else { return };
-    if close_requested && !p.discard && (p.dirty() || p.working()) {
+    if close_requested && !p.discard && (p.unsaved() || p.working()) {
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         p.closing = true;
         // One more attempt, unless another program owns the file now: then
@@ -471,35 +559,61 @@ pub fn tick(ctx: &egui::Context, state: &mut State) {
             p.retry = None;
         }
     }
-    if p.closing && !p.working() && (!p.dirty() || p.discard) {
+    if p.closing && !p.working() && (!p.unsaved() || p.discard) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
-    if p.dirty() || p.working() {
+    if p.dirty() && !p.local() || p.working() {
         ctx.request_repaint_after(Duration::from_millis(500));
     }
+    // The notes say themselves which of them the file hasn't got.
+    state.view.changed.get_or_insert_default();
+    state.view.only_here = p.local();
 }
 
 /// Another window, program or device has saved. While nothing here is unsaved,
-/// show the new version, as `watch` does for a plain Folio. It needs no code.
+/// show the new version, as `watch` does for a plain Folio. It needs no code. If
+/// something is, find out whether the person has another role by now.
 fn go_on(ctx: &egui::Context, state: &mut State) {
     let Some(p) = state.protection.as_mut() else { return };
     let working = p.working();
     let outside = p.outside.get_or_insert_with(|| {
         let ctx = ctx.clone();
         protected::watch(&p.folio, move || ctx.request_repaint())
-    });
+    }).clone();
+    match p.standing.as_ref().map(Receiver::try_recv) {
+        None => {}
+        Some(Err(TryRecvError::Empty)) => return,
+        Some(result) => {
+            p.standing = None;
+            // None: gone, damaged, or a version that this one doesn't lead to.
+            // Saving finds out, and a reader has only their own changes to lose.
+            if let Ok(Some(standing)) = result {
+                p.stand(standing);
+            }
+        }
+    }
     // A reply that is being written exists only here. The rest is shown after it.
-    let busy = p.generation != p.saved || working || p.conflict || state.chat_streaming_state.streaming;
+    let waits = working || state.chat_streaming_state.streaming;
+    let busy = !p.dropping && (p.dirty() || p.conflict) || waits;
     let Some(rx) = &p.newer else {
-        if !busy && outside.swap(false, Ordering::Acquire) {
-            let (tx, rx) = channel();
-            let (folio, ctx) = (p.folio.clone(), ctx.clone());
-            std::thread::spawn(move || {
-                let result = folio.lock().unwrap().newer();
-                let _ = tx.send(result);
-                ctx.request_repaint();
-            });
-            p.newer = Some(rx);
+        if !waits && (p.dropping || outside.swap(false, Ordering::Acquire)) {
+            let (folio, ctx, dropping) = (p.folio.clone(), ctx.clone(), p.dropping);
+            if busy {
+                let (tx, rx) = channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(folio.lock().unwrap().standing());
+                    ctx.request_repaint();
+                });
+                p.standing = Some(rx);
+            } else {
+                let (tx, rx) = channel();
+                std::thread::spawn(move || {
+                    let folio = folio.lock().unwrap();
+                    let _ = tx.send(if dropping { folio.again().map(Some) } else { folio.newer() });
+                    ctx.request_repaint();
+                });
+                p.newer = Some(rx);
+            }
         }
         return;
     };
@@ -510,17 +624,23 @@ fn go_on(ctx: &egui::Context, state: &mut State) {
     };
     p.newer = None;
     match result {
-        // Something was changed here meanwhile: saving that finds the conflict.
+        // Something was changed here meanwhile: look again, with that in mind.
         _ if busy => outside.store(true, Ordering::Release),
-        Ok(None) => {}
+        // The save that is open here is in the file again.
+        Ok(None) => p.cut = None,
         Ok(Some((conn, newer))) => {
-            let (changed, older) = {
+            let changed = {
                 let mut folio = p.folio.lock().unwrap();
                 let changed = folio.go_on(newer);
-                p.identity = folio.identity();
-                (changed, folio.older())
+                (p.identity, p.role, p.older) = (folio.identity(), folio.role(), folio.older());
+                changed
             };
-            p.older = older;
+            (p.cut, p.outdated, p.kept) = (None, false, None);
+            if std::mem::take(&mut p.dropping) {
+                (p.saved, p.conflict, p.problem) = (p.generation, false, None);
+                state.view.drop_typed();
+            }
+            state.view.changed = Some(Changed::new()); // all as in the file
             p.seen = conn.total_changes();
             p.remember();
             state.view.db_conn = conn;
@@ -536,20 +656,89 @@ fn go_on(ctx: &egui::Context, state: &mut State) {
                 state.error_msg = Some(t!("watch_failed", detail = e.to_string()).into());
             }
         }
+        // It only looks as if their access has ended, so nothing is deleted.
+        Err(ProtectedError::Rni(protected::RniError::Ended)) => (p.cut, p.dropping) = (Some(Cut::Ended), false),
         // Not a later version of this one. What is open is in no file any more,
         // so it counts as not saved.
-        Err(e @ (ProtectedError::Conflict | ProtectedError::Rni(protected::RniError::Ended))) => {
+        Err(ProtectedError::Conflict) if p.local() => (p.cut, p.dropping) = (Some(Cut::Apart), false),
+        Err(e @ ProtectedError::Conflict) => {
             p.touch();
             p.conflict = true;
             p.problem = Some(describe(&e));
+        }
+        Err(e) if p.dropping => {
+            p.dropping = false;
+            state.error_msg = Some(describe(&e));
         }
         // Damaged, gone, or not complete yet. Saving finds out if it stays so.
         Err(_) => {}
     }
 }
 
+/// Strip under the menu bar while changes are only in this window, because the
+/// person may only read the Folio or isn't a coauthor any more.
+fn local_banner(ui: &mut egui::Ui, state: &mut State) {
+    let Some(p) = &mut state.protection else { return };
+    // It moves everything below it, so not between pressing a button and releasing it.
+    if !ui.input(|i| i.pointer.any_down()) {
+        let strip = (p.local() && (p.dirty() || p.cut.is_some())).then_some((p.cut, p.outdated));
+        if p.strip != strip {
+            p.strip = strip;
+            ui.ctx().request_repaint(); // it finds out its height only while it's drawn
+        }
+    }
+    let Some((cut, outdated)) = p.strip else { return };
+    let ready = !p.working() && !p.dropping && !state.chat_streaming_state.streaming;
+    let chat = state.view.active_chat_id.filter(|id| *id > 0);
+    let (mut export, mut plain, mut own, mut leave) = (false, false, false, false);
+    egui::Panel::top("local_banner").show(ui, |ui| {
+        if state.is_modal_open {
+            ui.disable();
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label(match cut {
+                Some(Cut::Ended) => t!("protect_err_ended"),
+                Some(Cut::Apart) => t!("reader_apart"),
+                None => t!("reader_changes"),
+            });
+            if cut.is_some() {
+                plain = ui.button(t!("protect_plain_copy_btn")).clicked();
+                own = ui.button(t!("own_copy_btn")).on_hover_text(t!("own_copy_tooltip")).clicked();
+            } else {
+                export = ui.add_enabled(chat.is_some(), egui::Button::new(t!("reader_export")))
+                    .on_hover_text(t!("protect_export_plain")).clicked();
+            }
+            let label = if cut.is_some() { t!("cut_close") } else { t!("reader_drop") };
+            leave = ui.add_enabled(ready, egui::Button::new(label)).clicked();
+            ui.weak(t!("no_undo"));
+            // At the end, so that no button moves when it appears.
+            if cut.is_none() && outdated {
+                ui.label(t!("reader_outdated"));
+            }
+        });
+    });
+    if let (true, Some(chat)) = (export, chat) {
+        crate::side_panel::export_chat(state, chat, false);
+    }
+    if plain {
+        state.protect_ui.confirm_plain = true;
+    }
+    if own {
+        crate::save_folio::dialog(state, FileOp::SaveEncryptedCopy);
+    }
+    let Some(p) = state.protection.as_mut().filter(|_| leave) else { return };
+    if cut.is_some() {
+        p.observe(&state.view.db_conn);
+        p.kept = Some(p.generation);
+        lock(state);
+    } else {
+        p.dropping = true;
+    }
+}
+
 /// Strip under the menu bar while an older or separate version is open.
 pub fn banner(ui: &mut egui::Ui, state: &mut State) {
+    local_banner(ui, state);
     let Some(p) = state.protection.as_mut() else { return };
     let Some(older) = p.older else { return };
     let mut go = false;
@@ -565,7 +754,10 @@ pub fn banner(ui: &mut egui::Ui, state: &mut State) {
                 ui.label(t!("older_codes"));
             }
             go = ui.add_enabled(ready, egui::Button::new(t!("older_continue"))).clicked();
-            ui.weak(t!("older_note"));
+            // A reader saves nothing here anyway.
+            if !p.local() {
+                ui.weak(t!("older_note"));
+            }
         });
     });
     if go {
@@ -582,6 +774,9 @@ pub fn flush(state: &mut State) -> Result<(), String> {
     settle(state)?;
     let Some(p) = state.protection.as_mut() else { return Ok(()) };
     p.observe(&state.view.db_conn);
+    if p.local() {
+        return if p.unsaved() { Err(p.only_here()) } else { Ok(()) };
+    }
     if p.conflict {
         return Err(p.problem.clone().unwrap_or_else(|| t!("protect_err_conflict").into()));
     }
@@ -595,6 +790,9 @@ pub fn flush(state: &mut State) -> Result<(), String> {
     let result = protected::image_of(&mut state.view.db_conn)
         .and_then(|image| p.folio.lock().unwrap().save(&image))
         .map_err(failure);
+    if result.is_ok() {
+        state.view.changed = Some(Changed::new());
+    }
     p.finish(generation, result.clone());
     result.map_err(|(_, message)| message)
 }
@@ -604,10 +802,31 @@ pub fn cleared(state: &mut State) {
     if let Some(p) = state.protection.as_mut() {
         p.touch();
     }
-    if let Err(message) = flush(state) {
+    if state.protection.as_ref().is_some_and(|p| !p.local())
+        && let Err(message) = flush(state)
+    {
         state.error_msg = Some(message);
     }
     rebuild(state);
+}
+
+/// What to say when `flush` refused to let the open Folio go.
+pub fn stays(state: &State, message: String) -> String {
+    if state.protection.as_ref().is_some_and(Protection::local) {
+        message
+    } else {
+        t!("protect_reload_failed", detail = message).into()
+    }
+}
+
+/// Save As goes on in the same container, so it's nothing for a reader. A copy of
+/// the file as it is can be made by anyone whom it still opens for.
+pub fn may_save_as(state: &State) -> bool {
+    state.protection.as_ref().is_none_or(|p| !p.local())
+}
+
+pub fn may_copy(state: &State) -> bool {
+    state.protection.as_ref().is_none_or(|p| p.cut.is_none())
 }
 
 fn rebuild(state: &mut State) {
@@ -698,7 +917,7 @@ pub fn open_candidate(state: &mut State, path: PathBuf) {
     }
     match flush(state) {
         Ok(()) => state.protect_ui.unlock = Some(UnlockPrompt::new(path)),
-        Err(message) => state.error_msg = Some(t!("protect_reload_failed", detail = message).into()),
+        Err(message) => state.error_msg = Some(stays(state, message)),
     }
 }
 
@@ -780,7 +999,7 @@ fn poll_windows(ctx: &egui::Context, state: &mut State) {
     let save = prompt.job.take().and_then(|job| job.save);
     if let Err(message) = flush(state) {
         state.protect_ui.unlock = None;
-        state.error_msg = Some(t!("protect_reload_failed", detail = message).into());
+        state.error_msg = Some(stays(state, message));
         return;
     }
     let locator = folio.locator();
@@ -803,6 +1022,7 @@ fn lock(state: &mut State) {
             let path = state.protection.as_ref().map(Protection::path).unwrap_or_else(|| state.folio.clone());
             state.reload(Some(path));
         }
+        Err(message) if state.protection.as_ref().is_some_and(Protection::local) => state.error_msg = Some(message),
         Err(message) => state.error_msg = Some(t!("protect_lock_failed", detail = message).into()),
     }
 }
@@ -810,6 +1030,15 @@ fn lock(state: &mut State) {
 /// The status next to the Folio menu.
 pub fn status(ui: &mut egui::Ui, state: &State) {
     if let Some(p) = &state.protection {
+        // Without a lock: it says nothing about encryption.
+        if p.cut == Some(Cut::Ended) {
+            ui.colored_label(ui.visuals().warn_fg_color, t!("ended_status")).on_hover_text(t!("protect_err_ended"));
+            return;
+        }
+        if p.local() {
+            ui.label(t!("reader_status")).on_hover_text(t!("reader_tooltip"));
+            return;
+        }
         if p.older.is_some() && p.problem.is_none() {
             ui.label(format!("🔒 {}", t!("older_status"))).on_hover_text(t!("older_unsaved"));
             return;
@@ -837,17 +1066,23 @@ pub fn menu(ui: &mut egui::Ui, state: &mut State) {
             if unsaved_edits(state) { state.protect_ui.confirm_lock = true } else { lock(state) }
             ui.close();
         }
-        // They are saved in the file, so they wait like any other change.
-        let writable = state.protection.as_ref().is_some_and(|p| p.older.is_none());
-        if ui.add_enabled(writable, egui::Button::new(t!("protect_new_code_btn"))).clicked() {
-            prepare_from_folio(state, Purpose::Code);
-            ui.close();
+        let owner = state.protection.as_ref().is_some_and(|p| p.role == Role::Owner);
+        if owner {
+            // They are saved in the file, so they wait like any other change.
+            let writable = state.protection.as_ref().is_some_and(|p| p.older.is_none());
+            if ui.add_enabled(writable, egui::Button::new(t!("protect_new_code_btn"))).clicked() {
+                prepare_from_folio(state, Purpose::Code);
+                ui.close();
+            }
+            if ui.add_enabled(writable, egui::Button::new(t!("protect_new_recovery_btn"))).clicked() {
+                prepare_from_folio(state, Purpose::Recovery);
+                ui.close();
+            }
         }
-        if ui.add_enabled(writable, egui::Button::new(t!("protect_new_recovery_btn"))).clicked() {
-            prepare_from_folio(state, Purpose::Recovery);
-            ui.close();
-        }
-        if ui.button(t!("protect_new_keys_btn")).on_hover_text(t!("protect_new_keys_tooltip")).clicked() {
+        // For anyone else, the same thing is a Folio of their own.
+        let (label, tooltip) = if owner { (t!("protect_new_keys_btn"), t!("protect_new_keys_tooltip")) }
+            else { (t!("own_copy_btn"), t!("own_copy_tooltip")) };
+        if ui.button(label).on_hover_text(tooltip).clicked() {
             crate::save_folio::dialog(state, FileOp::SaveEncryptedCopy);
             ui.close();
         }
@@ -1038,11 +1273,13 @@ fn unlock_window(ctx: &egui::Context, state: &mut State) {
 
 fn credentials_window(ctx: &egui::Context, state: &mut State) {
     let saved = state.protect_ui.device.is_on().map(|(kind, _)| kind);
+    let owner = state.protection.as_ref().is_none_or(|p| p.role == Role::Owner);
     let Some(window) = state.protect_ui.credentials.as_mut() else { return };
     let one_click = saved.is_some() && saved == window.purpose.replaces();
     let title = match window.purpose {
         Purpose::Copy(_) => t!("protect_new_folio_title"),
-        Purpose::NewKeys(_) => t!("protect_new_keys_title"),
+        Purpose::NewKeys(_) if owner => t!("protect_new_keys_title"),
+        Purpose::NewKeys(_) => t!("own_copy_title"),
         Purpose::Code => t!("protect_new_code_title"),
         Purpose::Recovery => t!("protect_new_recovery_title"),
     };
@@ -1128,14 +1365,16 @@ fn apply(ctx: &egui::Context, state: &mut State, purpose: Purpose, pending: Pend
             let failed = settle(state).err();
             let _ = flush(state);
             let Some(p) = &state.protection else { return };
-            let old = p.path();
+            let (old, owner) = (p.path(), p.role == Role::Owner);
             let result = protected::image_of(&mut state.view.db_conn)
                 .and_then(|image| p.folio.lock().unwrap().copy_with_new_keys(&path, pending, &image));
             match result {
                 Ok((conn, folio)) => {
                     let protection = Protection::new(folio, &conn);
                     *state = State::unlocked(state.perma.clone(), path, conn, protection, state.op_tx.clone());
-                    state.protect_ui.notice = Some(t!("protect_new_keys_done", path = old.display().to_string()).into());
+                    let old = old.display().to_string();
+                    state.protect_ui.notice = Some(if owner { t!("protect_new_keys_done", path = old) }
+                        else { t!("own_copy_done", path = old) }.into());
                 }
                 Err(e) => state.error_msg = Some(describe(&e)),
             }
@@ -1194,21 +1433,34 @@ fn close_window(ctx: &egui::Context, state: &mut State) {
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             if ui.button(t!("protect_keep_editing")).clicked() { action = Some(0); }
-            if p.older.is_none() && ui.button(t!("protect_try_again")).clicked() { action = Some(1); }
-            if ui.button(t!("menu_folio_save_as_btn")).clicked() { action = Some(2); }
+            if p.local() {
+                if ui.button(t!("protect_plain_copy_btn")).clicked() { action = Some(4); }
+                if ui.button(t!("own_copy_btn")).clicked() { action = Some(5); }
+            } else {
+                if p.older.is_none() && ui.button(t!("protect_try_again")).clicked() { action = Some(1); }
+                if ui.button(t!("menu_folio_save_as_btn")).clicked() { action = Some(2); }
+            }
             if ui.button(egui::RichText::new(t!("protect_quit_discard")).color(ui.visuals().error_fg_color)).clicked() { action = Some(3); }
         });
     });
     match action {
         Some(0) => {
             p.closing = false;
-            if p.older.is_some() { p.problem = None; }
+            if p.older.is_some() || p.local() { p.problem = None; }
         }
         // A conflict stays a conflict: the core refuses to overwrite.
         Some(1) => { p.conflict = false; p.problem = None; p.retry = None; }
         Some(2) => {
             p.closing = false;
             crate::save_folio::dialog(state, FileOp::SaveAs);
+        }
+        Some(4) => {
+            (p.closing, p.problem) = (false, None);
+            state.protect_ui.confirm_plain = true;
+        }
+        Some(5) => {
+            (p.closing, p.problem) = (false, None);
+            crate::save_folio::dialog(state, FileOp::SaveEncryptedCopy);
         }
         Some(3) => { p.discard = true; ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
         _ => {}

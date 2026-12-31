@@ -1,7 +1,34 @@
-use inforno_core::{common::Chat, db::{delete_chat, export_chat_to_markdown, plan_delete_chat, DeleteChatReport}};
+use inforno_core::{common::Chat, db::{delete_chat, export_chat_to_markdown, export_notebook_to_ron, plan_delete_chat, DeleteChatReport}};
 use crate::state::State;
 use rust_i18n::t;
 use inforno_render::{chat_tree::{MoveChat, shown_title}, split_button::SplitButton};
+
+/// Asks where to export a chat to, as Markdown or as a notebook.
+pub fn export_chat(state: &mut State, chat_id: i64, notebook: bool) {
+    use inforno_core::common::FileOp;
+    let (conn, presets) = (&state.view.db_conn, &state.view.presets);
+    let (content, op, kind, extension) = if notebook {
+        (export_notebook_to_ron(conn, chat_id, presets), FileOp::ExportNotebook, "Inforno Notebook", "ron")
+    } else {
+        (export_chat_to_markdown(conn, chat_id, presets), FileOp::ExportChat, "Markdown", "md")
+    };
+    let content = match content {
+        Ok(content) => content,
+        Err(e) => {
+            state.error_msg = Some(t!("export_failed", detail = e.to_string()).into());
+            return;
+        }
+    };
+    let title = state.view.db_chats.iter().find(|c| c.id == chat_id).map_or("", |c| &c.title);
+    // A safe file name from the chat's title
+    let name = title.replace(|c: char| !c.is_alphanumeric() && c != ' ' && c != '-', "_");
+    state.file_dialog = egui_file_dialog::FileDialog::new()
+        .default_file_name(&format!("{name}.{extension}"))
+        .add_file_filter(kind, egui_file_dialog::Filter::new(move |p: &std::path::Path| p.extension().is_some_and(|e| e == extension)));
+    state.pending_file_dialog_op = Some(op);
+    state.pending_export_content = Some(content);
+    state.file_dialog.save_file();
+}
 
 pub fn ui_side_panel(ui: &mut egui::Ui, state: &mut State) {
     // Testing aid: NOSIDE=1 skips the side panel entirely (like NOCHAT)
@@ -101,6 +128,7 @@ pub fn ui_side_panel(ui: &mut egui::Ui, state: &mut State) {
             // Deleting needs all of `state`, so it waits until the loop is done.
             let mut ask_delete: Option<(i64, String)> = None;
             let mut silent_delete: Option<i64> = None;
+            let mut export: Option<(i64, bool)> = None;
             let mut clicked_chat_id = None; // 1. Create a temporary holder
             let mut right_clicked_chat_id: Option<i64> = None; // track right arrow clicks
 
@@ -192,46 +220,12 @@ pub fn ui_side_panel(ui: &mut egui::Ui, state: &mut State) {
 
                                     let plain_note = if state.protection.is_some() { format!("\n{}", t!("protect_export_plain")) } else { String::new() };
                                     if ui.add(egui::Button::new(egui::RichText::new(t!("export_chat_btn"))).frame(false)).on_hover_text(egui::RichText::new(format!("{}{}", t!("export_chat_tooltip"), plain_note)).heading()).clicked() {
-                                        if let Ok(markdown) = export_chat_to_markdown(&state.view.db_conn, db_chat.id, &state.view.presets) {
-                                            // Trigger the native egui dialog for saving
-                                            state.pending_file_dialog_op = Some(inforno_core::common::FileOp::ExportChat);
-                                            state.pending_export_content = Some(markdown);
-
-                                            // Create a safe default filename based on the chat's title
-                                            let safe_title = db_chat.title.replace(|c: char| !c.is_alphanumeric() && c != ' ' && c != '-', "_");
-                                            let default_name = format!("{}.md", safe_title); // <--- Create the String
-
-                                            state.file_dialog = egui_file_dialog::FileDialog::new()
-                                                .default_file_name(&default_name) // <--- Pass it as a reference (&str)
-                                                .add_file_filter(
-                                                    "Markdown",
-                                                    egui_file_dialog::Filter::new(|p: &std::path::Path| {
-                                                        p.extension().is_some_and(|ext| ext == "md")
-                                                    })
-                                                );
-                                            state.file_dialog.save_file();
-                                        }
+                                        export = Some((db_chat.id, false));
                                         ui.close();
                                     }
 
                                     if ui.add(egui::Button::new(egui::RichText::new("Export Notebook")).frame(false)).on_hover_text(egui::RichText::new(format!("Export as a raw Rhai Notebook v2{}", plain_note)).heading()).clicked() {
-                                        if let Ok(ron_data) = inforno_core::db::export_notebook_to_ron(&state.view.db_conn, db_chat.id, &state.view.presets) {
-                                            state.pending_file_dialog_op = Some(inforno_core::common::FileOp::ExportNotebook);
-                                            state.pending_export_content = Some(ron_data);
-
-                                            let safe_title = db_chat.title.replace(|c: char| !c.is_alphanumeric() && c != ' ' && c != '-', "_");
-                                            let default_name = format!("{}.ron", safe_title);
-
-                                            state.file_dialog = egui_file_dialog::FileDialog::new()
-                                                .default_file_name(&default_name)
-                                                .add_file_filter(
-                                                    "Inforno Notebook",
-                                                    egui_file_dialog::Filter::new(|p: &std::path::Path| {
-                                                        p.extension().is_some_and(|ext| ext == "ron")
-                                                    })
-                                                );
-                                            state.file_dialog.save_file();
-                                        }
+                                        export = Some((db_chat.id, true));
                                         ui.close();
                                     }
 
@@ -274,6 +268,9 @@ pub fn ui_side_panel(ui: &mut egui::Ui, state: &mut State) {
                 // Another program may have changed the Folio: the remark next
                 // to Delete has to count what is there now.
                 state.view.reload_db_chats();
+            }
+            if let Some((chat_id, notebook)) = export {
+                export_chat(state, chat_id, notebook);
             }
             if let Some(chat_id) = silent_delete {
                 match delete_chat(&state.view.db_conn, chat_id) {

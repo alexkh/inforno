@@ -766,7 +766,8 @@ fn a_watch_notices_what_others_store_and_ends_with_the_folio() {
     // The open one comes back, and then the other one again.
     let theirs = fs::read(&path).unwrap();
     fs::write(&path, &ours).unwrap();
-    assert!(quiet());
+    woken.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(news.swap(false, Ordering::Acquire) && quiet(), "once, although it is no other save");
     fs::write(&path, &theirs).unwrap();
     woken.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(news.swap(false, Ordering::Acquire) && quiet());
@@ -778,4 +779,279 @@ fn a_watch_notices_what_others_store_and_ends_with_the_folio() {
     drop(folio);
     std::thread::sleep(SOON * 20);
     assert_eq!(woken.try_recv(), Err(TryRecvError::Disconnected));
+}
+
+// --- Roles. The apps can't add anyone yet, so the codec does it here ---
+
+const BORIS: &str = "BBBBBBBBBBBBBB";
+const VERA: &str = "VVVVVVVVVVVVVV";
+
+/// The owner changes the members in the file.
+fn change(owner: &mut Protected, image: &[u8], make: impl FnOnce(&Session) -> std::result::Result<Change, RniError>) {
+    let keys = Keys::Changed(make(&owner.session).unwrap());
+    owner.apply(Pending { keys, secrets: Secrets::default() }, image).unwrap();
+}
+
+fn id(owner: &Protected, name: &str) -> [u8; 16] {
+    owner.session.members().iter().find(|m| m.name == name && m.left.is_none()).unwrap().id
+}
+
+/// A Folio of its owner with an editor, `boris`, and a reader, `vera`.
+struct Team {
+    dir: tempfile::TempDir,
+    path: PathBuf,
+    owner: Protected,
+    code: String,
+    image: Zeroizing<Vec<u8>>,
+}
+
+fn team() -> Team {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut conn, mut owner, secrets) = created(dir.path());
+    let image = image_of(&mut conn).unwrap();
+    change(&mut owner, &image, |s| s.add_member("boris", Role::Editor, BORIS));
+    change(&mut owner, &image, |s| s.add_member("vera", Role::Reader, VERA));
+    Team { dir, path, owner, code: secrets.code.unwrap().to_string(), image }
+}
+
+fn edited(conn: &mut Connection, text: &str) -> Zeroizing<Vec<u8>> {
+    conn.execute("UPDATE private_data SET v=?1", [text]).unwrap();
+    image_of(conn).unwrap()
+}
+
+impl Team {
+    fn open(&self, code: &str) -> (Connection, Protected) {
+        Protected::open(&self.path, code).unwrap()
+    }
+
+    /// The owner goes on with what others have saved, and then changes the members.
+    fn change(&mut self, make: impl FnOnce(&Session) -> std::result::Result<Change, RniError>) {
+        if let Some((mut conn, newer)) = self.owner.newer().unwrap() {
+            self.image = image_of(&mut conn).unwrap();
+            self.owner.go_on(newer);
+        }
+        change(&mut self.owner, &self.image, make);
+    }
+
+    fn set_role(&mut self, name: &str, role: Role) {
+        let id = id(&self.owner, name);
+        self.change(|s| s.set_role(id, role));
+    }
+
+    fn remove(&mut self, name: &str) {
+        let id = id(&self.owner, name);
+        self.change(|s| s.remove_member(id));
+    }
+
+    /// A path for a copy that must not be made.
+    fn never(&self) -> PathBuf {
+        self.dir.path().join("Never.rni")
+    }
+}
+
+/// An encrypted copy in a container of its own, which only its new code opens.
+fn own_copy(folio: &Protected, image: &[u8], to: &Path, not: &[&str]) {
+    let pending = new_credentials().unwrap();
+    let new = pending.secrets.code.clone().unwrap();
+    let (_, copy) = folio.copy_with_new_keys(to, pending, image).unwrap();
+    assert_eq!(copy.role(), Role::Owner);
+    assert_eq!(image_of(&mut Protected::open(to, &new).unwrap().0).unwrap()[..], *image);
+    for code in not {
+        assert!(matches!(Protected::open(to, code), Err(ProtectedError::Rni(RniError::Locked))));
+    }
+}
+
+#[test]
+fn a_reader_reads_and_never_writes_into_the_container() {
+    let mut team = team();
+    let before = fs::read(&team.path).unwrap();
+    let (mut conn, mut vera) = team.open(VERA);
+    assert_eq!((value(&conn), vera.role()), ("secret note".into(), Role::Reader));
+    let image = edited(&mut conn, "only here");
+    assert!(matches!(vera.save(&image), Err(ProtectedError::Rni(RniError::ReadOnly))));
+    assert!(matches!(vera.save_as(&team.never(), &image), Err(ProtectedError::Rni(RniError::ReadOnly))));
+    assert!(matches!(vera.new_code(), Err(ProtectedError::Rni(RniError::NotOwner))));
+    assert!(matches!(vera.new_recovery(), Err(ProtectedError::Rni(RniError::NotOwner))));
+    assert!(!team.never().exists() && fs::read(&team.path).unwrap() == before);
+    // The file as it is, and copies that belong to nobody else, are fine.
+    let copy = team.dir.path().join("Copy.rni");
+    vera.save_copy(&copy).unwrap();
+    assert_eq!(fs::read(&copy).unwrap(), before);
+    own_copy(&vera, &image, &team.dir.path().join("Mine.rni"), &[VERA, BORIS, &team.code]);
+    // Dropping the changes here brings back what is in the file.
+    let (conn, newer) = vera.again().unwrap();
+    assert!(!vera.go_on(newer));
+    assert_eq!(value(&conn), "secret note");
+    assert!(vera.newer().unwrap().is_none());
+    // If someone else has saved too, that isn't the reason: Save As wouldn't help.
+    team.owner.save(&team.image).unwrap();
+    assert!(matches!(vera.save(&image), Err(ProtectedError::Rni(RniError::ReadOnly))));
+}
+
+#[test]
+fn an_editor_saves_and_changes_no_credentials() {
+    let team = team();
+    let (mut conn, mut boris) = team.open(BORIS);
+    assert_eq!(boris.role(), Role::Editor);
+    let image = edited(&mut conn, "by boris");
+    boris.save(&image).unwrap();
+    assert_eq!(value(&team.open(&team.code).0), "by boris");
+    assert!(matches!(boris.new_code(), Err(ProtectedError::Rni(RniError::NotOwner))));
+    assert!(matches!(boris.new_recovery(), Err(ProtectedError::Rni(RniError::NotOwner))));
+    // Save As stays in the same container, with everyone.
+    let copy = team.dir.path().join("Copy.rni");
+    assert!(!boris.save_as(&copy, &image).unwrap());
+    for code in [&team.code, BORIS, VERA] {
+        assert_eq!(value(&Protected::open(&copy, code).unwrap().0), "by boris");
+    }
+}
+
+#[test]
+fn a_role_changes_while_it_is_open() {
+    let mut team = team();
+    let (mut conn, mut boris) = team.open(BORIS);
+    boris.save(&edited(&mut conn, "as an editor")).unwrap();
+    assert_eq!(boris.standing(), Some(Standing { role: Some(Role::Editor), newer: false }));
+    team.set_role("boris", Role::Reader);
+
+    // With unsaved text, the file only says so. Nothing goes into the container.
+    let (mut late, mut other) = (memory_copy(&mut conn).unwrap(), team.open(BORIS).1);
+    let image = edited(&mut late, "typed meanwhile");
+    assert_eq!(boris.standing(), Some(Standing { role: Some(Role::Reader), newer: true }));
+    assert_eq!(boris.role(), Role::Editor, "asking changes nothing");
+    assert!(matches!(boris.save(&image), Err(ProtectedError::Conflict)));
+    assert!(matches!(other.save(&image), Err(ProtectedError::Rni(RniError::ReadOnly))));
+    assert!(matches!(boris.save_as(&team.never(), &image), Err(ProtectedError::Rni(RniError::ReadOnly))));
+    assert!(!team.never().exists());
+
+    // Without, it goes on as a reader, and later as an editor again.
+    let (_, newer) = boris.newer().unwrap().unwrap();
+    boris.go_on(newer);
+    assert_eq!(boris.role(), Role::Reader);
+    assert!(matches!(boris.save(&image), Err(ProtectedError::Rni(RniError::ReadOnly))));
+    let as_reader = fs::read(&team.path).unwrap();
+    team.set_role("boris", Role::Editor);
+    assert_eq!(boris.standing(), Some(Standing { role: Some(Role::Editor), newer: true }));
+    let (_, newer) = boris.newer().unwrap().unwrap();
+    boris.go_on(newer);
+    assert_eq!(boris.role(), Role::Editor);
+    let earlier = fs::read(&team.path).unwrap();
+    boris.save(&edited(&mut conn, "an editor again")).unwrap();
+    assert_eq!(value(&team.open(&team.code).0), "an editor again");
+
+    // An older version, or an older list, never replaces what is open, and says
+    // nothing about anyone.
+    for file in [&earlier, &as_reader] {
+        fs::write(&team.path, file).unwrap();
+        assert!(matches!(boris.newer(), Err(ProtectedError::Conflict)));
+        assert_eq!(boris.standing(), None);
+    }
+}
+
+#[test]
+fn whoever_was_removed_never_brings_the_old_list_back() {
+    for name in ["boris", "vera"] {
+        let mut team = team();
+        let code = if name == "boris" { BORIS } else { VERA };
+        let (mut conn, mut folio) = team.open(code);
+        let before = fs::read(&team.path).unwrap();
+        if name == "boris" {
+            folio.save(&edited(&mut conn, "saved in time")).unwrap();
+        }
+        let theirs = fs::read(&team.path).unwrap();
+        team.remove(name);
+        assert!(matches!(folio.newer(), Err(ProtectedError::Rni(RniError::Ended))));
+        assert_eq!(folio.standing(), Some(Standing { role: None, newer: true }));
+        let image = edited(&mut conn, "typed meanwhile");
+        assert!(folio.save(&image).is_err());
+        assert!(matches!(folio.save_as(&team.never(), &image), Err(ProtectedError::Rni(RniError::Ended))));
+        assert!(!team.never().exists(), "it would open with the code of {name}");
+        assert!(matches!(Protected::open(&team.path, code), Err(ProtectedError::Rni(RniError::Locked))));
+        own_copy(&folio, &image, &team.dir.path().join("Mine.rni"), &[code, &team.code]);
+        // It only looked like it: the file from before comes back.
+        fs::write(&team.path, theirs).unwrap();
+        let role = if name == "boris" { Role::Editor } else { Role::Reader };
+        assert_eq!(folio.standing(), Some(Standing { role: Some(role), newer: false }));
+        assert!(folio.newer().unwrap().is_none());
+        assert_eq!(folio.save(&image).is_ok(), name == "boris");
+        fs::write(&team.path, before).unwrap();
+    }
+}
+
+#[test]
+fn the_owner_never_brings_someone_back_who_was_removed_elsewhere() {
+    let mut team = team();
+    let before = fs::read(&team.path).unwrap();
+    let (mut conn, mut boris) = team.open(BORIS);
+    boris.save(&edited(&mut conn, "by boris")).unwrap();
+    let saved = fs::read(&team.path).unwrap();
+    // This device of the owner has the save of boris. On the other one the owner
+    // removes him before that save arrives.
+    let mut here = team.open(&team.code).1;
+    fs::write(&team.path, before).unwrap();
+    team.remove("boris");
+    assert_ne!(fs::read(&team.path).unwrap(), saved);
+    let image = edited(&mut conn, "typed here");
+    assert!(matches!(here.save_as(&team.never(), &image), Err(ProtectedError::Coauthors)));
+    assert!(!team.never().exists(), "it would open with the code of boris");
+    own_copy(&here, &image, &team.dir.path().join("New.rni"), &[BORIS, &team.code]);
+}
+
+/// Without any key: a higher list number, and nobody in the list any more.
+fn forge(file: &[u8]) -> Vec<u8> {
+    let mut file = file.to_vec();
+    file[START] += 1;
+    let slots = usize::from(u16::from_le_bytes([file[START + 4], file[START + 5]]));
+    let members = usize::from(u16::from_le_bytes([file[START + 6], file[START + 7]]));
+    for entry in 0..members {
+        file[START + 8 + 128 * slots + 168 * entry] ^= 1;
+    }
+    // Otherwise it looks like the save that is open, and nobody looks further.
+    let stamp = inspect(&file, file.len() as u64).unwrap().stamp().start;
+    file[stamp] ^= 1;
+    file
+}
+
+#[test]
+fn a_forged_removal_costs_nobody_anything() {
+    let mut team = team();
+    let good = fs::read(&team.path).unwrap();
+    let (mut conn, mut boris) = team.open(BORIS);
+    let image = edited(&mut conn, "typed meanwhile");
+    fs::write(&team.path, forge(&good)).unwrap();
+    // The owner can't be removed, so for them the file is damaged. The edits can
+    // go on in a copy, as with any other damaged file.
+    assert!(matches!(team.owner.newer(), Err(ProtectedError::Rni(RniError::Damaged))));
+    assert_eq!(team.owner.standing(), None);
+    let copy = team.dir.path().join("Copy.rni");
+    assert!(!team.owner.save_as(&copy, &image).unwrap());
+    assert_eq!(value(&Protected::open(&copy, BORIS).unwrap().0), "typed meanwhile");
+    // An editor can't tell it from a real one.
+    assert_eq!(boris.standing(), Some(Standing { role: None, newer: true }));
+    fs::write(&team.path, &good).unwrap();
+    boris.save(&image).unwrap();
+    assert_eq!(value(&team.open(&team.code).0), "typed meanwhile");
+}
+
+#[test]
+fn a_save_by_a_reader_is_refused() {
+    let text = include_str!("../../../tests/reader_saved.txt");
+    let part = |name: &str| text.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix(' ')).unwrap();
+    let bytes = |name| -> Vec<u8> {
+        part(name).as_bytes().as_chunks::<2>().0.iter()
+            .map(|two| u8::from_str_radix(std::str::from_utf8(two).unwrap(), 16).unwrap()).collect()
+    };
+    let (before, after) = (bytes("before"), bytes("after"));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Notes.rni");
+    fs::write(&path, &after).unwrap();
+    for name in ["owner", "reader"] {
+        let code = part(name);
+        assert!(matches!(Protected::open(&path, code), Err(ProtectedError::Rni(RniError::Author))));
+        // While the version before it is open, nobody goes on with it either.
+        let session = Session::open(&before, credential::parse(code).unwrap().unlock(), usize::MAX).unwrap().0;
+        let folio = Protected::new(&path, session, &before);
+        assert!(matches!(folio.newer(), Err(ProtectedError::Rni(RniError::Author))));
+        assert_eq!(folio.standing(), None);
+    }
 }

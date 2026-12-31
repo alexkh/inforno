@@ -13,7 +13,7 @@ use rust_i18n::t;
 use inforno_folio::types::{Chat, ChatMsg, MsgRole};
 
 use crate::host::ChatHost;
-use crate::view::{ChatView, why};
+use crate::view::{Changed, ChatView, why};
 
 mod cell;
 pub mod content;
@@ -44,6 +44,9 @@ pub struct ChatMsgUi {
     /// A note just inserted ("Insert note below"): opens in Edit mode the
     /// next time it's drawn.
     pub open_in_edit: bool,
+    /// What was typed is given up (`ChatView::drop_typed`): back to View mode the
+    /// next time it's drawn.
+    pub leave_edit: bool,
 }
 
 /// Everything the message renderers read (plus the markdown cache and
@@ -56,6 +59,8 @@ struct RenderCtx<'a> {
     total_width: f32,
     /// User-adjustable cap on message width (Ctrl+[ / Ctrl+] / slider).
     max_msg_width: f32,
+    /// `ChatView::changed`, while they are only here.
+    local: Option<&'a Changed>,
 }
 
 /// Everything the renderers want changed. The chat is borrowed immutably
@@ -306,6 +311,7 @@ pub fn render_chat_messages(
             host: &mut *host,
             total_width,
             max_msg_width,
+            local: view.changed.as_ref().filter(|_| view.only_here),
         };
         let msg_ui_map = &mut view.chat_msg_ui;
         let chat = &view.open_chats[&chat_id];
@@ -487,6 +493,7 @@ fn apply_actions(
                 .and_then(|_| inforno_folio::db::reload_msg_ids(&view.db_conn, chat));
             match inserted {
                 Ok(()) => {
+                    if let Some(changed) = &mut view.changed { changed.insert(note.id, None); }
                     view.chat_msg_ui.entry(note.id).or_default().open_in_edit = true;
                     chat.msg_pool.insert(note.id, note);
                 }
@@ -509,6 +516,13 @@ fn apply_actions(
             match inforno_folio::db::mod_msg_content(&view.db_conn, id, &text) {
                 Ok(()) => {
                     if let Some(m) = chat.msg_pool.get_mut(&id) {
+                        if let Some(changed) = &mut view.changed {
+                            let filed = changed.entry(id).or_insert_with(|| {
+                                Some(m.stored.clone().filter(|_| m.is_unsaved).unwrap_or_else(|| m.source().to_owned()))
+                            });
+                            // After Cancel, for example, it is as in the file again.
+                            if filed.as_ref() == Some(&text) { changed.remove(&id); }
+                        }
                         m.set_source(text);
                         m.is_unsaved = false;
                     }

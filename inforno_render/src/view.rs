@@ -18,6 +18,9 @@ use crate::panes::{FloatingPane, Pane, ScorePlace, open_chat_in_tab};
 use crate::reach::Reach;
 use crate::search_highlight::ChatHighlight;
 
+/// See `ChatView::changed`.
+pub type Changed = HashMap<i64, Option<String>>;
+
 pub struct ChatView {
     /// The open Folio.
     pub db_conn: Connection,
@@ -28,6 +31,13 @@ pub struct ChatView {
     pub presets: ModelPresets,
     pub open_chats: HashMap<i64, Chat>,
     pub active_chat_id: Option<i64>,
+    /// For a Folio that is only in memory: the notes that its file hasn't got like this,
+    /// each with the text that the file has, or None for a new one. The app takes them out
+    /// when it saves, and puts them back if that fails (`not_filed`).
+    pub changed: Option<Changed>,
+    /// Nothing goes from here into the file, because the person may only read it. Then
+    /// each of those notes says so.
+    pub only_here: bool,
     pub chat_msg_ui: HashMap<i64, ChatMsgUi>,
     pub common_mark_cache: CommonMarkCache,
     pub math_cache: MathCache,
@@ -121,6 +131,8 @@ impl ChatView {
             presets,
             open_chats,
             active_chat_id,
+            changed: None,
+            only_here: false,
             chat_msg_ui: HashMap::new(),
             common_mark_cache: CommonMarkCache::default(),
             math_cache: Rc::new(RefCell::new(HashMap::new())),
@@ -223,6 +235,25 @@ impl ChatView {
         self.reload_db_chats();
     }
 
+    /// These notes didn't get into the file after all.
+    pub fn not_filed(&mut self, notes: Changed) {
+        // What the file has is what it had before the save that failed.
+        self.changed.get_or_insert_default().extend(notes);
+    }
+
+    /// Forgets what is typed and not yet in the open Folio, which is about to be
+    /// replaced by what its file has. Notes being edited go back to View mode.
+    pub fn drop_typed(&mut self) {
+        for chat in self.open_chats.values_mut() {
+            chat.draft_note.clear();
+            chat.draft_is_rhai = false;
+            for msg in chat.msg_pool.values_mut() {
+                msg.is_unsaved = false;
+                self.chat_msg_ui.entry(msg.id).or_default().leave_edit = true;
+            }
+        }
+    }
+
     /// Another window has changed the Folio: reads the list and the open chats
     /// again. Tabs stay, and so does everything typed here that isn't saved.
     pub fn reload_changed(&mut self) -> rusqlite::Result<()> {
@@ -299,6 +330,9 @@ impl ChatView {
             let mut note = ChatMsg { msg_role: MsgRole::Cell, content: theirs, ..Default::default() };
             mk_msg(&self.db_conn, &mut note)?;
             insert_msg_after(&self.db_conn, id, after, note.id, &talkers)?;
+            if let Some(changed) = &mut self.changed {
+                changed.insert(note.id, None);
+            }
             chat.msg_pool.insert(note.id, note);
         }
         reload_msg_ids(&self.db_conn, chat)

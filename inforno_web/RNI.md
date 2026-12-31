@@ -7,8 +7,9 @@ when it holds secrets, such as website logins, or when the file will be
 stored somewhere else. Opening and saving an `.rni` file never requires a
 manual plaintext export.
 
-For now a file has one member, its owner. The format allows more, and the
-apps can't add them yet. The first bytes of a file decide what it is, never its
+A file can have several **coauthors**: its owner, editors and readers. The format
+document calls them members. The apps can't add any yet. What the Desktop does for those who
+aren't the owner is [below](#coauthors-on-the-desktop). The first bytes of a file decide what it is, never its
 name. An `.rni` can also be a collection of Folios. Both apps say that they can't
 open one yet, before they ask for a code. The earlier format `.rne` can't be
 opened any more.
@@ -160,7 +161,8 @@ name or container, so SQLite never creates plaintext at that path.
 - Reloading, opening another Folio, switching Realms and locking save first
   and stay if saving fails. Closing the window waits for the last save. If
   it fails, a dialog offers to retry, Save As or quit without saving.
-- Clear Folio keeps working on the in-memory connection and saves.
+- Clear Folio keeps working on the in-memory connection and saves, unless the person may
+  only read.
 - Save As, Save a Copy and the plain copy are written on a background thread, like autosave,
   one after the other. Typing goes on, and what is typed during Save As goes into the new
   file. Locking, opening another Folio and closing the window wait for them. If a copy
@@ -186,6 +188,30 @@ name or container, so SQLite never creates plaintext at that path.
   encrypted unless the user chooses a plain copy.
 - The decrypted Folio can be swapped to disk like any memory of the app.
   Drafts that are not yet notes are not saved, as with `.rno` files.
+
+### Coauthors on the Desktop
+
+- **Everyone but the owner** has no "New access code…" and "New recovery key…". Instead of
+  a copy with new keys there is "Save an encrypted copy of your own…". It is the same
+  thing: a container with one member, its owner.
+- **A reader** can change everything that is open, run scripts and ask models. Nothing of it
+  goes into the file ([section 5.7](../inforno_rni/FORMAT_RNI.md#57-what-someone-can-do-who-may-only-read)).
+  The bar says "Only for reading", notes that the file hasn't got say "Only here", and a
+  strip under the menu bar has "Export this chat…" and "Drop my changes". There is no Save As.
+  Save a Copy copies the file as it is.
+- **If the role changes** while the Folio is open and nothing is unsaved, it goes on with
+  the new role. An editor with unsaved text who becomes a reader keeps it as a local
+  change. A reader with local changes who becomes an editor has a conflict, because the
+  changes follow an older version. Save As keeps them.
+- **If access has ended,** the text stays, and a strip offers a plain copy, an encrypted copy
+  of one's own, and closing without a copy. Save As into the same container is refused, also by
+  `inforno_core`. Nothing that this device remembers is deleted, and if the save that is
+  open comes back into the file, everything goes on.
+- Closing the window, locking or opening another Folio doesn't drop such changes
+  silently. A plain copy of everything counts as saved. An exported chat doesn't, because the
+  others may have changes too.
+- For the owner, a file that looks as if their access had ended is damaged, because nobody
+  can remove them.
 
 ### Unlock with one click on this device
 

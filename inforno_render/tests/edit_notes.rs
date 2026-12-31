@@ -414,3 +414,100 @@ fn a_note_that_does_not_fit_stays_in_its_field() {
     app.key(Key::S, Modifiers::COMMAND);
     assert_eq!((notes(&app), app.host.errors.len()), (2, 0));
 }
+
+// --- Someone who may only read the Folio ---
+
+const LOCAL: &str = "✏ Only here";
+
+fn reader() -> App {
+    let mut app = App::new();
+    (app.view.changed, app.view.only_here) = (Some(Default::default()), true);
+    app.settle();
+    app
+}
+
+#[test]
+fn a_reader_sees_which_notes_the_file_has_not_got() {
+    let mut app = reader();
+    assert!(app.find(LOCAL).is_none() && app.find("✔ Saved").is_none(), "as in the file");
+    app.click("📝 Edit");
+    app.key(Key::Escape, Modifiers::NONE);
+    assert!(app.find(LOCAL).is_none(), "only looked at");
+
+    // Typing works as for anyone, and goes into the open Folio.
+    app.click("📝 Edit");
+    app.type_text("Mine ");
+    app.key(Key::S, Modifiers::COMMAND);
+    assert_eq!(app.stored(), format!("Mine {WRITTEN}"));
+    assert!(app.find(LOCAL).is_some() && app.find("✔ Saved").is_none());
+
+    // The same text as in the file again
+    app.click("📝 Edit");
+    for _ in 0..5 { app.key(Key::Delete, Modifiers::NONE); }
+    app.key(Key::S, Modifiers::COMMAND);
+    assert_eq!(app.stored(), WRITTEN);
+    assert!(app.find(LOCAL).is_none());
+
+    // Clicking elsewhere stores it too. Cancel puts it back.
+    app.click("📝 Edit");
+    app.type_text("Mine ");
+    app.click("📝 Note Cell");
+    assert_eq!(app.view.changed.as_ref().unwrap().len(), 1);
+    app.click("Cancel");
+    assert!(app.find(LOCAL).is_none() && app.view.changed.as_ref().unwrap().is_empty());
+
+    // A new note
+    app.click("Click to add a note or executable script...");
+    app.type_text("new");
+    app.key(Key::S, Modifiers::COMMAND);
+    assert_eq!(app.notes(), [WRITTEN, "new"]);
+    assert!(app.find(LOCAL).is_some());
+    assert!(app.host.errors.is_empty());
+}
+
+#[test]
+fn an_editor_never_sees_that_mark_until_they_may_only_read() {
+    let mut app = reader();
+    app.view.only_here = false;
+    app.click("📝 Edit");
+    app.type_text("Mine ");
+    app.key(Key::S, Modifiers::COMMAND);
+    assert!(app.find(LOCAL).is_none() && app.find("✔ Saved").is_some());
+    // It is being saved, and that fails, because they may only read by now.
+    let notes = app.view.changed.replace(Default::default()).unwrap();
+    app.view.only_here = true;
+    app.settle();
+    assert!(app.find(LOCAL).is_none(), "nobody knows yet");
+    app.view.not_filed(notes);
+    app.settle();
+    assert!(app.find(LOCAL).is_some());
+    // What the file has is still the text from before.
+    app.click("📝 Edit");
+    for _ in 0..5 { app.key(Key::Delete, Modifiers::NONE); }
+    app.key(Key::S, Modifiers::COMMAND);
+    assert!(app.stored() == WRITTEN && app.find(LOCAL).is_none());
+}
+
+#[test]
+fn dropped_changes_leave_nothing_behind() {
+    let mut app = reader();
+    let id = app.view.active_chat_id.unwrap();
+    app.click("📝 Edit");
+    app.type_text("Mine ");
+    app.view.open_chats.get_mut(&id).unwrap().draft_note = "a draft".into();
+    // The file's version takes the place of what is open.
+    app.view.drop_typed();
+    app.view.changed.as_mut().unwrap().clear();
+    app.view.reload_changed().unwrap();
+    app.settle();
+    assert!(app.find("📝 Edit").is_some() && app.find("Cancel").is_none(), "not in Edit mode any more");
+    assert_eq!((app.msg().source(), app.msg().is_unsaved), (WRITTEN, false));
+    assert_eq!(app.view.open_chats[&id].draft_note, "");
+    assert_eq!((app.notes(), app.writes()), (vec![WRITTEN.to_owned()], 0));
+    assert!(app.find(LOCAL).is_none());
+    // It can be edited again, and Cancel leads to the file's text.
+    app.click("📝 Edit");
+    app.type_text("Again ");
+    app.click("Cancel");
+    assert_eq!((app.stored().as_str(), app.msg().source()), (WRITTEN, WRITTEN));
+}

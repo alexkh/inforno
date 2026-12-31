@@ -451,7 +451,7 @@ their notes. Inspect the screenshots for wording, focus, layout and
 credential masking. The coordinates depend on the window manager and UI
 scale. Changes in layout can require updating the driver.
 
-Ten more tests run the same way. Use their names after `--test`, one at a
+Eleven more tests run the same way. Use their names after `--test`, one at a
 time, because each needs the display to itself:
 
 - `chat_tree_ui` makes sub-chats, locks the Folio, moves one to the top level and
@@ -471,6 +471,9 @@ time, because each needs the display to itself:
   the window before they are done. It needs about 3 GiB of memory and of disk.
 - `versions_ui` puts an older version of an encrypted Folio in place of the file. It
   must not be saved until "Continue from this version" is clicked.
+- `roles_ui` opens a Folio as a reader and as an editor. Meanwhile the test itself, as the
+  owner, changes roles, removes someone and saves. What a reader or a removed editor types
+  must never get into the file. It also exports a chat and makes both kinds of copy.
 - `one_click_ui` unlocks with one click, holds Enter after Lock, changes the
   access code, puts an older version in place of the file and back, forgets
   everything while saving fails, and saves a recovery key. It needs storage that works:
