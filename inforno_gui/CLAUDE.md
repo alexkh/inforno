@@ -175,7 +175,7 @@ Neither crate may depend on Realms, FUSE, vaultorno, tokio, ollama-rs or openrou
 
 - **Version**: `CURRENT_FOLIO_VERSION = 3`
 - **Tables**: `rno_msg`, `rno_chat`, `rno_talker`, `rno_msg_map`, `rno_model_preset`, `rno_schema_version`. Inforno's own tables, triggers and views all start with `rno_`. Anything else in the file belongs to the user and is left alone, even by Clear Folio (`reset_folio_db`)
-- **Ids**: from `new_id()`, the creation time in Unix microseconds, always increasing. Nothing uses SQLite's own numbering
+- **Ids**: from `new_id()`, the creation time in Unix microseconds, always increasing. Nothing uses SQLite's own numbering. None is larger than 2^53 - 1 (`MAX_ID`), so that JSON keeps it exactly. A Folio with a larger one is refused (`FolioIds`)
 - **Foreign Keys Enabled**: Cascading deletes maintain referential integrity; a message still mapped to a talker can't be deleted
 - **Preset Snapshots**: Embedded in messages/talkers as JSON to preserve exact parameters
 - **Timestamps**: `rno_chat.ts_modified` kept current by a trigger

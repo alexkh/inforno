@@ -83,6 +83,8 @@ pub enum MyError {
     LegacyFolio(i32),
     #[error("Outdated Folio: a development build of version 3 wrote this Folio, and it needs updating")]
     OutdatedFolio,
+    #[error("Damaged Folio: a chat, message, talker or model preset has an id that is too large (2^53 or more)")]
+    FolioIds,
     #[error("Folio Conversion Error: {0}")]
     FolioConvert(String),
     #[error("Encrypted Folio: this file needs its access code or recovery key")]

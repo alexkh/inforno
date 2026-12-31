@@ -13,6 +13,15 @@ use crate::types::{Chat, ChatMsg, ChatRouter, DbChat, ModelPreset, ModelPresetSe
 
 pub const CURRENT_FOLIO_VERSION: i32 = 3;
 
+/// No id is larger than this, 9,007,199,254,740,991, so that each one can go
+/// through JSON and back without being changed (`DESIGN.md`).
+pub const MAX_ID: i64 = (1 << 53) - 1;
+
+/// The largest id that new ones continue above: the time in about the year
+/// 2255. An id between this and `MAX_ID` is no time, and going on from it could
+/// lead past `MAX_ID`.
+pub const LAST_TIME: i64 = 9_000_000_000_000_000;
+
 /// The largest id handed out so far, in this process (`new_id`).
 static LAST_ID: AtomicI64 = AtomicI64::new(0);
 
@@ -45,19 +54,32 @@ pub fn new_id() -> i64 {
 
 /// Raises `new_id`'s `last` to the largest id in the Folio, so ids stay
 /// above it even when this machine's clock is behind the one that made it.
-/// `last` is shared by every Folio this process opens.
+/// `last` is shared by every Folio this process opens, so an id that can't be a
+/// time (`LAST_TIME`) doesn't count: it would raise the ids in all of them.
 pub fn seed_ids(conn: &Connection) -> rusqlite::Result<()> {
     let max: Option<i64> = conn.query_row(
         "select max(id) from (
-             select max(id) as id from rno_msg
-             union all select max(id) from rno_chat
-             union all select max(id) from rno_talker
-             union all select max(id) from rno_model_preset)",
-        [],
+             select max(id) as id from rno_msg where id <= ?1
+             union all select max(id) from rno_chat where id <= ?1
+             union all select max(id) from rno_talker where id <= ?1
+             union all select max(id) from rno_model_preset where id <= ?1)",
+        [LAST_TIME],
         |row| row.get(0),
     )?;
     LAST_ID.fetch_max(max.unwrap_or(0), Ordering::Relaxed);
     Ok(())
+}
+
+/// Whether a JSON number holds every id in the Folio exactly.
+pub fn ids_fit(conn: &Connection) -> rusqlite::Result<bool> {
+    for table in ["rno_msg", "rno_chat", "rno_talker", "rno_model_preset"] {
+        let largest: Option<i64> = conn.query_row(&format!("select max(id) from {table}"), [], |row| row.get(0))?;
+        let smallest: Option<i64> = conn.query_row(&format!("select min(id) from {table}"), [], |row| row.get(0))?;
+        if largest.is_some_and(|id| id > MAX_ID) || smallest.is_some_and(|id| id < -MAX_ID) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Runs `f` all or nothing, in a savepoint: unlike a transaction, it nests
@@ -117,7 +139,8 @@ pub fn is_outdated_v3(conn: &Connection) -> rusqlite::Result<bool> {
 /// format is refused before anything is written to it: one from before the
 /// `rno_` prefix with `LegacyFolio`, and a development build's version 3 from
 /// before `rno_msg_map` with `OutdatedFolio`. Both are converted by the
-/// desktop's `migrate::convert_legacy_folio`.
+/// desktop's `migrate::convert_legacy_folio`. One with an id that is too large
+/// for JSON is refused with `FolioIds`.
 pub fn prepare_folio(conn: &Connection) -> Result<(), MyError> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
 
@@ -133,6 +156,9 @@ pub fn prepare_folio(conn: &Connection) -> Result<(), MyError> {
                 create_database_schema(conn)?;
             }
         },
+    }
+    if !ids_fit(conn)? {
+        return Err(MyError::FolioIds);
     }
     seed_ids(conn)?;
     Ok(())
@@ -1539,6 +1565,25 @@ talker_ind | name            | messages
         conn.execute("UPDATE rno_model_preset SET id = ?1", [ahead]).unwrap();
         seed_ids(&conn).unwrap();
         assert!(new_id() > ahead);
+    }
+
+    #[test]
+    fn an_id_too_large_for_json_is_refused_and_never_raises_new_ones() {
+        for table in ["rno_msg", "rno_chat", "rno_talker", "rno_model_preset"] {
+            for (id, fits) in [(MAX_ID, true), (MAX_ID + 1, false), (i64::MAX, false), (-MAX_ID, true), (-MAX_ID - 1, false)] {
+                let conn = setup_db();
+                let chat = saved_chat(&conn);
+                new_msg(&conn, MsgRole::User, "a");
+                assert!(chat.id > 0);
+                conn.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+                conn.execute(&format!("UPDATE {table} SET id = ?1 WHERE id = (SELECT max(id) FROM {table})"), [id]).unwrap();
+                match prepare_folio(&conn) {
+                    Ok(()) => assert!(fits, "{table} {id}"),
+                    Err(e) => assert!(!fits && matches!(e, MyError::FolioIds), "{table} {id}: {e}"),
+                }
+                assert!(new_id() < LAST_TIME, "{table} {id}");
+            }
+        }
     }
 
     #[test]

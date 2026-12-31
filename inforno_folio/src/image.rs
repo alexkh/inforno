@@ -109,10 +109,10 @@ pub fn decode(bytes: &[u8]) -> Result<Connection, OpenError> {
     if integrity != "ok" || conn.prepare("PRAGMA foreign_key_check")?.exists([])? {
         return Err(Damaged);
     }
-    // Keep imported ids inside the desktop's exact JSON integer range.
-    // Check before seed_ids can raise the process-wide id counter.
+    // The desktop still opens these. `prepare_folio` below refuses ids that are too
+    // large, as it does there.
     for table in ["rno_chat", "rno_msg", "rno_model_preset", "rno_talker"] {
-        let sql = format!("SELECT 1 FROM {table} WHERE id <= 0 OR id >= 9007199254740991");
+        let sql = format!("SELECT 1 FROM {table} WHERE id <= 0");
         if conn.prepare(&sql)?.exists([])? { return Err(Unsupported); }
     }
     if conn.prepare(
@@ -153,6 +153,10 @@ mod tests {
         truncated.pop();
         assert!(matches!(decode(&truncated), Err(OpenError::Damaged)));
         assert!(decode(&changed("DROP TABLE rno_msg_map")).is_err());
+        let with_id = |id: i64| decode(&changed(&format!("UPDATE rno_model_preset SET id = {id}")));
+        assert!(matches!(with_id(1 << 53), Err(OpenError::Damaged)));
+        assert!(matches!(with_id(0), Err(OpenError::Unsupported)));
+        assert!(with_id(1).is_ok());
         assert!(decode(&changed("CREATE TRIGGER bad AFTER INSERT ON rno_msg BEGIN DELETE FROM rno_chat; END")).is_err());
     }
 

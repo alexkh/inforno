@@ -25,7 +25,7 @@ use crate::common::MyError;
 use super::{
     ensure_manual_preset, folio_path_for, folios_dir, home_folio_file, is_outdated_v3,
     legacy_schema_version, msg_table_sql, schema_version, CHAT_TABLE_SQL, CHAT_TIMESTAMP_TRIGGER,
-    CURRENT_FOLIO_VERSION, MODEL_PRESET_TABLE_SQL, MSG_MAP_TABLE_SQL, TALKER_TABLE_SQL,
+    CURRENT_FOLIO_VERSION, LAST_TIME, MODEL_PRESET_TABLE_SQL, MSG_MAP_TABLE_SQL, TALKER_TABLE_SQL,
 };
 
 /// Each v2 role string and its v3 code. In v2, `developer` only ever meant
@@ -387,12 +387,15 @@ struct OldTalker {
     list: Vec<i64>,
 }
 
-/// `(id, ts_created in Unix seconds)` of every row of `table`, by id.
+/// `(id, ts_created in Unix seconds)` of every row of `table`, by id. The new ids
+/// are made from the time, so one that is too late for an id counts as missing.
 fn ids_and_times(tx: &Connection, table: &str) -> rusqlite::Result<Vec<(i64, Option<i64>)>> {
     let mut stmt = tx.prepare(&format!(
         "SELECT id, unixepoch(ts_created) FROM {} ORDER BY id", table
     ))?;
-    let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get(0)?, row.get::<_, Option<i64>>(1)?.filter(|time| *time < LAST_TIME / 1_000_000)))
+    })?;
     rows.collect()
 }
 
@@ -709,7 +712,7 @@ fn rewrite_user_references(tx: &Connection) -> Result<(), MyError> {
 mod tests {
     use super::*;
     use crate::common::{ChatRouter, ModelPresets};
-    use crate::db::{connect_folio_db, fetch_chat, load_model_presets_vec, table_exists};
+    use crate::db::{connect_folio_db, fetch_chat, load_model_presets_vec, prepare_folio, table_exists};
 
     /// A version 2 Folio, as Inforno wrote them before this release.
     fn v2_folio() -> Connection {
@@ -1181,6 +1184,31 @@ mod tests {
         assert!(err.to_string().contains("oracle"));
         assert_eq!(legacy_schema_version(&conn).unwrap(), Some(2));
         assert!(conn.prepare("select agent_ind from agent").is_ok());
+    }
+
+    /// A new id is its row's time. One that is too large would make a Folio that
+    /// nobody can open.
+    #[test]
+    fn an_impossible_time_makes_no_impossible_id() {
+        let mut conn = outdated_v3_folio();
+        conn.execute_batch("update rno_msg set ts_created = '9999-12-31 23:59:59' where id in (1, 3);
+                            update rno_chat set ts_created = '2256-01-01 00:00:00'").unwrap();
+        convert_to_current(&mut conn).unwrap();
+        prepare_folio(&conn).unwrap();
+        assert_eq!(omnis_contents(&conn, "chat"), ["u", "a", "s", "n", "t"]);
+        let largest: i64 = one(&conn, "select max(id) from (select id from rno_msg union all select id from rno_chat)");
+        let last_pos: i64 = one(&conn, "select max(pos) from rno_msg_map");
+        assert!(largest.max(last_pos) < LAST_TIME, "{largest} {last_pos}");
+    }
+
+    #[test]
+    fn a_file_with_an_id_too_large_is_refused_and_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("damaged.rno");
+        connect_folio_db(&path).unwrap().execute("update rno_model_preset set id = 1 << 53", []).unwrap();
+        let before = fs::read(&path).unwrap();
+        assert!(matches!(connect_folio_db(&path), Err(MyError::FolioIds)));
+        assert_eq!(fs::read(&path).unwrap(), before);
     }
 
     #[test]

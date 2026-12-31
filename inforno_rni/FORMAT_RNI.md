@@ -369,7 +369,8 @@ The order matters. Everything slow or large comes after the cheap checks.
    fingerprint must match the contents.
 8. Unseal the blocks. Decompress with memory growing as real data arrives,
    never beyond N. Require one ordinary Zstandard frame without a dictionary.
-9. Check the SQLite marker and call `inforno_folio::image::decode`.
+9. Check the SQLite marker and call `inforno_folio::image::decode`. It also refuses ids
+   above 2^53 - 1 (see [DESIGN.md](../DESIGN.md#ids)).
 10. Compare with what the device remembers (section 6). This never prevents
     reading, and it needs the records, so it comes last.
 
@@ -620,7 +621,8 @@ file, which doesn't open and learns nothing.
 ## 7 Collections and bookmarks
 
 A collection is an SQLite database with these tables. All parts are optional.
-The table names are a proposal.
+The table names are a proposal. Numbers used as IDs follow the rule in
+[DESIGN.md](../DESIGN.md#ids): none is larger than 2^53 - 1.
 
 | Table | Contents |
 |---|---|
@@ -998,6 +1000,8 @@ alone and shares no code with the crate.
 17. The newest save is remembered for each file, not only for each container. An older copy
     that the device knows stays writable, also with an older member list. An unknown one
     opens read-only until someone continues from it (section 6).
+18. No ID that is a number is larger than 9,007,199,254,740,991 (2^53 - 1), so that it
+    can go through JSON and back without being changed ([DESIGN.md](../DESIGN.md#ids)).
 
 **For an outside reviewer**
 
