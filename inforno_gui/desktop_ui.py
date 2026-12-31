@@ -200,8 +200,8 @@ def saved_list():
     click(216, 31)  # API Keys
     time.sleep(1.5)
     shot("41-list")
-    click(253, 546)  # Forget
-    click(253, 585)  # or here, under the daemon's notice about the statement
+    click(328, 546)  # Forget
+    click(328, 585)  # or here, under the daemon's notice about the statement
     time.sleep(1.5)
     shot("42-forgotten")
     click(499, 217)  # close the window
@@ -230,6 +230,7 @@ def one_click():
     x("key", "Return")
     time.sleep(1.5)
     note("Typed", 513)
+    older = folio.read_bytes()
     lock()
     shot("23-button")
     assert region(*banner) == locked
@@ -249,6 +250,15 @@ def one_click():
     click(245, 442)
     click(254, 346)
     lock()
+    # An older version in its place still has the old code, and that is saved too.
+    newer = folio.read_bytes()
+    folio.write_bytes(older)
+    click(200, 282)
+    time.sleep(1)
+    assert region(*banner) != locked
+    shot("24-older-version")
+    lock()
+    folio.write_bytes(newer)
     click(200, 282)
     time.sleep(1)
     note("One click, new code", 249)
@@ -281,6 +291,38 @@ def one_click():
     enter(key)
     assert region(*banner) != locked
     shot("28-recovered")
+    # Only the older version's code is saved now, so the newer one asks.
+    lock()
+    newer = folio.read_bytes()
+    folio.write_bytes(older)
+    x("type", "--delay", 25, code)
+    click(198, 367)  # the box
+    x("key", "Return")
+    time.sleep(1.5)
+    assert region(*banner) != locked
+    lock()
+    folio.write_bytes(newer)
+    click(200, 282)
+    time.sleep(1.5)
+    assert region(*banner) == locked
+    shot("29-another-version")
+    # A recovery key is saved like a code, and the note says so.
+    x("type", "--delay", 25, key)
+    click(198, 386)  # the box
+    shot("30-recovery-key")
+    x("key", "Return")
+    time.sleep(1.5)
+    assert region(*banner) != locked
+    lock()
+    shot("31-button")
+    click(200, 282)
+    time.sleep(1.5)
+    assert region(*banner) != locked, "the saved recovery key doesn't open it"
+    click(60, 35)
+    click(80, 316)  # Forget, for every version
+    time.sleep(1)
+    lock()
+    shot("32-asks-again")
     x("key", "alt+F4")
     assert app.wait(timeout=15) == 0
 

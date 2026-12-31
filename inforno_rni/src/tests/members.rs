@@ -384,7 +384,7 @@ fn crowd(owner_slots: Vec<Vec<u8>>, others: u32, list_number: u32) -> Session {
         Holder::new(&name, role, 1, secret, slots, &start).unwrap()
     };
     let holders: Vec<_> = (0..=others).map(holder).collect();
-    let mut session = Session::begin(start, list_number, &holders, Vec::new()).unwrap();
+    let mut session = Session::begin(start, list_number, &holders, Vec::new(), [0; 32]).unwrap();
     let file = session.save(&vector("image"), TIME).unwrap();
     assert_eq!(reopened(&file, &session).members, session.members);
     session
@@ -703,7 +703,7 @@ fn nobody_becomes_the_owner_later() {
     };
     let make = |owner: &Session| {
         let holders = [holder(owner, Role::Owner), holder(&vera, Role::Reader)];
-        Session::begin(vera.start, 3, &holders, Vec::new()).unwrap().save(&vector("image"), TIME).unwrap()
+        Session::begin(vera.start, 3, &holders, Vec::new(), vera.locator).unwrap().save(&vector("image"), TIME).unwrap()
     };
     assert!(vera.take_over(&make(&alex), MAX).is_ok());
     let file = make(&boris);

@@ -4,6 +4,7 @@ use std::{cell::Cell, collections::HashMap};
 
 mod damage;
 mod forged;
+mod locators;
 mod members;
 mod saving;
 mod text;
@@ -49,7 +50,7 @@ fn recovery(file: &[u8], key: &[u8]) -> Result<(Session, Bytes)> {
 fn reopen(file: &[u8], as_member: &Session) -> Result<(Session, Bytes)> {
     let overview = inspect(file, file.len() as u64)?;
     let access = Access::walk(&file[START..START + overview.access])?;
-    Session::open_as(file, &overview, &access, start_of(file), as_member.secret.clone(), MAX)
+    Session::open_as(file, &overview, &access, start_of(file), as_member.secret.clone(), as_member.locator, MAX)
 }
 
 fn error<T>(result: Result<T>) -> Error {

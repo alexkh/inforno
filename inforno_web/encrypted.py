@@ -512,8 +512,142 @@ def run(browser, url):
     page.click("#unlockCancel")
     assert not errors, errors
     context.close()
+    versions(browser, url)
     old_record(browser, url)
     compact(browser, url)
+
+
+def replace_stored(page, nickname, data, entry="same"):
+    """Put another version into the record, as another device would through a
+    folder. `entry` "old" makes what is remembered one from before locators."""
+    page.evaluate("""async ([name, data, entry]) => {
+        const storage = await import(new URL("./storage.js", location.href));
+        const db = await storage.openStore();
+        try {
+            const row = (await storage.list(db)).find(r => r.name === name);
+            if (data) await storage.write(db, row, new Uint8Array(data));
+            if (entry === "old") {
+                const { locator, ...rest } = await storage.recall(db, row.id);
+                await storage.keep(db, row.id, rest);
+            }
+        } finally { db.close(); }
+    }""", [nickname, list(data) if data else None, entry])
+
+
+KIND = """async name => {
+    const storage = await import(new URL("./storage.js", location.href));
+    const db = await storage.openStore();
+    const row = (await storage.list(db)).find(r => r.name === name);
+    const entry = await storage.recall(db, row.id);
+    db.close();
+    return entry?.kind;
+}"""
+
+
+def versions(browser, url):
+    """A remembered credential opens only the versions that it fits. The file
+    says so, and nothing is tried. Desktop.rni, Access.rni and Recovery.rni are
+    versions of one container: a new code, then a new recovery key."""
+    context = browser.new_context(viewport={"width": 1320, "height": 900}, locale="en")
+    # What the page asks its workers to do
+    context.add_init_script("""globalThis.asked = [];
+        const post = Worker.prototype.postMessage;
+        Worker.prototype.postMessage = function (message, ...rest) {
+            if (message?.op) globalThis.asked.push(message.op);
+            return post.call(this, message, ...rest);
+        };""")
+    page = open_page(context, url)
+    first, second, third = [(folder / f"{name}.rni").read_bytes() for name in ("Desktop", "Access", "Recovery")]
+    access, key, _ = (folder / "rotated.txt").read_text().splitlines()
+
+    def reopen(expected):
+        page.reload()
+        ready(page, "locked")
+        button, note = page.is_visible("#unlockRemembered"), page.is_visible("#otherVersion")
+        assert (button, note) == expected, (button, note)
+        assert "open" not in page.evaluate("asked"), page.evaluate("asked")
+
+    def one_click():
+        page.click("#unlockRemembered")
+        ready(page)
+
+    fits, other, nothing = (True, False), (False, True), (False, False)
+    page.set_input_files("#file", folder / "Desktop.rni")
+    unlock(page, code, remember=True)
+    ready(page)
+    reopen(fits)
+    one_click()
+
+    # The code was changed elsewhere, and the file came back with the new one.
+    replace_stored(page, "Desktop", second)
+    reopen(other)
+    assert "another version" in page.inner_text("#locked")
+    shot(page, "21-other-version")
+    page.click("#ru")
+    assert "другую версию" in page.inner_text("#locked")
+    shot(page, "22-other-version-russian")
+    page.click("#en")
+    page.click("#unlock")
+    unlock(page, access)
+    ready(page)
+    # Nothing was ticked, so what was remembered stays. It can be forgotten.
+    page.click("#protect summary")
+    assert page.is_visible("#forget")
+    page.click("#protect summary")
+    # The older version again: its code is still there.
+    replace_stored(page, "Desktop", first)
+    reopen(fits)
+    one_click()
+
+    # It changes while the button is on the screen.
+    page.click("#lock")
+    ready(page, "locked")
+    page.wait_for_selector("#unlockRemembered", state="visible")
+    replace_stored(page, "Desktop", second)
+    page.evaluate("() => { asked.length = 0; }")
+    page.click("#unlockRemembered")
+    page.wait_for_selector("#otherVersion", state="visible")
+    assert page.evaluate("asked") == ["fitsFile"], page.evaluate("asked")
+    assert page.is_hidden("#unlockRemembered") and page.is_hidden("#error")
+
+    # Remember the new one. A recovery key made here leaves it alone, and a new
+    # code takes its place.
+    page.click("#unlock")
+    unlock(page, access, remember=True)
+    ready(page)
+    for button in ("#newRecovery", "#newCode"):
+        page.click("#protect summary")
+        page.click(button)
+        secrets(page)
+        ready(page)
+        assert page.evaluate("asked").count("open") == 1
+        assert page.evaluate(KIND, "Desktop") == "code", "only what was typed is remembered"
+        page.evaluate("() => { asked.length = 0; }")
+        page.click("#lock")
+        ready(page, "locked")
+        one_click()
+    check_storage(page, expect_plain=["Quick tour"])
+
+    # A recovery key works in the same way.
+    replace_stored(page, "Desktop", third)
+    reopen(other)
+    page.click("#unlock")
+    unlock(page, key, remember=True)
+    ready(page)
+    reopen(fits)
+    one_click()
+    check_storage(page, expect_plain=["Quick tour"])
+    replace_stored(page, "Desktop", second)
+    reopen(other)
+    replace_stored(page, "Desktop", third)
+    reopen(fits)
+
+    # What an earlier version remembered has no locator. It isn't used, and goes.
+    replace_stored(page, "Desktop", None, "old")
+    reopen(nothing)
+    assert not [s["key"] for s in storage(page)["state"] if s["key"].startswith("remember:")]
+    assert not errors, errors
+    context.close()
 
 
 def old_record(browser, url):

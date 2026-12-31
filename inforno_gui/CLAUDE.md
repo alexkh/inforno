@@ -91,7 +91,7 @@ Neither crate may depend on Realms, FUSE, vaultorno, tokio, ollama-rs or openrou
 
 **`db/mod.rs`**: where Folios live on disk, and opening them (`connect_folio_db`, which refuses every `.rni`)
 
-**`db/protected.rs`**: encrypted `.rni` Folios. `Protected::open` decrypts into an in-memory connection; `save` writes complete containers atomically and refuses with `Conflict` if another program replaced the file; `new_code`, `new_recovery` and `apply` replace credentials only once stored. They stay in the same container; only `copy_with_new_keys` makes another one. `save_as` after a conflict takes over new credentials, but never the other list of saves. The first bytes of a file decide what it is, never its name (`is_collection`). `Identity` is the container ID and salt, readable without a credential, and the same for the life of the container. `inforno_web/RNI.md` has the rules, `inforno_rni/FORMAT_RNI.md` the format
+**`db/protected.rs`**: encrypted `.rni` Folios. `Protected::open` decrypts into an in-memory connection; `save` writes complete containers atomically and refuses with `Conflict` if another program replaced the file; `new_code`, `new_recovery` and `apply` replace credentials only once stored. They stay in the same container; only `copy_with_new_keys` makes another one. `save_as` after a conflict takes over new credentials, but never the other list of saves. The first bytes of a file decide what it is, never its name (`is_collection`). `Identity` is the container ID, which stays, and the locators of the credentials that open the file. Both are readable without any. `Protected::locator` names the credential that was used or replaced last. `inforno_web/RNI.md` has the rules, `inforno_rni/FORMAT_RNI.md` the format
 
 **`db/migrate.rs`**
 - Converts older Folios (version 2, and development builds of version 3) to the current format
@@ -119,7 +119,7 @@ Neither crate may depend on Realms, FUSE, vaultorno, tokio, ollama-rs or openrou
 
 **`api_keys.rs`**: API keys in vaultorno (see API Keys)
 
-**`device_unlock.rs`**: access codes of encrypted Folios saved on this device (see One-Click Unlock)
+**`device_unlock.rs`**: access codes and recovery keys of encrypted Folios saved on this device (see One-Click Unlock)
 
 **`security_report.rs`**: what on this machine puts saved keys at risk
 
@@ -205,13 +205,15 @@ Neither crate may depend on Realms, FUSE, vaultorno, tokio, ollama-rs or openrou
 
 ### One-Click Unlock
 - `inforno_core::device_unlock` keeps one record for all Folios in the `folio_unlock` locker (`vaultorno/DESIGN.md` §15). The locker is declared in three places, which tests compare: `dev_statement` in `api_keys.rs`, `MEMBERS` in `xtask/src/main.rs`, and `packaging/inforno/inforno.json`. Never give it to `autorno`
-- Only an access code may be saved. `AccessCode` can't be made from a recovery key
-- Save a code only after it has opened the Folio. For a new code, write the `.rni` first and the record second. Call `find` with the file's `Identity`; it never returns a code for another container. It can't tell yet that a code is out of date, so a saved code that doesn't fit is shown as `OtherCode` after the try
-- Every call may take long. `inforno_gui/src/device_unlock.rs` runs them on their own threads (`Device::start`), and a saved code never reaches the UI state
+- An entry belongs to a container ID and a locator (section 6 of `inforno_rni/FORMAT_RNI.md`), so versions with different codes each have one. Only what was typed is saved, an access code or a recovery key (`Credential`), and the note under the box says which
+- Save only after the credential has opened the Folio, with `Protected::locator` from that moment. For a new one, write the `.rni` first and the record second. The old entry stays for older versions, unless "Keep one-click unlock" was switched off
+- `forget` removes all entries of a container, because with an old copy an old code leads to the later versions. `forget_one` is for the list
+- Call `find` with the file's `Identity`. It returns only what opens that file, so never try anything else. `OtherVersion` means that there is something for another version, and the dialog asks
+- Every call may take long. `inforno_gui/src/device_unlock.rs` runs them on their own threads (`Device::start`), and a saved credential never reaches the UI state
 - Offer it only after `check`, which seals and unseals for real without the daemon. An open vault doesn't prove that saving works
 - The button that opens a Folio must not take the keyboard focus (`Sense::CLICK`), so a held Enter can't open it after Lock
 - `State::build` and `protect::open_candidate` create the same `UnlockPrompt`, so there is one dialog to change
-- `SavedList` lists all saved Folios in the key manager (`key_manager.rs`), the only place to forget one whose file is gone
+- `SavedList` lists everything that is saved in the key manager (`key_manager.rs`), the only place to forget a single code or key, or a file that is gone
 - `News` shows a line at the edge of the window. Prefer it, or a remark beside the button, to a confirmation popup
 
 ### Localization

@@ -9,11 +9,11 @@ use std::{
 use eframe::egui;
 use inforno_core::common::FileOp;
 use inforno_core::db::protected::{self, Identity, Pending, Protected, ProtectedError};
-use inforno_core::device_unlock::{AccessCode, is_recovery_key};
+use inforno_core::device_unlock::{Credential, Kind};
 use rusqlite::Connection;
 use rust_i18n::t;
 use zeroize::{Zeroize, Zeroizing};
-use crate::device_unlock::{self, Action, After, Device, News, Remember, SavedList, Target};
+use crate::device_unlock::{self, Action, Device, News, Remember, SavedList, Target};
 use crate::state::State;
 
 /// Save this long after the last change. Model replies and typing in quick
@@ -146,19 +146,19 @@ pub struct UnlockPrompt {
     show: bool,
     error: Option<String>,
     job: Option<UnlockJob>,
-    /// The access code saved on this device, if any.
+    /// What is saved on this device for this file, if anything.
     device: Device,
-    /// Whether to save the code that is typed now.
+    /// Whether to save what is typed now.
     remember: Remember,
 }
 
 struct UnlockJob {
-    /// None: the code saved on this device doesn't open this file.
+    /// None: the file has got other credentials than the saved one.
     rx: Receiver<Result<(Connection, Protected), Option<String>>>,
-    /// With the saved code, not a typed one.
+    /// With what is saved, not with what was typed.
     one_click: bool,
-    /// What to do on this device once the Folio is open.
-    after: After,
+    /// What to save on this device once the Folio is open, and until when.
+    save: Option<(Credential, Option<u64>)>,
 }
 
 impl UnlockPrompt {
@@ -193,12 +193,24 @@ enum Purpose {
     Recovery,
 }
 
+impl Purpose {
+    /// What the open Folio gets a new one of, in place of the old one.
+    fn replaces(&self) -> Option<Kind> {
+        match self {
+            Purpose::Code => Some(Kind::Code),
+            Purpose::Recovery => Some(Kind::Recovery),
+            Purpose::Copy(_) | Purpose::NewKeys(_) => None,
+        }
+    }
+}
+
 struct Credentials {
     purpose: Purpose,
     pending: Pending,
     shown: bool,
     stored: bool,
-    /// Keep one-click unlock with the new access code. Asked only where it's on.
+    /// Keep one-click unlock with the new access code or recovery key. Asked
+    /// only where it uses the old one.
     keep_device: bool,
 }
 
@@ -210,7 +222,7 @@ pub struct ProtectUi {
     confirm_plain: bool,
     confirm_lock: bool,
     notice: Option<String>,
-    /// The access code saved on this device for the open Folio, if any.
+    /// What is saved on this device for the open Folio, if anything.
     device: Device,
     saved_list: SavedList,
     news: Option<News>,
@@ -333,7 +345,7 @@ pub fn save_as(state: &mut State, path: &Path) {
             p.conflict = false;
             p.finish(generation, Ok(()));
             state.folio = path.to_owned();
-            // Another access code may have come with it.
+            // Other credentials may have come with it.
             state.protect_ui.device = Device::default();
             if changed {
                 // Anything prepared earlier would bring the old ones back.
@@ -438,7 +450,7 @@ fn poll_device(ctx: &egui::Context, state: &mut State) {
     }
 }
 
-/// The access codes saved on this device, in the key manager.
+/// The credentials saved on this device, in the key manager.
 pub fn saved_list(ui: &mut egui::Ui, state: &mut State) {
     let windows = &mut state.protect_ui;
     if let Some(news) = windows.saved_list.show(ui, &state.perma) {
@@ -476,10 +488,9 @@ fn poll_windows(ctx: &egui::Context, state: &mut State) {
     let opened = match job.rx.try_recv() {
         Ok(Ok(opened)) => opened,
         Ok(Err(message)) => {
-            if message.is_none() {
-                prompt.device.other_code();
-            } else if job.one_click {
-                // Look again: it may have expired or been forgotten.
+            if job.one_click {
+                // Look again: it may have expired or been forgotten, or the
+                // file has got other credentials.
                 prompt.device = Device::default();
             }
             prompt.job = None;
@@ -498,12 +509,13 @@ fn poll_windows(ctx: &egui::Context, state: &mut State) {
     };
     let (conn, folio) = opened;
     let path = prompt.path.clone();
-    let after = prompt.job.take().map_or(After::Nothing, |job| job.after);
+    let save = prompt.job.take().and_then(|job| job.save);
     if let Err(message) = flush(state) {
         state.protect_ui.unlock = None;
         state.error_msg = Some(t!("protect_reload_failed", detail = message).into());
         return;
     }
+    let locator = folio.locator();
     let protection = Protection::new(folio, &conn);
     let target = Target::Open(protection.identity());
     // Opened on its own, like any Folio from the Open dialog.
@@ -511,13 +523,9 @@ fn poll_windows(ctx: &egui::Context, state: &mut State) {
     let prompt_text = crate::folios_panel::take_prompt(state);
     *state = State::unlocked(state.perma.clone(), path.clone(), conn, protection, state.op_tx.clone());
     state.bottom_panel_state.prompt_edited = prompt_text;
-    match after {
-        After::Nothing => {}
-        // Only now that the code has opened the Folio
-        After::Save { code, expires } => {
-            state.protect_ui.device.start(ctx, &state.perma, target, Action::Save { path, code, expires });
-        }
-        After::NeedsCode => state.protect_ui.news = Some(News::new(t!("device_needs_code"), false)),
+    // Only now that it has opened the Folio
+    if let Some((credential, expires)) = save {
+        state.protect_ui.device.start(ctx, &state.perma, target, Action::Save { path, credential, locator, expires });
     }
 }
 
@@ -697,9 +705,9 @@ fn unlock_window(ctx: &egui::Context, state: &mut State) {
         }
         submit = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         ui.checkbox(&mut prompt.show, t!("protect_show"));
-        let recovery_key = prompt.remember.on && is_recovery_key(&prompt.text);
+        let typed = if prompt.remember.on { Credential::parse(&prompt.text) } else { None }.map(|typed| typed.kind());
         let changed = ui.add_enabled_ui(!busy, |ui| {
-            let changed = prompt.device.remember_box(ui, &mut prompt.remember, recovery_key);
+            let changed = prompt.device.remember_box(ui, &mut prompt.remember, typed);
             // Away from the button that opens the Folio
             forget = prompt.device.forget_button(ui);
             changed
@@ -736,7 +744,7 @@ fn unlock_window(ctx: &egui::Context, state: &mut State) {
     let typed = submit && !prompt.text.trim().is_empty();
     if !busy && (one_click || typed) {
         let text = Zeroizing::new(std::mem::take(&mut prompt.text));
-        let after = if one_click { After::Nothing } else { prompt.remember.after(&text) };
+        let save = if one_click { None } else { prompt.remember.after(&text) };
         let path = prompt.path.clone();
         let perma = state.perma.clone();
         let (tx, rx) = channel();
@@ -750,13 +758,14 @@ fn unlock_window(ctx: &egui::Context, state: &mut State) {
             ctx.request_repaint();
         });
         prompt.error = None;
-        prompt.job = Some(UnlockJob { rx, one_click, after });
+        prompt.job = Some(UnlockJob { rx, one_click, save });
     }
 }
 
 fn credentials_window(ctx: &egui::Context, state: &mut State) {
-    let one_click = state.protect_ui.device.is_on().is_some();
+    let saved = state.protect_ui.device.is_on().map(|(kind, _)| kind);
     let Some(window) = state.protect_ui.credentials.as_mut() else { return };
+    let one_click = saved.is_some() && saved == window.purpose.replaces();
     let title = match window.purpose {
         Purpose::Copy(_) => t!("protect_new_folio_title"),
         Purpose::NewKeys(_) => t!("protect_new_keys_title"),
@@ -799,7 +808,7 @@ fn credentials_window(ctx: &egui::Context, state: &mut State) {
             Purpose::Recovery => t!("protect_stored_recovery"),
         };
         ui.checkbox(&mut window.stored, stored);
-        if one_click && matches!(window.purpose, Purpose::Code) {
+        if one_click {
             ui.checkbox(&mut window.keep_device, t!("device_keep"));
         }
         ui.add_space(8.0);
@@ -861,16 +870,22 @@ fn apply(ctx: &egui::Context, state: &mut State, purpose: Purpose, pending: Pend
             p.settle();
             p.observe(&state.view.db_conn);
             let generation = p.generation;
-            let code = pending.secrets.code.as_deref().and_then(|code| AccessCode::parse(code));
+            let secrets = &pending.secrets;
+            let new = secrets.code.as_ref().or(secrets.rnikey.as_ref()).and_then(|text| Credential::parse(text));
             let result = protected::image_of(&mut state.view.db_conn)
                 .and_then(|image| p.folio.lock().unwrap().apply(pending, &image));
             match result {
                 Ok(()) => {
                     p.finish(generation, Ok(()));
-                    // The file has the new code. Now this device's record.
-                    if let (Some(code), Some(expires)) = (code, state.protect_ui.device.is_on()) {
+                    // The file has the new one. Now this device's record, if
+                    // it has the old one. That stays for older versions, unless
+                    // one-click unlock isn't wanted any more.
+                    if let (Some(credential), Some((kind, expires))) = (new, state.protect_ui.device.is_on())
+                        && credential.kind() == kind
+                    {
                         let action = if keep_device {
-                            Action::Save { path: p.path(), code, expires }
+                            let locator = p.folio.lock().unwrap().locator();
+                            Action::Save { path: p.path(), credential, locator, expires }
                         } else {
                             Action::Forget
                         };

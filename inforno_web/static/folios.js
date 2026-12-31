@@ -62,12 +62,14 @@ function fresh(name, kind) {
 }
 
 // One record for each file, so that two tabs notice each other, and a
-// remembered access code is found again.
+// remembered credential is found again.
 const placeId = (folder, file) => `place:${folder}/${file}`;
 // The files with changes in this browser that aren't in the file yet
 const waitingIn = (folder, rows) => rows.filter(item => item.place?.folder === folder.id && item.place.pending).map(item => item.place.file);
 const stem = file => file.replace(/\.rn[oi]$/i, "");
 const LIMIT = 64 * 1024 * 1024;
+// The locators of an encrypted file are within its first bytes.
+const HEAD = 64 + 1024 * 1024;
 const small = matchMedia("(max-width: 599px)");
 
 // Other tabs can see which Folios are open, so that none drops the browser's
@@ -101,7 +103,10 @@ export async function startFolios(app, t, shown) {
     let state = "pending", problem, dirty = false, timer, tail = Promise.resolve();
     let generation = 0, downloaded = -1;
     // An encrypted record is selected but not decrypted. Nothing is saved.
-    let locked = false, remembered = false;
+    let locked = false;
+    // What this device remembers for it: nothing, something that "fits" the
+    // file, something for an "other" version, or "unknown".
+    let remembered;
     const secure = () => meta.kind === "rni";
     const say = key => t(...messages[key]);
     const canRemember = Boolean(globalThis.crypto?.subtle);
@@ -137,7 +142,8 @@ export async function startFolios(app, t, shown) {
         el("lockedName").textContent = meta.name;
         app.here(meta.id, meta.name);
         el("onlyHere").hidden = Boolean(meta.place);
-        el("unlockRemembered").hidden = !remembered;
+        el("otherVersion").hidden = remembered !== "other";
+        el("unlockRemembered").hidden = remembered !== "fits";
         el("app").inert = locked;
         el("credential").placeholder = t("e.g. 7KQ3XRMV9HW2PD", "например, 7KQ3XRMV9HW2PD");
         el("unlockSubmit").textContent = t("Unlock", "Разблокировать");
@@ -308,6 +314,7 @@ export async function startFolios(app, t, shown) {
             if (record.meta.kind === "rni") {
                 const wasOpen = !locked;
                 enterLocked(record.meta);
+                await lookForRemembered(record.bytes);
                 if (wasOpen) problem = "reread";
                 refresh();
             } else {
@@ -395,7 +402,8 @@ export async function startFolios(app, t, shown) {
         } else {
             rni.lock();
         }
-        remembered = Boolean(secure() && db && await recall(db, meta.id).catch(() => undefined));
+        remembered = undefined;
+        if (pending) await lookForRemembered();
         if (!stay) showTab("chats");
         el("protect").open = false;
         refresh();
@@ -436,6 +444,7 @@ export async function startFolios(app, t, shown) {
         clearTimeout(timer);
         if (dirty) await save();
         if (dirty) return report("lockFailed");
+        await lookForRemembered();
         enterLocked(meta);
         refresh();
         await saveFile();
@@ -465,19 +474,40 @@ export async function startFolios(app, t, shown) {
 
     // Remembered credentials are encrypted with a key that never leaves the
     // browser's crypto implementation. Anyone with this profile can use it.
+    // The locator tells later which versions of the Folio it opens. It is the one
+    // of the open session, so call this right after `text` opened or changed it.
     async function rememberCredential(id, text) {
         const kind = await crypt("kind", [text]);
+        const locator = await crypt("locator");
         const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
         const iv = crypto.getRandomValues(new Uint8Array(12));
         const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(text));
-        await keep(db, id, { key, iv, data, kind });
+        await keep(db, id, { key, iv, data, kind, locator });
     }
 
     async function recallCredential(id) {
         const entry = await recall(db, id);
         if (!entry) return undefined;
         const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: entry.iv }, entry.key, entry.data);
-        return { text: new TextDecoder().decode(plain), kind: entry.kind };
+        return new TextDecoder().decode(plain);
+    }
+
+    // Does what is remembered open this Folio? The file itself says so, and
+    // nothing is tried. `bytes` is the file of a locked one.
+    async function lookForRemembered(bytes) {
+        remembered = undefined;
+        if (!db) return;
+        const entry = await recall(db, meta.id).catch(() => undefined);
+        if (!entry) return;
+        // From before there were locators. Nobody can tell what it opens.
+        if (!entry.locator) return forget(db, meta.id).catch(() => {});
+        try {
+            const fits = locked ? await crypt("fitsFile", [bytes.slice(0, HEAD), bytes.length, entry.locator])
+                : await crypt("fits", [entry.locator]);
+            remembered = fits ? "fits" : "other";
+        } catch {
+            remembered = "unknown";
+        }
     }
 
     function credentialDialog({ name, editable, attempt }) {
@@ -667,7 +697,7 @@ export async function startFolios(app, t, shown) {
         const done = await secretsDialog(secrets, "convert", plain.name, async ({ dropPlain }) => {
             // Same connection, new identity. The plain record stays unless asked.
             await storePending(fresh(plain.name, "rni"));
-            remembered = false;
+            remembered = undefined;
             hold(meta.id);
             fileState = "ok";
             if (dropPlain && plain.revision) await remove(db, plain.id).catch(report);
@@ -684,11 +714,14 @@ export async function startFolios(app, t, shown) {
         if (dirty) return report(state === "conflict" ? "conflict" : "lockFailed");
         const secrets = await crypt(mode === "code" ? "newCode" : "newRecovery");
         const done = await secretsDialog(secrets, mode, meta.name, async () => {
+            // The new one takes the place of the old one here too, if that is
+            // the one remembered. Another tab may have changed either.
+            await lookForRemembered();
+            const old = remembered === "fits" && await recall(db, meta.id).catch(() => undefined);
             await storePending(meta);
-            const saved = canRemember && await recallCredential(meta.id).catch(() => undefined);
-            if (saved?.kind === (mode === "code" ? "code" : "recovery")) {
-                await rememberCredential(meta.id, mode === "code" ? secrets.code : secrets.rnikey).catch(() => {});
-            }
+            if (old?.kind === mode) await rememberCredential(meta.id, secrets.code ?? secrets.rnikey).catch(() => {});
+            await lookForRemembered();
+            refresh();
         });
         if (!done) await rni.call("discard").catch(() => {});
     }
@@ -698,17 +731,17 @@ export async function startFolios(app, t, shown) {
             const image = await crypt("open", [bytes.slice(), text]);
             if (!await usePending(fresh(nickname, "rni"), restoring(image))) return;
             if (remember && canRemember) await rememberCredential(meta.id, text).then(
-                () => { remembered = true; refresh(); }, () => report("rememberFailed"));
+                () => { remembered = "fits"; refresh(); }, () => report("rememberFailed"));
             bytes.fill(0);
         }) });
     }
 
-    async function unlockStored(text, remember) {
-        const record = await load(db, meta.id);
+    async function unlockStored(text, remember, record) {
+        record ??= await load(db, meta.id);
         const image = await crypt("open", [record.bytes, text], [record.bytes.buffer]);
         await usePending({ ...record.meta, kind: "rni" }, restoring(image));
         if (remember && canRemember) await rememberCredential(meta.id, text).then(
-            () => { remembered = true; refresh(); }, () => report("rememberFailed"));
+            () => { remembered = "fits"; refresh(); }, () => report("rememberFailed"));
     }
 
     // True if it was opened, or is waiting for its code.
@@ -719,7 +752,7 @@ export async function startFolios(app, t, shown) {
         }
         if (!await use({ ...record.meta, kind: "rni" }, () => enterLocked(record.meta))) return false;
         locked = true;
-        remembered = Boolean(await recall(db, meta.id).catch(() => undefined));
+        await lookForRemembered(record.bytes);
         refresh();
         return true;
     }
@@ -1017,7 +1050,7 @@ export async function startFolios(app, t, shown) {
     };
     el("forget").onclick = () => queue(async () => {
         await forget(db, meta.id);
-        remembered = false;
+        remembered = undefined;
         el("protect").open = false;
         refresh();
     });
@@ -1026,15 +1059,15 @@ export async function startFolios(app, t, shown) {
         attempt: ({ text, remember }) => serial(() => unlockStored(text, remember)),
     });
     el("unlockRemembered").onclick = () => queue(async () => {
-        const saved = await recallCredential(meta.id).catch(() => undefined);
-        if (!saved) {
-            remembered = false;
-            refresh();
-            return;
-        }
         el("unlockRemembered").disabled = true;
         try {
-            await unlockStored(saved.text, false);
+            // Another tab may have changed the Folio or what is remembered
+            // since the button appeared. What doesn't fit is never tried.
+            const record = await load(db, meta.id);
+            await lookForRemembered(record.bytes);
+            const text = remembered === "fits" && await recallCredential(meta.id).catch(() => undefined);
+            if (text) await unlockStored(text, false, record);
+            else refresh();
         } finally {
             el("unlockRemembered").disabled = false;
         }
@@ -1086,7 +1119,7 @@ export async function startFolios(app, t, shown) {
         if (last && (last.meta.kind === "rni" || rni.isEncrypted(last.bytes))) {
             // An encrypted Folio always starts locked.
             enterLocked(last.meta);
-            remembered = Boolean(await recall(db, meta.id).catch(() => undefined));
+            await lookForRemembered(last.bytes);
         } else if (last) {
             await use(last.meta, () => app.restore(last.bytes, last.meta.navigation));
         } else {

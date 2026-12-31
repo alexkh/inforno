@@ -87,8 +87,8 @@ conversion, see below.
      from an encrypted one.
 5. **`.rni` in Desktop and Web.** First the codec (done: it creates, opens and saves
    containers and changes their members), then opening and saving with one member
-   (done), then what a device remembers and no size limit on the Web, then managing
-   members.
+   and saved codes that know which file they open (done), then what a device remembers
+   and no size limit on the Web, then managing members.
 6. **Discreet display.** Remove locks and "encrypted" badges from lists, tabs and
    titles, so that screenshots don't show where secrets are. The details of a
    file and the send dialog still say it.

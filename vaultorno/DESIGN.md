@@ -1562,7 +1562,7 @@ Three Arch packages, in `packaging/` at the workspace root:
 | Locker | Contents (Inforno's own format) | Read | Write | Lifetime |
 |---|---|---|---|---|
 | `api_keys` | provider keys, each with its allowed hosts | inforno, autorno | inforno | 90 days |
-| `folio_unlock` | access codes of the encrypted Folios the user opens with one click on this device | inforno | inforno | never expires |
+| `folio_unlock` | access codes or recovery keys of the encrypted Folios the user opens with one click on this device | inforno | inforno | never expires |
 | `realm_store_key` | a cached copy of the realm store's key (proposal below) | inforno, autorno | inforno | 7 days |
 
 - **Formats are Inforno's** (versioned serde JSON in `inforno_core`).
@@ -1578,9 +1578,9 @@ Three Arch packages, in `packaging/` at the workspace root:
   config can't send a key elsewhere.
 - **"Set temporarily"** stays in Inforno's memory.
 - **`folio_unlock` holds copies, so it is disposable too** (§1). The user has
-  each access code elsewhere, and the recovery key opens a Folio without any
-  device. Losing the locker costs only the convenience. A recovery key is
-  never stored in it.
+  each access code and recovery key elsewhere, and they open a Folio without any
+  device. Losing the locker costs only the convenience. A recovery key is in it
+  only if the user typed one and chose to save it.
 - **`folio_unlock` doesn't expire by itself,** since Folios are kept for
   years. The user may choose a limit for one Folio. Inforno keeps it inside
   the record and enforces it, because a locker has only one expiry.

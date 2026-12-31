@@ -118,7 +118,7 @@ impl Session {
             .filter(|m| self.records.iter().any(|record| record.author() == m.id))
             .map(|m| Member { left: m.left.or(Some(number)), ..m.clone() })
             .collect();
-        let next = Session::begin(self.start, number, &holders, former)?;
+        let next = Session::begin(self.start, number, &holders, former, self.locator)?;
         Ok(Change { next, list: self.list, tried: 0 })
     }
 
@@ -201,13 +201,17 @@ impl Session {
 
     /// Another credential for the owner's own secret, in place of the old one.
     fn replace_own(&self, unlock: Unlock<'_>) -> Result<Change> {
-        self.change(|holders, _| {
+        let mut locator = self.locator;
+        let mut change = self.change(|holders, _| {
             let owner = &mut holders[0];
             let slot = self.new_slot(unlock, &owner.secret)?;
+            locator = Slot(&slot).locator();
             owner.slots.retain(|old| old[0] != slot[0]);
             owner.slots.push(slot);
             Ok(())
-        })
+        })?;
+        change.next.locator = locator;
+        Ok(change)
     }
 
     /// The owner forgot the code. If someone else may have seen it, this isn't
@@ -240,7 +244,8 @@ impl Session {
             codes.push((holder.member.clone(), code));
             holders.push(holder);
         }
-        let next = Session::begin(start, 1, &holders, Vec::new())?;
+        let locator = Slot(&holders[0].slots[0]).locator();
+        let next = Session::begin(start, 1, &holders, Vec::new(), locator)?;
         Ok(NewKeys { change: Change { next, list: self.list, tried: 0 }, recovery, codes })
     }
 
@@ -264,7 +269,7 @@ impl Session {
         if access.list_number < self.list_number {
             return Err(Error::OldList);
         }
-        let (next, image) = Self::open_as(file, &overview, &access, self.start, self.secret.clone(), max_image)
+        let (next, image) = Self::open_as(file, &overview, &access, self.start, self.secret.clone(), self.locator, max_image)
             .map_err(|e| match e {
                 Error::Locked if access.list_number == self.list_number => Error::OldList,
                 Error::Locked => Error::Ended,

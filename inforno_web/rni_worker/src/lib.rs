@@ -148,6 +148,28 @@ pub fn new_recovery() -> Result<Object, JsValue> {
     object(&[("rnikey", &rnikey), ("words", &words)])
 }
 
+/// Names the credential that opened the active Folio, or the one that replaced
+/// another here last. The page may know it: everyone can read it in the file.
+#[wasm_bindgen]
+pub fn locator() -> Result<Vec<u8>, JsValue> {
+    ACTIVE.with_borrow(|session| Ok(session.as_ref().ok_or_else(locked)?.locator().to_vec()))
+}
+
+/// Whether the credential with this locator opens the active Folio as it was
+/// last saved here.
+#[wasm_bindgen]
+pub fn fits(locator: Vec<u8>) -> Result<bool, JsValue> {
+    ACTIVE.with_borrow(|session| Ok(session.as_ref().ok_or_else(locked)?.locators().iter().any(|l| l[..] == locator)))
+}
+
+/// The same for a file, without any key. `head` is its beginning, up to
+/// 1 MiB and 64 bytes, and `length` the length of the whole file.
+#[wasm_bindgen]
+pub fn fits_file(head: Vec<u8>, length: f64, locator: Vec<u8>) -> Result<bool, JsValue> {
+    let locators = inspect(&head, length as u64).and_then(|overview| overview.locators(&head)).map_err(code)?;
+    Ok(locators.iter().any(|l| l[..] == locator))
+}
+
 /// Recognize typed text without deriving a key: "code" or "recovery".
 #[wasm_bindgen]
 pub fn kind(text: String) -> Result<String, JsValue> {

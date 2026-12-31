@@ -97,9 +97,10 @@
   <h2 data-ru="Фолио заблокирован">This Folio is locked</h2>
   <p id="lockedName"></p>
   <p data-ru="Введите код доступа или ключ восстановления.">Enter its access code or recovery key.</p>
+  <p id="otherVersion" class="note" hidden data-ru="То, что сохранено на этом устройстве, открывает другую версию этого фолио.">What is saved on this device opens another version of this Folio.</p>
   <p id="onlyHere" class="note" data-ru="Эта копия хранится в браузере. Держите скачанный файл .rni ещё и в другом месте.">This copy lives in this browser. Keep a downloaded .rni file elsewhere too.</p>
   <button id="unlock" class="primary" data-ru="Разблокировать…">Unlock…</button>
-  <button id="unlockRemembered" class="primary" hidden data-ru="Разблокировать сохранённым кодом">Unlock with the saved code</button>
+  <button id="unlockRemembered" class="primary" hidden data-ru="Разблокировать на этом устройстве">Unlock on this device</button>
 </div>
 <canvas id="app" inert></canvas>
 <dialog id="unlockDialog">
@@ -112,7 +113,7 @@
     <label class="option"><input type="checkbox" id="showCredential"><span data-ru="Показать">Show</span></label>
     <p class="note"><span data-ru="Браузер может предложить сохранить этот код. Если согласиться, код может попасть в ваш аккаунт Google, Mozilla или другой онлайн-сервис.">Your browser may offer to save this code. If you accept, it may be copied to your Google, Mozilla or other online account.</span> <span id="rememberTip" data-ru="Чтобы он остался только на этом устройстве, откажитесь и выберите «Запомнить на этом устройстве».">To keep it on this device only, decline and use “Remember on this device”.</span></p>
     <label class="option" id="rememberRow"><input type="checkbox" id="remember"><span data-ru="Запомнить на этом устройстве">Remember on this device</span></label>
-    <p class="note" id="rememberNote" data-ru="Тогда на этом устройстве фолио защищён не лучше, чем ваш профиль браузера. Это удобство, а не резервная копия. Храните ключ восстановления в надёжном месте, отдельно от этого компьютера.">On this device, the Folio is then only as protected as your browser profile. This is a convenience, not a backup. Keep your recovery key somewhere safe, away from this computer.</p>
+    <p class="note" id="rememberNote" data-ru="Сохраняется то, что вы ввели, в том числе ключ восстановления. Тогда на этом устройстве фолио защищён не лучше, чем ваш профиль браузера. Это удобство, а не резервная копия. Храните ключ восстановления в надёжном месте, отдельно от этого компьютера.">This saves what you typed, also a recovery key. On this device, the Folio is then only as protected as your browser profile. This is a convenience, not a backup. Keep your recovery key somewhere safe, away from this computer.</p>
     <p id="unlockError" class="problem" role="alert"></p>
     <div class="actions">
       <button type="button" id="unlockCancel" data-ru="Отмена">Cancel</button>

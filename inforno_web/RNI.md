@@ -30,8 +30,9 @@ Nobody chooses a passphrase. Creating or encrypting a Folio generates:
 - an access code for daily unlocking, 14 characters such as `7KQ3XRMV9HW2PD`,
 - a recovery key, shown both as an `rnikey1…` code and as 24 words.
 
-Inforno never sends either one to inforn.ing or anyone else, and saves one on
-the device only if the user chooses that. Both are shown once, hidden until
+Either one unlocks. The access code is only shorter to type. Inforno never sends
+them to inforn.ing or anyone else, and saves one on the device only if the user
+chooses that. Both are shown once, hidden until
 the user reveals them, with copy buttons and an explicit text file download.
 While hidden, the page holds only placeholders, so the values cannot be read from the
 screen, a screenshot or the document. Copying and saving work without
@@ -65,7 +66,14 @@ browser and on any domain.
   The original file name is not stored. The tab title stays "Inforno Web".
 - Reloading always starts locked. "Remember on this device" stores the
   credential wrapped by a non-extractable WebCrypto key in IndexedDB, so
-  unlocking takes one click. It is a convenience, not a backup.
+  unlocking takes one click. It is a convenience, not a backup. Beside it is the
+  [locator](../inforno_rni/FORMAT_RNI.md#saved-codes-and-keys) of the credential.
+  If the stored container hasn't got it, for example because the file was changed
+  elsewhere, there is no button, the credential is not tried, and the locked screen
+  says that it belongs to another version. Looking for it loads the encryption
+  module, but only if something is remembered for this Folio.
+- What is remembered belongs to one record in this browser. When its access code or
+  recovery key is replaced here, the new one takes the place of the old one.
 - The browser's own password manager may offer to save the access code or
   recovery key and may sync it to an online account. Inforno cannot prevent
   that. The fields are not marked as a login, and the dialog warns first.
@@ -154,32 +162,32 @@ This is optional, off by default, and never opens anything by itself.
 `inforno_core::device_unlock` keeps the record and
 `inforno_gui/src/device_unlock.rs` shows it.
 
-- The device stores the access code itself. A derived key would only look
-  safer. A recovery key is never stored. Nothing about it goes into the
-  file, so the format and the Web app know nothing of it.
-- The code is saved only after it was typed and has opened the Folio. It is
-  tied to the container ID, so Inforno never tries it on another container.
-  A new access code doesn't change that ID. So Inforno can't tell yet that a
-  saved code is out of date. The button is there, the code doesn't open the
-  file, and then the dialog says that this copy has another code and asks for
-  it. The next version of the record notices it before (section 6 of the
-  format).
+- The device stores what was typed, an access code or a recovery key, and never
+  the other one too. A derived key would only look safer. The note under the box
+  says which one it will be. Nothing about it goes into the file.
+- It is saved only after it has opened the Folio. The entry belongs to the
+  container ID and to the locator of the credential, which every file that it
+  opens has. So Inforno knows without trying whether it fits. If not, there is no
+  button, and the dialog says that another version of this Folio is saved and asks.
+- Versions of a Folio with different codes can each be saved.
 - Storage is the Vaultorno daemon, or without it `systemd-creds --user`
   (systemd 256 or newer) or Windows DPAPI. The dialog says which one and
   what it doesn't protect against. Before offering anything without the
   daemon, Inforno seals and unseals a test value. There is no storage on
   macOS yet.
-- It has no time limit unless the user picks one. A code past its limit is
+- It has no time limit unless the user picks one. A credential past its limit is
   never used and is deleted at the next look at the record.
-- When the access code changes, the file is written first and the record
-  second. A crash in between leaves a code that no longer opens it, so
-  Inforno asks for the new one.
+- When the saved access code or recovery key is replaced, the file is written
+  first and the record second. After a crash in between, Inforno asks for the new
+  one. The old one stays saved, because older versions of the file need it. If
+  the user no longer wants one-click unlock, all of them are forgotten.
 - "Forget on this device" is in the dialog and in the Folio menu. It works
-  while the Folio is locked and while saving it fails. The API Keys window
-  lists every saved Folio by file name, also after the file was deleted.
+  while the Folio is locked and while saving it fails, and removes what is saved for
+  every version of this Folio. The API Keys window lists every saved code and key by
+  file name, also after the file was deleted, and can forget a single one.
 - It doesn't protect against someone at the unlocked computer or an
   administrator. Without the daemon, any program running as the user can
-  read the code.
+  read what is saved.
 
 ## Later slots
 

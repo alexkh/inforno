@@ -207,7 +207,8 @@ export function remove(db, id) {
     });
 }
 
-// A remembered credential: ciphertext under a non-extractable WebCrypto key.
+// A remembered credential: ciphertext under a non-extractable WebCrypto key,
+// and the locator that tells which files it opens.
 export function recall(db, id) {
     return transaction(db, ["state"], "readonly", store => {
         const entry = store("state").get("remember:" + id);

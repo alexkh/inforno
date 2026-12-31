@@ -1,6 +1,7 @@
 """Folios in a folder, in the real web interface. Invoked by
 inforno_core/tests/web_roundtrip.rs with a temporary folder holding Notes.rno (one
-chat, one note: "First"), Secret.rni with the same and its disposable access code.
+chat, one note: "First"), Secret.rni with the same and its disposable access code, and
+Newer.rni, which is Secret.rni after it got another code.
 
 No program can use the browser's folder dialog. So the page gets a folder of the
 browser's own file system, which has the same interface, and the test decides what
@@ -376,6 +377,31 @@ def secrets(page):
     page.click("#unlock")
     page.fill("#credential", code)
     page.click("#unlockSubmit")
+    status(page, "filed")
+    # The code is remembered. It fits this version, wherever it comes from.
+    page.click("#lock")
+    status(page, "locked")
+    page.click("#unlock")
+    page.fill("#credential", code)
+    page.check("#remember")
+    page.click("#unlockSubmit")
+    status(page, "filed")
+    put(page, "secret_plans.rni", ours)
+    status(page, "locked")
+    page.wait_for_selector("#unlockRemembered", state="visible")
+    # A version with another code: no button, and nothing is tried.
+    put(page, "secret_plans.rni", (folder / "Newer.rni").read_bytes())
+    page.wait_for_selector("#otherVersion", state="visible")
+    assert page.is_hidden("#unlockRemembered")
+    shot(page, "10-another-version")
+    page.click("#unlock")
+    page.fill("#credential", (folder / "newer.txt").read_text().strip())
+    page.click("#unlockSubmit")
+    status(page, "filed")
+    put(page, "secret_plans.rni", secret)
+    status(page, "locked")
+    page.wait_for_selector("#unlockRemembered", state="visible")
+    page.click("#unlockRemembered")
     status(page, "filed")
     page.click("#lock")
     status(page, "locked")

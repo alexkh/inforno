@@ -48,7 +48,7 @@ const MEMBERS: &[(&str, &[LockerSpec])] = &[
         "inforno_gui",
         &[
             ("api_keys", Access::Write, Some(90.0)),
-            // Access codes of Folios. No limit unless the user sets one.
+            // Access codes and recovery keys of Folios. No limit unless the user sets one.
             ("folio_unlock", Access::Write, Some(0.0)),
         ],
     ),
@@ -580,9 +580,9 @@ mod tests {
         assert_eq!(checked.lockers["folio_unlock"].lifetime_secs, 0, "never expires");
     }
 
-    /// Access codes of Folios are Inforno's alone.
+    /// Saved access codes and recovery keys of Folios are Inforno's alone.
     #[test]
-    fn autorno_gets_no_access_codes() {
+    fn autorno_opens_no_encrypted_folios() {
         for (dir, lockers) in MEMBERS {
             let named = lockers.iter().any(|(name, ..)| *name == "folio_unlock");
             assert_eq!(named, *dir == "inforno_gui", "{dir}");

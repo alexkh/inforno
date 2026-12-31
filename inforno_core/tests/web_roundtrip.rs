@@ -183,6 +183,12 @@ fn browser_folders() {
     fs::write(path("code.txt"), &code).unwrap();
     Protected::create(&path("Secret.rni"), pending, &mut protected::memory_copy(&mut conn).unwrap()).unwrap();
     drop(conn);
+    // The same Folio with another code
+    fs::copy(path("Secret.rni"), path("Newer.rni")).unwrap();
+    let (mut conn, mut newer) = Protected::open(&path("Newer.rni"), &code).unwrap();
+    let change = newer.new_code().unwrap();
+    fs::write(path("newer.txt"), &**change.secrets.code.as_ref().unwrap()).unwrap();
+    newer.apply(change, &protected::image_of(&mut conn).unwrap()).unwrap();
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../inforno_web/folder_test.py");
     assert!(std::process::Command::new("python3").arg(script).arg(dir.path()).status().unwrap().success());
     // What the browser wrote into the folder's encrypted file

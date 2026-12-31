@@ -12,7 +12,7 @@ use std::{
 };
 use inforno_folio::image::{self, OpenError};
 use inforno_rni::{Change, Kind, Prepared, Session, credential, inspect};
-pub use inforno_rni::Error as RniError;
+pub use inforno_rni::{Error as RniError, Locator};
 use rusqlite::{Connection, OpenFlags, backup::{Backup, StepResult}};
 use tempfile::NamedTempFile;
 use zeroize::Zeroizing;
@@ -187,35 +187,25 @@ fn writer(path: &Path) -> Result<File> {
     }
 }
 
-/// Which container this is. Both parts are readable without any credential,
-/// and stay the same for its life. New keys make another container.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Which container this is, and which credentials open it. Both are readable
+/// without any credential.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Identity {
+    /// Stays the same for the life of the container. New keys make another one.
     pub id: [u8; 16],
-    pub salt: [u8; 16],
+    /// One for each access code and recovery key. A new one gets another
+    /// locator, so older versions of the file have others.
+    pub locators: Vec<Locator>,
 }
 
 impl Identity {
-    /// The identity of the container at `path`, which isn't checked further.
+    /// The identity of the container at `path`, from its first 1 MiB at most.
+    /// Only lengths are checked. Whether it is genuine shows when it's opened.
     pub fn read(path: &Path) -> Result<Self> {
-        let mut head = [0; 40];
-        File::open(path)?.read_exact(&mut head).map_err(|e| match e.kind() {
-            io::ErrorKind::UnexpectedEof => RniError::Format.into(),
-            _ => ProtectedError::Io(e),
-        })?;
-        if !head.starts_with(MAGIC) {
-            return Err(RniError::Format.into());
-        }
-        // The version, key stretching and algorithms this layout belongs to.
-        if [head[4], head[6], head[7]] != [1; 3] {
-            return Err(RniError::Unsupported.into());
-        }
-        Ok(Self::of(&head))
-    }
-
-    fn of(head: &[u8]) -> Self {
-        let field = |start: usize| head[start..start + 16].try_into().expect("16 bytes");
-        Self { id: field(8), salt: field(24) }
+        let (mut head, file) = read_start(path)?;
+        let overview = inspect(&head, file.metadata()?.len())?;
+        file.take((overview.head() - head.len()) as u64).read_to_end(&mut head)?;
+        Ok(Self { id: overview.id, locators: overview.locators(&head)? })
     }
 }
 
@@ -376,7 +366,6 @@ pub fn memory_copy(conn: &mut Connection) -> Result<Connection> {
 pub struct Protected {
     path: PathBuf,
     session: Session,
-    identity: Identity,
     /// Which save is on disk, as far as this process knows.
     stamp: Option<Stamp>,
     /// The number of its member list. Each new credential raises it.
@@ -387,7 +376,6 @@ impl Protected {
     fn new(path: &Path, session: Session, file: &[u8]) -> Self {
         Self {
             path: path.to_owned(),
-            identity: Identity::of(file),
             stamp: stamp(file),
             list_number: session.list_number(),
             session,
@@ -436,8 +424,15 @@ impl Protected {
         is_same_file(&self.path, path)
     }
 
+    /// As it is in the file, with the credentials of the last save.
     pub fn identity(&self) -> Identity {
-        self.identity
+        Identity { id: self.session.container_id(), locators: self.session.locators() }
+    }
+
+    /// Names the credential that opened this Folio, or the one that replaced
+    /// another here last.
+    pub fn locator(&self) -> Locator {
+        self.session.locator()
     }
 
     fn begin_save(&self) -> Result<File> {

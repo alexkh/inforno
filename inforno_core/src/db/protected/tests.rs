@@ -460,45 +460,69 @@ fn open_does_not_sweep_an_active_writer() {
 }
 
 #[test]
-fn only_new_keys_change_the_identity() {
+fn only_new_keys_change_the_container() {
     let dir = tempfile::tempdir().unwrap();
     let (path, mut conn, mut protected, _) = created(dir.path());
     let first = Identity::read(&path).unwrap();
-    let file = fs::read(&path).unwrap();
-    assert_eq!((&first.id[..], &first.salt[..]), (&file[8..24], &file[24..40]));
-    assert_eq!(protected.identity(), first);
+    assert_eq!(first.id, fs::read(&path).unwrap()[8..24]);
+    assert_eq!((protected.identity(), first.locators.len()), (first.clone(), 2));
+    // The access code comes first, and is what a new Folio names.
+    assert_eq!(protected.locator(), first.locators[0]);
 
+    // A save leaves the credentials alone. A new one replaces one of the two.
     let image = image_of(&mut conn).unwrap();
     protected.save(&image).unwrap();
-    let recovery = protected.new_recovery().unwrap();
-    protected.apply(recovery, &image).unwrap();
-    let code = protected.new_code().unwrap();
-    protected.apply(code, &image).unwrap();
-    assert_eq!((Identity::read(&path).unwrap(), protected.identity()), (first, first));
+    assert_eq!((Identity::read(&path).unwrap(), protected.identity()), (first.clone(), first.clone()));
+    let mut before = first.clone();
+    for recovery in [true, false] {
+        let pending = if recovery { protected.new_recovery() } else { protected.new_code() }.unwrap();
+        assert_eq!(protected.identity(), before, "not stored yet");
+        protected.apply(pending, &image).unwrap();
+        let now = Identity::read(&path).unwrap();
+        assert_eq!((protected.identity(), now.id), (now.clone(), first.id));
+        assert!(now.locators.contains(&protected.locator()) && !before.locators.contains(&protected.locator()));
+        assert_eq!(now.locators.iter().filter(|locator| before.locators.contains(locator)).count(), 1);
+        before = now;
+    }
 
     let next = dir.path().join("Next.rni");
     protected.save_as(&next, &image).unwrap();
-    assert_eq!((protected.identity(), Identity::read(&next).unwrap()), (first, first), "Save As keeps the container");
+    assert_eq!((protected.identity(), Identity::read(&next).unwrap()), (before.clone(), before), "Save As keeps the container");
 
     let other = dir.path().join("Other.rni");
     let (_, other) = protected.copy_with_new_keys(&other, new_credentials().unwrap(), &image).unwrap();
     let second = Identity::read(other.path()).unwrap();
     assert_eq!(other.identity(), second);
-    assert!(second.id != first.id && second.salt != first.salt);
+    assert!(second.id != first.id && second.locators.iter().all(|locator| !first.locators.contains(locator)));
 }
 
 #[test]
 fn only_a_known_container_has_an_identity() {
     let dir = tempfile::tempdir().unwrap();
+    let (good, ..) = created(dir.path());
+    let good = fs::read(&good).unwrap();
     let path = dir.path().join("a.rni");
     assert!(matches!(Identity::read(&path), Err(ProtectedError::Io(_))));
-    fs::write(&path, b"RNI\0\x01\x01\x01\x01").unwrap();
-    assert!(matches!(Identity::read(&path), Err(ProtectedError::Rni(RniError::Format))));
-    fs::write(&path, [&b"SQLite format 3\0"[..], &[0; 48]].concat()).unwrap();
-    assert!(matches!(Identity::read(&path), Err(ProtectedError::Rni(RniError::Format))));
-    for unknown in [b"RNI\0\x02\x01\x01\x01", b"RNI\0\x01\x01\x02\x01", b"RNI\0\x01\x01\x01\x02"] {
-        fs::write(&path, [&unknown[..], &[0; 48]].concat()).unwrap();
-        assert!(matches!(Identity::read(&path), Err(ProtectedError::Rni(RniError::Unsupported))));
+    let read = |bytes: &[u8]| {
+        fs::write(&path, bytes).unwrap();
+        Identity::read(&path)
+    };
+    assert!(read(&good).is_ok());
+    for (at, expected) in [(0, RniError::Format), (4, RniError::Unsupported), (6, RniError::Unsupported), (7, RniError::Unsupported)] {
+        let mut bad = good.clone();
+        bad[at] = 9;
+        assert!(matches!(read(&bad), Err(ProtectedError::Rni(e)) if e == expected), "{at}");
+    }
+    // Cut off, or with a slot of another length than its kind has
+    assert!(matches!(read(&good[..good.len() - 1]), Err(ProtectedError::Rni(RniError::Size))));
+    let mut bad = good.clone();
+    bad[64 + 8 + 4] = 136;
+    assert!(matches!(read(&bad), Err(ProtectedError::Rni(RniError::Size))));
+    // Nobody is asked for a code for a collection.
+    let mut collection = good;
+    collection[5] = 2;
+    for bytes in [collection, [&b"SQLite format 3\0"[..], &[0; 48]].concat()] {
+        assert!(matches!(read(&bytes), Err(ProtectedError::Collection)));
     }
 }
 
@@ -527,11 +551,12 @@ fn a_copy_with_new_keys_shares_nothing_with_the_old_file() {
     let (new_conn, mut new) = old.copy_with_new_keys(&new_path, pending, &image).unwrap();
     assert_eq!(value(&new_conn), "secret note 2");
     assert_eq!(new_conn.path(), Some(""), "in memory");
-    assert_eq!((new.path(), fs::read(&path).unwrap()), (&*new_path, before), "the old file is untouched");
+    assert_eq!((new.path(), fs::read(&path).unwrap()), (&*new_path, before.clone()), "the old file is untouched");
 
-    // Another ID and salt.
+    // Another ID, salt and locators.
     let (a, b) = (Identity::read(&path).unwrap(), Identity::read(&new_path).unwrap());
-    assert!(a.id != b.id && a.salt != b.salt);
+    assert!(a.id != b.id && before[24..40] != fs::read(&new_path).unwrap()[24..40]);
+    assert!(a.locators.iter().all(|locator| !b.locators.contains(locator)));
     let file = fs::read(&new_path).unwrap();
     for text in &old_texts {
         assert!(matches!(Protected::open(&new_path, text), Err(ProtectedError::Rni(RniError::Locked))));

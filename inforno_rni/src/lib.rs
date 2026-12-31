@@ -11,7 +11,7 @@ mod layout;
 mod members;
 mod seen;
 
-pub use layout::{Kind, MAX_ACTIVE, MAX_RECORDS, Member, Overview, Record, Role, inspect};
+pub use layout::{Kind, Locator, MAX_ACTIVE, MAX_RECORDS, Member, Overview, Record, Role, inspect};
 pub use members::{Change, NewKeys};
 pub use seen::{Compared, Seen};
 use crypto::{derive, fresh, fresh_key, hash, public_key, seal, sign, stretch, unseal, unseal_with_nonce, verify};
@@ -88,6 +88,8 @@ pub struct Session {
     records: Vec<Record>,
     /// The session ID for the records of this session.
     id: [u8; 16],
+    /// See `Session::locator`.
+    locator: Locator,
 }
 
 /// A container that is in no file yet. Its codes become valid when the bytes
@@ -254,12 +256,15 @@ impl Session {
             seal_slot(Unlock::Code(code), &secret, &start)?,
             seal_slot(Unlock::Recovery(&recovery), &secret, &start)?,
         ];
+        let locator = Slot(&slots[0]).locator();
         let owner = Holder::new(layout::OWNER, Role::Owner, 1, secret, slots, &start)?;
-        Ok((Prepared(Self::begin(start, 1, &[owner], Vec::new())?), recovery))
+        Ok((Prepared(Self::begin(start, 1, &[owner], Vec::new(), locator)?), recovery))
     }
 
     /// The owner's session with a new access block and no saves yet.
-    fn begin(start: Start, list_number: u32, holders: &[Holder], former: Vec<Member>) -> Result<Self> {
+    fn begin(
+        start: Start, list_number: u32, holders: &[Holder], former: Vec<Member>, locator: Locator,
+    ) -> Result<Self> {
         let Sealed { block, data_key, fingerprint, members } = seal_access(&start, list_number, holders, former)?;
         Ok(Self {
             start,
@@ -272,6 +277,7 @@ impl Session {
             members,
             records: Vec::new(),
             id: fresh()?,
+            locator,
         })
     }
 
@@ -284,9 +290,9 @@ impl Session {
         let access = Access::walk(&file[START..START + overview.access])?;
         // Steps 3 and 4: Argon2id at most once, and the slot.
         let (kind, x) = material(unlock, &start)?;
-        let locator = derive::<32>(&x, &start, &[b"RNI1/locator"]);
+        let locator: Locator = *derive(&x, &start, &[b"RNI1/locator"]);
         let slot = access.slots.iter()
-            .find(|slot| slot.kind() == kind && slot.locator() == &locator[..])
+            .find(|slot| slot.kind() == kind && slot.locator() == locator)
             .ok_or(Error::Locked)?;
         let secret = unseal(
             &derive(&x, &start, &[b"RNI1/slot"]),
@@ -294,12 +300,13 @@ impl Session {
             &[b"RNI1/slot", &start.0, &slot.0[..56]],
             &slot.0[80..],
         )?;
-        Self::open_as(file, &overview, &access, start, Zeroizing::new(array(&secret)), max_image)
+        Self::open_as(file, &overview, &access, start, Zeroizing::new(array(&secret)), locator, max_image)
     }
 
     /// Steps 5 to 9, for whoever has this member secret.
     fn open_as(
-        file: &[u8], overview: &Overview, access: &Access<'_>, start: Start, secret: Key, max_image: usize,
+        file: &[u8], overview: &Overview, access: &Access<'_>, start: Start, secret: Key, locator: Locator,
+        max_image: usize,
     ) -> Result<(Self, Bytes)> {
         let tag = member_tag(&secret, &start);
         let entry = access.entries.iter().find(|entry| entry[..16] == tag).ok_or(Error::Locked)?;
@@ -360,6 +367,7 @@ impl Session {
             members,
             records,
             id: fresh()?,
+            locator,
         };
         Ok((session, image))
     }
@@ -441,6 +449,19 @@ impl Session {
 
     pub fn container_id(&self) -> [u8; 16] {
         self.start.id()
+    }
+
+    /// Names the credential that this session was opened with, or the one that
+    /// it was created with or replaced last. For a new container that is the
+    /// access code, not the recovery key. Whoever saves the credential saves this
+    /// too, and a file that hasn't got it among its `locators` isn't opened by it.
+    pub fn locator(&self) -> Locator {
+        self.locator
+    }
+
+    /// Every credential that opens the file, as `Overview::locators` finds them.
+    pub fn locators(&self) -> Vec<Locator> {
+        Access::walk(&self.access).expect("checked when opening").locators()
     }
 
     /// The list number, one higher after each change of members.

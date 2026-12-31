@@ -355,13 +355,13 @@ struct KeyIn {
 /// Inforno sends its unsigned development statement.
 ///
 /// With a daemon installed, whether or not it serves this copy of Inforno,
-/// the access codes `Local` had saved for one-click unlock go first.
+/// what `Local` had saved for one-click unlock goes first.
 pub fn open_vault() -> Result<Vault, KeysError> {
     #[cfg(unix)]
     if let Ok(base) = vaultorno_client::user_data_dir()
         && let Err(e) = device_unlock::drop_local_copy(Path::new(DEFAULT_SOCKET), &base)
     {
-        eprintln!("Couldn't delete the access codes saved before vaultorno was installed: {e}");
+        eprintln!("Couldn't delete the codes and keys saved before vaultorno was installed: {e}");
     }
     match vaultorno_client::find_statement(APP, &SystemClock) {
         Ok(_) => Ok(Vault::open(APP)?),

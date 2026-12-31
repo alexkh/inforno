@@ -6,6 +6,7 @@ const ops = {
     create: rni.create, open: rni.open, commit: rni.commit, discard: rni.discard,
     save: rni.save, savePending: rni.save_pending, takeMembers: rni.take_members,
     newCode: rni.new_code, newRecovery: rni.new_recovery, kind: rni.kind,
+    locator: rni.locator, fits: rni.fits, fitsFile: rni.fits_file,
 };
 
 self.onmessage = ({ data }) => {

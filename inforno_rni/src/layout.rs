@@ -77,10 +77,24 @@ pub struct Overview {
 }
 
 impl Overview {
+    /// How many bytes at the beginning of the file `locators` needs. At most
+    /// 1 MiB and 64 bytes.
+    pub fn head(&self) -> usize {
+        START + self.access
+    }
+
+    /// The locator of every access code and recovery key that opens the file,
+    /// readable without any of them. `file` is its beginning, at least `head`
+    /// bytes. Anyone may have written them, so they only say which credential
+    /// is worth trying.
+    pub fn locators(&self, file: &[u8]) -> Result<Vec<Locator>> {
+        Ok(Access::walk(file.get(START..self.head()).ok_or(Error::Size)?)?.locators())
+    }
+
     /// Where the file has 24 bytes that are new with each save. With them, a
     /// program can tell two saves apart without a key.
     pub fn stamp(&self) -> std::ops::Range<usize> {
-        START + self.access..START + self.access + NONCE
+        self.head()..self.head() + NONCE
     }
 }
 
@@ -138,6 +152,10 @@ fn take_u32(rest: &mut &[u8]) -> Result<u32> {
     Ok(u32::from_le_bytes(array(take(rest, 4)?)))
 }
 
+/// Names one credential of one container, section 3.2. It is visible in the
+/// file and says nothing about the credential.
+pub type Locator = [u8; 32];
+
 /// One slot, whole. Those of an unknown kind have other lengths, and only
 /// their kind and member tag mean anything here.
 pub(crate) struct Slot<'a>(pub &'a [u8]);
@@ -150,14 +168,19 @@ impl<'a> Slot<'a> {
         self.0[0]
     }
 
+    /// Of a kind that this version knows.
+    pub fn is_known(&self) -> bool {
+        matches!(self.kind(), Self::CODE | Self::RECOVERY)
+    }
+
     /// Whose slot it is. Every kind has this.
     pub fn tag(&self) -> &'a [u8] {
         &self.0[8..24]
     }
 
     /// Only in the kinds that this version knows.
-    pub fn locator(&self) -> &'a [u8] {
-        &self.0[24..56]
+    pub fn locator(&self) -> Locator {
+        array(&self.0[24..56])
     }
 }
 
@@ -196,7 +219,8 @@ impl<'a> Access<'a> {
                 return Err(Error::Size);
             }
             let bytes = take(rest, length)?;
-            if matches!(start[0], Slot::CODE | Slot::RECOVERY) {
+            let slot = Slot(bytes);
+            if slot.is_known() {
                 if start[1..4] != [0; 3] {
                     return Err(Error::Damaged);
                 }
@@ -204,7 +228,7 @@ impl<'a> Access<'a> {
                     return Err(Error::Size);
                 }
             }
-            slots.push(Slot(bytes));
+            slots.push(slot);
         }
         let (entries, _) = take(rest, members * ENTRY)?.as_chunks();
         // The owner's store has 48 bytes for each member except the owner.
@@ -217,6 +241,10 @@ impl<'a> Access<'a> {
             return Err(Error::Size);
         }
         Ok(Self { list_number, head, slots, entries, store, signed, list: rest })
+    }
+
+    pub fn locators(&self) -> Vec<Locator> {
+        self.slots.iter().filter(|slot| slot.is_known()).map(Slot::locator).collect()
     }
 }
 

@@ -6,7 +6,7 @@ use vaultorno_client::time::FakeClock;
 use vaultorno_client::{FakeSealer, LocalOptions};
 
 use crate::api_keys::{APP, dev_statement};
-use crate::db::protected::{Protected, ProtectedError, RniError, new_credentials};
+use crate::db::protected::{Protected, new_credentials};
 
 const NOW: u64 = 1_792_108_800; // 2026-10-16
 const CODE: &str = "ABCDEFGHJKMNPQ";
@@ -54,24 +54,35 @@ impl Device {
 
     fn save(&self, vault: &Vault, id: u8, code: &str, expires: Option<u64>) {
         let path = format!("/home/me/Drive/folio {id}.rni");
-        save(vault, &folio(id, 1), Path::new(&path), &access(code), expires, &*self.clock).unwrap();
+        self.save_as(vault, id, 1, &path, code, expires);
     }
 
-    fn find(&self, vault: &Vault, id: u8, salt: u8) -> Saved {
-        find(vault, &folio(id, salt), &*self.clock).unwrap()
+    fn save_as(&self, vault: &Vault, id: u8, locator: u8, path: &str, text: &str, expires: Option<u64>) {
+        save(vault, [id; 16], [locator; 32], Path::new(path), &credential(text), expires, &*self.clock).unwrap();
+    }
+
+    fn find(&self, vault: &Vault, id: u8, locator: u8) -> Saved {
+        find(vault, &folio(id, &[locator]), &*self.clock).unwrap()
     }
 }
 
-fn folio(id: u8, salt: u8) -> Identity {
-    Identity { id: [id; 16], salt: [salt; 16] }
+/// A file of container `id` that these credentials open.
+fn folio(id: u8, locators: &[u8]) -> Identity {
+    Identity { id: [id; 16], locators: locators.iter().map(|n| [*n; 32]).collect() }
 }
 
-fn access(code: &str) -> AccessCode {
-    AccessCode::parse(code).unwrap()
+fn credential(text: &str) -> Credential {
+    Credential::parse(text).unwrap()
 }
 
-fn saved(code: &str, expires: Option<u64>) -> Saved {
-    Saved::Code { code: access(code), expires }
+fn saved(text: &str, expires: Option<u64>) -> Saved {
+    Saved::Fits { credential: credential(text), expires }
+}
+
+/// A recovery key as its code and as words.
+fn recovery_key() -> [Zeroizing<String>; 2] {
+    let secrets = new_credentials().unwrap().secrets;
+    [secrets.rnikey.unwrap(), secrets.words.unwrap()]
 }
 
 #[test]
@@ -83,40 +94,95 @@ fn a_saved_code_comes_back_for_exactly_its_file() {
     // As typed: lowercase, in groups. Kept in its canonical form.
     device.save(&vault, 1, "abcd efgh-jkmn pq", None);
     assert_eq!(device.find(&vault, 1, 1), saved(CODE, None));
-    assert_eq!(device.find(&vault, 1, 2), Saved::OtherCode, "a copy with another access code");
+    assert_eq!(device.find(&vault, 1, 2), Saved::OtherVersion, "a version with another access code");
     assert_eq!(device.find(&vault, 2, 1), Saved::Nothing, "another Folio");
 
     // Another window, and after a restart.
     assert_eq!(device.find(&device.open(), 1, 1), saved(CODE, None));
 
     // A list has the file's name only, never its folder.
-    let expected = SavedFolio { id: [1; 16], name: "folio 1.rni".into(), expires: None };
+    let expected = SavedFolio {
+        id: [1; 16], locator: [1; 32], kind: Kind::Code, name: "folio 1.rni".into(), expires: None,
+    };
     assert_eq!(list(&vault, &*device.clock).unwrap(), [expected]);
     assert!(!format!("{:?}", device.find(&vault, 1, 1)).contains(CODE));
 }
 
 #[test]
-fn a_new_code_replaces_the_old_one() {
+fn versions_with_different_codes_are_saved_side_by_side() {
     let device = Device::new();
     let vault = device.open();
     device.save(&vault, 1, CODE, Some(NOW + 30 * DAY));
     device.save(&vault, 2, CODE, None);
-    save(&vault, &folio(1, 9), Path::new("folio 1.rni"), &access(OTHER), None, &*device.clock).unwrap();
+    device.save_as(&vault, 1, 9, "folio 1.rni", OTHER, None);
     assert_eq!(device.find(&vault, 1, 9), saved(OTHER, None));
-    assert_eq!(device.find(&vault, 1, 1), Saved::OtherCode, "a copy with the old code");
+    assert_eq!(device.find(&vault, 1, 1), saved(CODE, Some(NOW + 30 * DAY)), "an older version");
+    assert_eq!(device.find(&vault, 1, 5), Saved::OtherVersion);
     assert_eq!(device.find(&vault, 2, 1), saved(CODE, None));
+    assert_eq!(device.find(&vault, 2, 9), Saved::OtherVersion, "the locator alone isn't enough");
+    assert_eq!(list(&vault, &*device.clock).unwrap().len(), 3);
+    // The same credential again: another limit, and no second entry.
+    device.save(&vault, 1, CODE, None);
+    assert_eq!(device.find(&vault, 1, 1), saved(CODE, None));
+    assert_eq!(list(&vault, &*device.clock).unwrap().len(), 3);
 }
 
 #[test]
-fn a_recovery_key_is_never_an_access_code() {
-    let secrets = new_credentials().unwrap().secrets;
-    let code = secrets.code.unwrap();
-    assert!(AccessCode::parse(&code).is_some() && !is_recovery_key(&code));
-    for key in [secrets.rnikey.unwrap(), secrets.words.unwrap()] {
-        assert!(AccessCode::parse(&key).is_none() && is_recovery_key(&key));
+fn a_recovery_key_is_saved_like_a_code() {
+    let device = Device::new();
+    let vault = device.open();
+    let [key, words] = recovery_key();
+    assert_eq!((credential(&key).kind(), credential(CODE).kind()), (Kind::Recovery, Kind::Code));
+    // However it was typed, one spelling is kept, and nothing else.
+    assert_eq!(credential(&words.to_uppercase()), credential(&key));
+    assert_eq!(credential(&key).as_str(), *key);
+    device.save_as(&vault, 1, 7, "a.rni", &words, None);
+    let Saved::Fits { credential: found, .. } = device.find(&vault, 1, 7) else { panic!("not saved") };
+    assert_eq!((found.kind(), found.as_str()), (Kind::Recovery, key.as_str()));
+    assert_eq!(format!("{found:?}"), "Recovery(…)");
+    assert_eq!(list(&vault, &*device.clock).unwrap()[0].kind, Kind::Recovery);
+    for text in ["", "ABCD", &key[..64], &words[..40]] {
+        assert!(Credential::parse(text).is_none());
     }
-    for text in ["", "ABCD"] {
-        assert!(AccessCode::parse(text).is_none() && !is_recovery_key(text));
+}
+
+#[test]
+fn of_two_that_fit_the_one_that_lasts_is_used() {
+    let device = Device::new();
+    let vault = device.open();
+    let [key, _] = recovery_key();
+    let both = folio(1, &[1, 7]);
+    let found = || find(&vault, &both, &*device.clock).unwrap();
+    device.save_as(&vault, 1, 1, "a.rni", CODE, Some(NOW + DAY));
+    device.save_as(&vault, 1, 7, "a.rni", &key, Some(NOW + 2 * DAY));
+    assert_eq!(found(), saved(&key, Some(NOW + 2 * DAY)));
+    device.save_as(&vault, 1, 7, "a.rni", &key, None);
+    assert_eq!(found(), saved(&key, None));
+    device.save_as(&vault, 1, 1, "a.rni", CODE, None);
+    assert_eq!(found(), saved(CODE, None), "either would do");
+    // One that has expired doesn't stand in the way of the other.
+    device.save_as(&vault, 1, 1, "a.rni", CODE, Some(NOW + DAY));
+    device.clock.set(NOW + DAY);
+    assert_eq!(found(), saved(&key, None));
+}
+
+#[test]
+fn a_folio_is_forgotten_with_all_its_versions() {
+    let device = Device::new();
+    let (vault, clock) = (device.open(), &*device.clock);
+    for locator in [1, 2, 3] {
+        device.save_as(&vault, 1, locator, "a.rni", CODE, None);
+        device.save_as(&vault, 2, locator, "b.rni", CODE, None);
+    }
+    // One line of the list
+    forget_one(&vault, [1; 16], [2; 32], clock).unwrap();
+    assert_eq!(device.find(&vault, 1, 2), Saved::OtherVersion);
+    assert_eq!(device.find(&vault, 1, 3), saved(CODE, None));
+    // The button of the Folio. Nothing is left that leads to it.
+    forget(&vault, &[1; 16], clock).unwrap();
+    for locator in [1, 2, 3] {
+        assert_eq!(device.find(&vault, 1, locator), Saved::Nothing);
+        assert_eq!(device.find(&vault, 2, locator), saved(CODE, None));
     }
 }
 
@@ -147,6 +213,10 @@ fn looking_at_one_folio_deletes_another_that_expired() {
     let device = Device::new();
     let vault = device.open();
     device.save(&vault, 1, CODE, None);
+    device.save(&vault, 2, CODE, Some(NOW + DAY));
+    device.clock.set(NOW + DAY);
+    assert_eq!(device.find(&vault, 2, 9), Saved::Nothing, "what has expired isn't there for another version either");
+    device.clock.set(NOW);
     device.save(&vault, 2, CODE, Some(NOW + DAY));
     device.clock.set(NOW + DAY);
     assert_eq!(device.find(&vault, 1, 1), saved(CODE, None));
@@ -188,7 +258,7 @@ fn nothing_readable_reaches_the_disk() {
     let vault = device.open();
     device.save(&vault, 1, CODE, None);
     let bytes = fs::read(device.file()).unwrap();
-    for secret in [CODE, "folio 1", &hex::encode([1; 16])] {
+    for secret in [CODE, "folio 1", &hex::encode([1; 16]), "locator", "credential"] {
         assert!(!bytes.windows(secret.len()).any(|w| w == secret.as_bytes()), "{secret}");
     }
 }
@@ -197,17 +267,46 @@ fn nothing_readable_reaches_the_disk() {
 fn a_record_from_a_newer_inforno_is_left_alone() {
     let device = Device::new();
     let vault = device.open();
-    let newer = br#"{"format":2,"folios":[]}"#;
+    let newer = br#"{"format":3,"folios":[]}"#;
     vault.put(LOCKER, newer, 0).unwrap();
     let clock = &*device.clock;
-    assert!(find(&vault, &folio(1, 1), clock).is_err());
-    assert!(save(&vault, &folio(1, 1), Path::new("a.rni"), &access(CODE), None, clock).is_err());
+    assert!(find(&vault, &folio(1, &[1]), clock).is_err());
+    assert!(save(&vault, [1; 16], [1; 32], Path::new("a.rni"), &credential(CODE), None, clock).is_err());
     assert!(forget(&vault, &[1; 16], clock).is_err());
+    assert!(list(&vault, clock).is_err());
     assert_eq!(vault.get(LOCKER).unwrap().data.expose_secret(), newer);
     // Except when the user asks to forget everything.
     forget_all(&vault).unwrap();
     assert!(!device.file().exists());
     forget_all(&vault).unwrap();
+}
+
+/// What the last version wrote: one entry for each container, with its salt.
+#[test]
+fn a_record_of_the_old_format_is_deleted() {
+    let old = format!(
+        r#"{{"format":1,"folios":{{"{}":{{"salt":"{}","code":"{CODE}","name":"a.rni","expires":null}}}}}}"#,
+        hex::encode([1; 16]), hex::encode([1; 16]),
+    );
+    let device = Device::new();
+    let (vault, clock) = (device.open(), &*device.clock);
+    let put = || vault.put(LOCKER, old.as_bytes(), locker_revision(&vault, LOCKER).unwrap()).map(drop).unwrap();
+    // Looking is enough. Nothing in it counts as saved.
+    put();
+    assert!(device.file().exists());
+    assert_eq!(device.find(&vault, 1, 1), Saved::Nothing);
+    assert!(!device.file().exists());
+    put();
+    assert!(list(&vault, clock).unwrap().is_empty());
+    assert!(!device.file().exists());
+    put();
+    forget(&vault, &[5; 16], clock).unwrap();
+    assert!(!device.file().exists());
+    // A new entry takes its place.
+    put();
+    device.save(&vault, 2, OTHER, None);
+    assert_eq!(device.find(&vault, 2, 1), saved(OTHER, None));
+    assert_eq!(list(&vault, clock).unwrap().len(), 1);
 }
 
 #[test]
@@ -216,7 +315,7 @@ fn a_record_nobody_can_read_is_replaced() {
     device.save(&device.open(), 1, CODE, None);
     // Another key, as after the OS account's keys were reset.
     let vault = device.open_with(Arc::new(FakeSealer::new()), dev_statement(NOW).statement);
-    assert!(find(&vault, &folio(1, 1), &*device.clock).is_err());
+    assert!(find(&vault, &folio(1, &[1]), &*device.clock).is_err());
     device.save(&vault, 2, OTHER, None);
     assert_eq!(device.find(&vault, 2, 1), saved(OTHER, None));
     assert_eq!(device.find(&vault, 1, 1), Saved::Nothing);
@@ -224,22 +323,31 @@ fn a_record_nobody_can_read_is_replaced() {
 
 #[test]
 fn a_damaged_record_is_refused_without_quoting_it() {
-    let (id, salt) = (hex::encode([1; 16]), hex::encode([2; 16]));
-    let record = |id: &str, salt: &str, code: &str, rest: &str| {
-        format!(r#"{{"format":1,"folios":{{"{id}":{{"salt":"{salt}","code":{code},"name":"a.rni"{rest}}}}}}}"#)
+    let (id, locator) = (hex::encode([1; 16]), hex::encode([2; 32]));
+    let record = |id: &str, locator: &str, kind: &str, text: &str, rest: &str| {
+        format!(
+            r#"{{"format":2,"folios":{{"{id}":{{"{locator}":{{"kind":"{kind}","credential":{text},"name":"a.rni"{rest}}}}}}}}}"#
+        )
     };
     let code = format!("{CODE:?}");
-    assert!(decode(record(&id, &salt, &code, "").as_bytes()).is_ok());
+    let [key, _] = recovery_key();
+    let key = format!("{:?}", *key);
+    assert!(decode(record(&id, &locator, "code", &code, "").as_bytes()).is_ok());
+    assert!(decode(record(&id, &locator, "recovery", &key, "").as_bytes()).is_ok());
     for bad in [
-        record("01", &salt, &code, ""),
-        record(&id, "zz", &code, ""),
-        record(&id, &salt, r#""ABCD""#, ""),
-        record(&id, &salt, &code, r#","extra":1"#),
-        record(&id, &salt, &code, &format!(r#","expires":{code}"#)),
+        record("01", &locator, "code", &code, ""),
+        record(&id, "zz", "code", &code, ""),
+        record(&id, &id, "code", &code, ""),
+        record(&id, &locator, "code", r#""ABCD""#, ""),
+        record(&id, &locator, "recovery", &code, ""),
+        record(&id, &locator, "code", &key, ""),
+        record(&id, &locator, "password", &code, ""),
+        record(&id, &locator, "code", &code, r#","extra":1"#),
+        record(&id, &locator, "code", &code, &format!(r#","expires":{code}"#)),
         "not JSON".into(),
     ] {
         let Err(error) = decode(bad.as_bytes()) else { panic!("{bad}") };
-        assert!(!error.to_string().contains("ABCD"), "{error}");
+        assert!(!error.to_string().contains("ABCD") && !error.to_string().contains("rnikey"), "{error}");
     }
 }
 
@@ -283,7 +391,7 @@ fn it_is_not_offered_under_a_statement_without_the_locker() {
     let old = device.open_with(device.sealer.clone(), statement.to_string());
     assert!(matches!(check_with(&old, &*device.sealer), Err(KeysError::Vault(Error::UnknownLocker(_)))));
     assert!(matches!(
-        find(&old, &folio(1, 1), &*device.clock),
+        find(&old, &folio(1, &[1]), &*device.clock),
         Err(KeysError::Vault(Error::UnknownLocker(_)))
     ));
 
@@ -325,37 +433,64 @@ fn the_local_copy_goes_once_there_is_a_daemon() {
 
 /// The whole way with a real container, without any UI.
 #[test]
-fn a_real_folio_opens_with_its_saved_code() {
+fn a_real_folio_opens_with_what_is_saved_for_it() {
     let device = Device::new();
     let (vault, clock) = (device.open(), &*device.clock);
     let path = device.dir.path().join("Notes.rni");
     let mut conn = crate::db::open_scratch_folio().unwrap();
-    let mut pending = new_credentials().unwrap();
-    let typed = AccessCode::parse(&pending.secrets.code.take().unwrap()).unwrap();
-    let mut folio = Protected::create(&path, pending, &mut conn).unwrap();
+    let pending = new_credentials().unwrap();
+    let typed = credential(pending.secrets.code.as_deref().unwrap());
+    let key = credential(pending.secrets.words.as_deref().unwrap());
+    Protected::create(&path, pending, &mut conn).unwrap();
+    // As the app does it: open, then save what was typed.
+    let remember = |folio: &Protected, typed: &Credential| {
+        save(&vault, folio.identity().id, folio.locator(), folio.path(), typed, None, clock).unwrap();
+    };
+    let look = |path: &Path| find(&vault, &Identity::read(path).unwrap(), clock).unwrap();
+    let opens = |path: &Path| match look(path) {
+        Saved::Fits { credential, .. } => {
+            Protected::open(path, credential.as_str()).unwrap();
+            credential
+        }
+        other => panic!("{other:?}"),
+    };
+    let (_, mut folio) = Protected::open(&path, typed.as_str()).unwrap();
+    assert_eq!(look(&path), Saved::Nothing);
+    remember(&folio, &typed);
+    assert_eq!(opens(&path), typed);
     let old_copy = device.dir.path().join("Copy.rni");
     fs::copy(&path, &old_copy).unwrap();
 
-    save(&vault, &Identity::read(&path).unwrap(), &path, &typed, None, clock).unwrap();
-    let Saved::Code { code, .. } = find(&vault, &Identity::read(&path).unwrap(), clock).unwrap() else {
-        panic!("nothing saved");
-    };
-    assert!(Protected::open(&path, code.as_str()).is_ok());
-
     // A new code: the file first, then the record.
-    let mut pending = folio.new_code().unwrap();
-    let new = AccessCode::parse(&pending.secrets.code.take().unwrap()).unwrap();
     let image = crate::db::protected::image_of(&mut conn).unwrap();
+    let pending = folio.new_code().unwrap();
+    let new = credential(pending.secrets.code.as_deref().unwrap());
+    assert_eq!(folio.identity(), Identity::read(&path).unwrap(), "nothing changed yet");
     folio.apply(pending, &image).unwrap();
-    // Between the two, and in another copy, the saved code just doesn't open it.
-    let tried = |path: &Path, code: &AccessCode| Protected::open(path, code.as_str()).err();
-    assert!(matches!(tried(&path, &typed), Some(ProtectedError::Rni(RniError::Locked))));
-    save(&vault, &folio.identity(), &path, &new, None, clock).unwrap();
-    let Saved::Code { code, .. } = find(&vault, &Identity::read(&path).unwrap(), clock).unwrap() else {
-        panic!("nothing saved");
-    };
-    assert!(Protected::open(&path, code.as_str()).is_ok());
-    assert!(matches!(tried(&old_copy, &code), Some(ProtectedError::Rni(RniError::Locked))));
+    assert_eq!(folio.identity(), Identity::read(&path).unwrap());
+    // Between the two, nobody has to try the old code to find out.
+    assert_eq!(look(&path), Saved::OtherVersion);
+    remember(&folio, &new);
+    assert_eq!(opens(&path), new);
+    assert_eq!(opens(&old_copy), typed, "each version with its own code");
+
+    // The recovery key opens both, so saving it once is enough for both.
+    forget(&vault, &folio.identity().id, clock).unwrap();
+    assert_eq!([&path, &old_copy].map(|path| look(path)), [Saved::Nothing, Saved::Nothing]);
+    remember(&Protected::open(&path, key.as_str()).unwrap().1, &key);
+    assert_eq!([&path, &old_copy].map(|path| opens(path)), [key.clone(), key]);
+
+    // A new recovery key, saved like a new code.
+    let pending = folio.new_recovery().unwrap();
+    let new_key = credential(pending.secrets.rnikey.as_deref().unwrap());
+    folio.apply(pending, &image).unwrap();
+    assert_eq!(look(&path), Saved::OtherVersion);
+    remember(&folio, &new_key);
+    assert_eq!(opens(&path), new_key);
+    // Another container has nothing to do with it.
+    let other = device.dir.path().join("Other.rni");
+    folio.copy_with_new_keys(&other, new_credentials().unwrap(), &image).unwrap();
+    assert_eq!(look(&other), Saved::Nothing);
 }
 
 /// This computer's own sealer, in a temporary folder. Run it by hand, as the

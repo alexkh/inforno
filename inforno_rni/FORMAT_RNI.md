@@ -161,7 +161,9 @@ kind 2. The text forms stay as in version 1, except that the recovery key now
 starts with `rnikey1` instead of `rnekey1`.
 
 - The **locator** finds the right slot without trying each one. It also ties
-  the ciphertext to one key, which XChaCha20-Poly1305 alone doesn't do.
+  the ciphertext to one key, which XChaCha20-Poly1305 alone doesn't do. Everyone with
+  the file can read it. A device uses that to know whether a saved credential fits
+  (section 6).
 - **A slot doesn't change when others come or go.** It must therefore not say
   where the member stands in the list. An earlier version of this draft did,
   and every removal would have locked out the people who stayed.
@@ -543,21 +545,32 @@ one. The state of a file is remembered only once it is stored, and never from a
 file with an older list. **It can't** help on a new device, after the browser data was cleared, or
 if every device was offline during the removal.
 
-### The record of saved codes needs a new version
+### Saved codes and keys
 
-One change covers both open wishes: files in the new format, and saving
-whichever credential was typed.
+If the user wants that, a device also keeps the credential that they typed, so that a
+click unlocks the Folio. On Desktop `inforno_core::device_unlock` has one record for this,
+apart from the one above, because it holds secrets. Record format 2: container ID and
+locator → kind (`code` or `recovery`), credential, file name, limit.
 
-- `inforno_core::device_unlock` gets record format 2: container ID → locator,
-  kind (`code` or `recovery`), credential, file name, limit.
-- The **locator** replaces the salt. If a slot in the file has it, the saved
-  credential fits. Otherwise ask, and never try it. This works for a recovery
+- **The locator says which files a credential opens.** If a slot of the file has it, the
+  credential fits. Otherwise Inforno asks, and never tries it. This works for a recovery
   key too, and after a member was removed.
-- Only what was typed is saved, never both. `AccessCode` and the refusal in
-  `is_recovery_key` go away.
-- The Web record gets the same locator, so it also knows without trying.
-- **Already saved codes** belong to `.rne` files, which nobody uses. The new
-  version deletes the old record instead of converting it.
+- **One entry for each container ID and locator,** so two versions of a Folio with
+  different codes can both be saved. After a new code, the entry of the old one stays for
+  the older versions, until someone forgets it. A recovery key opens every version since
+  it was made, so one entry is enough for all of them.
+- Only what was typed is saved, never both. If both were typed at different times, either
+  opens the file.
+- "Forget" for a Folio removes every entry of its container. With an old copy, an old code
+  leads to the later versions too (5.4), so none may be left behind. A list shows each
+  entry, where a single one can be removed.
+- On the Web, each record of a Folio in the browser has a remembered credential of its own.
+  It has the locator too.
+- A record of format 1 had no locators. It is deleted and not converted. A record with
+  a higher format stays, because a newer Inforno may have written it.
+
+Anyone can write a locator into a file. A saved credential may then be tried on a forged
+file, which doesn't open and learns nothing.
 
 ## 7 Collections and bookmarks
 
@@ -891,6 +904,7 @@ alone and shares no code with the crate.
 | Autosave, or someone's first save, while the owner prepares a change | Nothing is lost, or the change must be made again |
 | 150 changes and saves in a row | The list always has exactly who it should |
 | 64 members, 1,024 slots, 1 MiB, the last list number | Refused beyond that |
+| The locators in a file, and the one of the credential that was used or made | The same as worked out from the credential. Without any key, and without a second run of Argon2id |
 
 ## 13 Stages
 
@@ -899,8 +913,7 @@ alone and shares no code with the crate.
   and new keys. (4) An independent reader in Python, and measurements in the browser.
 - **C. Desktop and Web open and save** `.rni` with one member. (1) Both apps switch, and
   `inforno_rne` is deleted (done). (2) The new record of saved codes, at the end of
-  section 6. Until then a saved code that is out of date is only noticed when it is
-  tried. (3) What a device remembers, and going on with a newer file. (4) The Web's limit
+  section 6 (done). (3) What a device remembers, and going on with a newer file. (4) The Web's limit
   of 64 MiB goes for plain Folios too, and the note of 3.3 comes.
 - **D. Members.**
 - **Outside review,** before RC1.
@@ -932,6 +945,8 @@ alone and shares no code with the crate.
 14. No fixed limit for the size of a Folio, on the Web either (3.3).
 15. The one who manages members is called the owner, in the nickname too. Nicknames
     follow the convention for file names (3.2).
+16. Saved codes have one entry for each container ID and locator, not only for each
+    container ID. A recovery key can be saved like a code (section 6).
 
 **For an outside reviewer**
 

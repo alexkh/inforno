@@ -1,7 +1,7 @@
 //! One-click unlock on this device, as the unlock dialog and the Folio menu
-//! show it. `inforno_core::device_unlock` keeps the access codes and has the
+//! show it. `inforno_core::device_unlock` keeps the credentials and has the
 //! rules. Everything that asks the vault runs on a thread of its own, and a
-//! saved code never leaves it: the button's thread reads the code, opens the
+//! saved credential never leaves it: the button's thread reads it, opens the
 //! Folio, and hands back only that.
 use std::{
     path::{Path, PathBuf},
@@ -10,8 +10,8 @@ use std::{
 };
 use eframe::egui::{self, RichText};
 use inforno_core::api_keys::{KeyStore, KeysError, format_date};
-use inforno_core::db::protected::{Identity, Protected, ProtectedError, RniError};
-use inforno_core::device_unlock::{self as store, AccessCode, Saved, SavedFolio, Storage, SystemClock};
+use inforno_core::db::protected::{Identity, Locator, Protected, ProtectedError, RniError};
+use inforno_core::device_unlock::{self as store, Credential, Kind, Saved, SavedFolio, Storage, SystemClock};
 use rusqlite::Connection;
 use rust_i18n::t;
 use crate::protect::describe;
@@ -22,7 +22,7 @@ const LIMITS: [u32; 2] = [30, 90];
 /// How long good news stays. Bad news stays until it's closed.
 const NEWS: Duration = Duration::from_secs(5);
 
-/// Whose code is meant.
+/// Whose credentials are meant.
 pub enum Target {
     /// A locked Folio: whatever is in the file by then.
     File(PathBuf),
@@ -32,18 +32,20 @@ pub enum Target {
 
 pub enum Action {
     Look,
-    Save { path: PathBuf, code: AccessCode, expires: Option<u64> },
+    /// `credential` opens the target, and has this locator there.
+    Save { path: PathBuf, credential: Credential, locator: Locator, expires: Option<u64> },
+    /// Everything saved for the target, for its other versions too.
     Forget,
     /// For a record that can't be read, so no single Folio can be taken out.
     ForgetAll,
 }
 
-/// [`Saved`] without the code.
+/// [`Saved`] without the credential.
 #[derive(Clone, Copy, PartialEq)]
 enum Known {
     Nothing,
-    Code { expires: Option<u64> },
-    OtherCode,
+    Fits { kind: Kind, expires: Option<u64> },
+    OtherVersion,
     Expired,
 }
 
@@ -143,25 +145,18 @@ impl Device {
         self.offer.as_ref()?.as_ref().map(|offer| &offer.known)
     }
 
-    /// The saved code opens this very file. With the limit, if there is one.
-    pub fn is_on(&self) -> Option<Option<u64>> {
+    /// What is saved opens this very file. Its kind and its limit, if any.
+    pub fn is_on(&self) -> Option<(Kind, Option<u64>)> {
         match self.known() {
-            Some(Ok(Known::Code { expires })) => Some(*expires),
+            Some(Ok(Known::Fits { kind, expires })) => Some((*kind, *expires)),
             _ => None,
-        }
-    }
-
-    /// The saved code was tried and doesn't open this file.
-    pub fn other_code(&mut self) {
-        if let Some(Some(offer)) = &mut self.offer {
-            offer.known = Ok(Known::OtherCode);
         }
     }
 
     /// "Forget", wherever there is something to forget.
     pub fn forget_button(&self, ui: &mut egui::Ui) -> Option<Action> {
         let (label, tooltip, action) = match self.known()? {
-            Ok(Known::Code { .. } | Known::OtherCode) => {
+            Ok(Known::Fits { .. } | Known::OtherVersion) => {
                 (t!("device_forget"), t!("device_forget_tooltip"), Action::Forget)
             }
             Err(_) => (t!("device_forget_all"), t!("device_forget_all_tooltip"), Action::ForgetAll),
@@ -175,7 +170,7 @@ impl Device {
     pub fn unlock_button(&self, ui: &mut egui::Ui) -> bool {
         let mut clicked = false;
         match self.known() {
-            Some(Ok(Known::Code { expires })) => {
+            Some(Ok(Known::Fits { expires, .. })) => {
                 // Never the keyboard focus: a held Enter must not open it.
                 let button = egui::Button::new(RichText::new(t!("device_button")).strong())
                     .min_size(egui::vec2(220.0, 30.0))
@@ -185,7 +180,7 @@ impl Device {
                     ui.label(t!("device_until", date = format_date(*expires)));
                 }
             }
-            Some(Ok(Known::OtherCode)) => { ui.label(t!("device_other_code")); }
+            Some(Ok(Known::OtherVersion)) => { ui.label(t!("device_other_version")); }
             Some(Ok(Known::Expired)) => { ui.label(t!("device_expired")); }
             Some(Err(detail)) => { ui.label(t!("device_unreadable", detail = detail)); }
             Some(Ok(Known::Nothing)) | None => return false,
@@ -196,10 +191,11 @@ impl Device {
         clicked
     }
 
-    /// The box under the field, and what ticking it means. Not where the
-    /// code is saved already, and not where saving can't work.
-    pub fn remember_box(&self, ui: &mut egui::Ui, remember: &mut Remember, recovery_key: bool) -> bool {
-        let Some(Some(Offer { storage, known: Ok(Known::Nothing | Known::OtherCode | Known::Expired) })) = &self.offer else {
+    /// The box under the field, and what ticking it means for the kind of
+    /// credential that is typed so far. Not where something that fits is saved
+    /// already, and not where saving can't work.
+    pub fn remember_box(&self, ui: &mut egui::Ui, remember: &mut Remember, typed: Option<Kind>) -> bool {
+        let Some(Some(Offer { storage, known: Ok(Known::Nothing | Known::OtherVersion | Known::Expired) })) = &self.offer else {
             remember.on = false;
             return false;
         };
@@ -208,20 +204,20 @@ impl Device {
             return changed;
         }
         ui.indent("device_unlock_note", |ui| {
-            if recovery_key {
-                ui.colored_label(ui.visuals().warn_fg_color, t!("device_needs_code"));
-                return;
-            }
             ui.horizontal(|ui| {
                 changed |= ui.selectable_value(&mut remember.days, None, t!("device_no_limit")).clicked();
                 for days in LIMITS {
                     changed |= ui.selectable_value(&mut remember.days, Some(days), t!("device_days", days = days)).clicked();
                 }
             });
+            let what = match typed {
+                Some(Kind::Recovery) => t!("device_note_recovery"),
+                Some(Kind::Code) | None => t!("device_note_code"),
+            };
             match storage {
-                Storage::Vaultorno => { ui.label(t!("device_note_vaultorno")); }
+                Storage::Vaultorno => { ui.label(format!("{what} {}", t!("device_note_vaultorno"))); }
                 Storage::Local(name) => {
-                    ui.colored_label(ui.visuals().warn_fg_color, t!("device_note_local"));
+                    ui.colored_label(ui.visuals().warn_fg_color, format!("{what} {}", t!("device_note_local")));
                     ui.weak(t!("device_storage", name = name));
                 }
             }
@@ -231,8 +227,8 @@ impl Device {
     }
 }
 
-/// Every Folio with a saved access code, whether or not its file still
-/// exists. The only place to forget one after the file was deleted.
+/// Everything that is saved, whether or not the file still exists. The only
+/// place to forget a deleted file, or a single code or key.
 #[derive(Default)]
 pub struct SavedList {
     /// None: not looked yet. Or why the record can't be read.
@@ -247,7 +243,7 @@ impl SavedList {
         let (ctx, perma) = (ctx.clone(), perma.clone());
         std::thread::spawn(move || {
             let news = forget.map(|which| forgotten(perma.keys.with_vault(|vault| match which {
-                Which::One(id) => store::forget(vault, &id, &SystemClock),
+                Which::One(id, locator) => store::forget_one(vault, id, locator, &SystemClock),
                 Which::All => store::forget_all(vault),
             })));
             let folios = match perma.keys.with_vault(|vault| store::list(vault, &SystemClock)) {
@@ -289,12 +285,17 @@ impl SavedList {
                         egui::Grid::new("device_unlock_list").num_columns(3).show(ui, |ui| {
                             for folio in folios {
                                 ui.label(&folio.name);
-                                ui.weak(folio.expires.map_or_else(
+                                let kind = match folio.kind {
+                                    Kind::Code => t!("device_kind_code"),
+                                    Kind::Recovery => t!("device_kind_recovery"),
+                                };
+                                let limit = folio.expires.map_or_else(
                                     || t!("device_no_limit"),
                                     |at| t!("device_until", date = format_date(at)),
-                                ));
-                                if ui.button(t!("device_list_forget")).on_hover_text(t!("device_forget_tooltip")).clicked() {
-                                    forget = Some(Which::One(folio.id));
+                                );
+                                ui.weak(format!("{kind} · {limit}"));
+                                if ui.button(t!("device_list_forget")).on_hover_text(t!("device_list_forget_tooltip")).clicked() {
+                                    forget = Some(Which::One(folio.id, folio.locator));
                                 }
                                 ui.end_row();
                             }
@@ -317,7 +318,7 @@ impl SavedList {
 }
 
 enum Which {
-    One([u8; 16]),
+    One([u8; 16], Locator),
     All,
 }
 
@@ -336,36 +337,26 @@ pub struct Remember {
 }
 
 impl Remember {
-    /// What to do once `typed` has opened the Folio.
-    pub fn after(&self, typed: &str) -> After {
-        match (self.on, AccessCode::parse(typed)) {
-            (false, _) => After::Nothing,
-            (true, Some(code)) => {
-                After::Save { code, expires: self.days.map(|days| store::expires_in(days, &SystemClock)) }
-            }
-            (true, None) => After::NeedsCode,
-        }
+    /// What to save once `typed` has opened the Folio, and until when.
+    pub fn after(&self, typed: &str) -> Option<(Credential, Option<u64>)> {
+        let credential = Credential::parse(typed).filter(|_| self.on)?;
+        Some((credential, self.days.map(|days| store::expires_in(days, &SystemClock))))
     }
 }
 
-pub enum After {
-    Nothing,
-    Save { code: AccessCode, expires: Option<u64> },
-    /// The box was ticked, but a recovery key was typed.
-    NeedsCode,
-}
-
-/// Opens the Folio at `path` with the code saved for it. The error is a
-/// message, or None if the file has another code by now.
+/// Opens the Folio at `path` with what is saved for it. The error is a message,
+/// or None if the file has got other credentials since the dialog looked. Then
+/// the next look says so.
 pub fn open(keys: &KeyStore, path: &Path) -> Result<(Connection, Protected), Option<String>> {
     let folio = Identity::read(path).map_err(|e| Some(describe(&e)))?;
     Err(Some(match keys.with_vault(|vault| store::find(vault, &folio, &SystemClock)) {
-        Ok(Saved::Code { code, .. }) => match Protected::open(path, code.as_str()) {
+        Ok(Saved::Fits { credential, .. }) => match Protected::open(path, credential.as_str()) {
             Ok(opened) => return Ok(opened),
+            // Replaced in the moment after its locators were read
             Err(ProtectedError::Rni(RniError::Locked)) => return Err(None),
             Err(e) => describe(&e),
         },
-        Ok(Saved::OtherCode) => return Err(None),
+        Ok(Saved::OtherVersion) => return Err(None),
         Ok(Saved::Expired) => t!("device_expired").into(),
         Ok(Saved::Nothing) => t!("device_gone").into(),
         Err(e) => t!("device_unreadable", detail = e.to_string()).into(),
@@ -383,8 +374,8 @@ fn work(keys: &KeyStore, target: Target, action: Action) -> Outcome {
     };
     let news = match action {
         Action::Look => None,
-        Action::Save { path, code, expires } => keys
-            .with_vault(|vault| store::save(vault, &folio, &path, &code, expires, &SystemClock))
+        Action::Save { path, credential, locator, expires } => keys
+            .with_vault(|vault| store::save(vault, folio.id, locator, &path, &credential, expires, &SystemClock))
             .err()
             .map(|e| News::new(t!("device_save_failed", detail = e.to_string()), true)),
         Action::Forget | Action::ForgetAll => Some(forgotten(keys.with_vault(|vault| match action {
@@ -409,8 +400,8 @@ impl From<Saved> for Known {
     fn from(saved: Saved) -> Self {
         match saved {
             Saved::Nothing => Known::Nothing,
-            Saved::Code { expires, .. } => Known::Code { expires },
-            Saved::OtherCode => Known::OtherCode,
+            Saved::Fits { credential, expires } => Known::Fits { kind: credential.kind(), expires },
+            Saved::OtherVersion => Known::OtherVersion,
             Saved::Expired => Known::Expired,
         }
     }

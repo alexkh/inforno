@@ -460,7 +460,8 @@ time, because each needs the display to itself:
 - `folio_search_ui` searches several Folios, opens results in them, also beside the
   results, and checks that nothing found in an encrypted Folio leaves it.
 - `one_click_ui` unlocks with one click, holds Enter after Lock, changes the
-  access code and forgets it while saving fails. It needs storage that works:
+  access code, puts an older version in place of the file and back, forgets
+  everything while saving fails, and saves a recovery key. It needs storage that works:
   the Vaultorno daemon, or systemd 256 or newer without it. The isolated
   home doesn't isolate that storage. The test adds one Folio to your
   account's own record and removes it at the end.
