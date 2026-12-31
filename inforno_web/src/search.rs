@@ -2,7 +2,6 @@
 //! others, from the browser or a folder. It hands them over one at a time, as
 //! they are stored, and each is searched in memory, a step per frame.
 use super::*;
-use inforno_folio::image;
 use inforno_render::reach::{Answer, Carried, Errand, Look, Place, Target};
 use std::{collections::VecDeque, path::PathBuf};
 
@@ -37,11 +36,13 @@ impl Demo {
         self.0.app_mut::<App>().is_some_and(|app| app.search.listing && app.view.reach.listing)
     }
 
-    pub fn search_list(&self, keys: Vec<String>, names: Vec<String>, groups: Vec<String>) {
+    /// `large` has the keys of those that a small device may have no memory for.
+    pub fn search_list(&self, keys: Vec<String>, names: Vec<String>, groups: Vec<String>, large: Vec<String>) {
         if let Some(mut app) = self.0.app_mut::<App>() {
             let places = keys.into_iter().zip(names).zip(groups)
                 .map(|((key, name), group)| Place { key: key.into(), name, group });
             app.view.reach.listed = Some(places.collect());
+            app.view.reach.large = large.into_iter().map(PathBuf::from).collect();
             app.ctx.request_repaint();
         }
     }
@@ -54,7 +55,7 @@ impl Demo {
     }
 
     /// That Folio, or nothing if the page can't read it.
-    pub fn search_in(&self, key: &str, bytes: Option<Vec<u8>>) {
+    pub fn search_in(&self, key: &str, bytes: Option<js_sys::Uint8Array>) {
         let Some(mut app) = self.0.app_mut::<App>() else { return };
         let Some(errand) = app.search.errands.front_mut() else { return };
         if errand.places.first().is_none_or(|place| place.to_str() != Some(key)) { return; }
@@ -62,7 +63,7 @@ impl Demo {
         let query = errand.query.clone();
         if errand.places.is_empty() { app.search.errands.pop_front(); }
         let look = bytes.and_then(|bytes| {
-            let conn = image::decode(&bytes).ok()?;
+            let conn = folio::decode(&bytes).ok()?;
             let look = Look::new(&conn, &query).ok()?;
             Some(Looking { search, key: key.clone(), conn, look })
         });

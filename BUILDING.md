@@ -267,7 +267,7 @@ bindings for SQLite. Keep `rusqlite/wasm-bindgen` there. The root lockfile
 still serves the desktop. The web app uses the shared Folio schema in
 memory and the same chat view, panes and cell editor. The app saves complete
 SQLite images in IndexedDB on this origin, including drafts after a 450 ms
-pause. Reloading restores the last selected Folio and, if it isn't encrypted,
+pause, or later if saving takes long. Reloading restores the last selected Folio and, if it isn't encrypted,
 the chat that was open. The two optional font
 switches and the theme preference use localStorage.
 Choose **Theme** in the header or the compact menu. **System** follows
@@ -277,9 +277,9 @@ There is no Drive connection or upload.
 
 Open **Folios** to create or switch Folios or import a separate browser
 copy of a local `.rno`. The original file stays untouched. Import checks
-the SQLite image and schema before replacing the current editor. The web
-import limit for plain Folios is 64 MiB. Use desktop for older versions, WAL databases
-and custom triggers on Inforno tables. Close the desktop file before
+the SQLite image and schema before replacing the current editor. There is no limit for
+the size of a Folio, but a phone may have too little memory for a large one. Use desktop
+for older versions, WAL databases and custom triggers on Inforno tables. Close the desktop file before
 copying it. The browser never runs migrations.
 
 On screens up to 860 px wide, a ☰ button in the header opens the
@@ -289,7 +289,8 @@ and **Save a copy**. The controls are moved, not copied, and return to the
 bars when the window widens. Below 600 px the notes take the whole width, and
 **☰ Chats** opens the chat list over them.
 
-Each save checks the revision and updates the image in one transaction.
+Each save checks the revision and updates the image in one transaction. An image over
+64 MiB is stored in parts, because browsers limit the size of a single value.
 If a different tab saved first, choose **Save a copy** to keep both
 versions. Browser storage can be cleared or evicted. Use **Download .rno**
 for backups, especially if autosave fails. Wait for the browser to finish
@@ -356,7 +357,7 @@ cargo build --release --locked -p inforno
   for engine in chromium firefox; do
     export INFORNO_BROWSER="$engine" SCREENSHOTS="$PWD/target/screenshots/$engine"
     python3 inforno_web/smoke.py
-    skip=; [ "$engine" = firefox ] && skip="--skip browser_folders --skip browser_folio_search"
+    skip=; [ "$engine" = firefox ] && skip="--skip browser_folders --skip browser_folio_search --skip browser_opening"
     cargo test --release --locked -p inforno_core --test web_roundtrip -- --include-ignored --test-threads=1 $skip
   done
 )
@@ -414,6 +415,13 @@ those that a result opens, takes the permission to the folder away, starts from 
 encrypted Folio, and uses the menu on a 360 px screen. A mark can count twice if a
 capital letter such as "D" cuts a piece out of it.
 
+`browser_opening` is about Folios that are too large for a device. It makes the tab
+crash while a Folio is being opened, with `chrome://crash`, so it needs Chromium. Then
+the next start must not open that Folio by itself. It also opens Folios of 66 MiB from
+the picker, from a folder and at the start, takes memory away while saving, and
+uses a tab without localStorage or without locks. The large files are made by the test,
+in the temporary folder.
+
 The native tests pause an isolated writer after sync and before rename.
 They test a killed process, concurrent edits, Save As and cleanup while a
 writer is active. A process kill does not simulate power loss. The pause
@@ -443,7 +451,7 @@ their notes. Inspect the screenshots for wording, focus, layout and
 credential masking. The coordinates depend on the window manager and UI
 scale. Changes in layout can require updating the driver.
 
-Nine more tests run the same way. Use their names after `--test`, one at a
+Ten more tests run the same way. Use their names after `--test`, one at a
 time, because each needs the display to itself:
 
 - `chat_tree_ui` makes sub-chats, locks the Folio, moves one to the top level and
@@ -459,6 +467,8 @@ time, because each needs the display to itself:
   one, a second window, a folder that disappears, and a Realm.
 - `folio_search_ui` searches several Folios, opens results in them, also beside the
   results, and checks that nothing found in an encrypted Folio leaves it.
+- `copies_ui` makes copies of an encrypted Folio of 400 MiB and types, locks and closes
+  the window before they are done. It needs about 3 GiB of memory and of disk.
 - `versions_ui` puts an older version of an encrypted Folio in place of the file. It
   must not be saved until "Continue from this version" is clicked.
 - `one_click_ui` unlocks with one click, holds Enter after Lock, changes the

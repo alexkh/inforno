@@ -34,10 +34,72 @@ function transaction(db, stores, mode, work) {
     });
 }
 
+// Browsers limit the size of a single value, Chromium in a private window to 127 MiB. So a
+// large image is in parts, under the keys `[id, 0]`, `[id, 1]` and so on. Its own key has
+// only the length. One transaction has them all, or none.
+const PART = 64 * 1024 * 1024;
+const partsOf = id => IDBKeyRange.bound([id], [id, []]);
+
+function putImage(images, id, bytes, abort) {
+    images.delete(partsOf(id));
+    if (bytes.length <= PART) return images.put(bytes, id);
+    images.put({ length: bytes.length }, id);
+    // One after the other, so that the page can draw in between.
+    const next = at => {
+        if (at * PART >= bytes.length) return;
+        try {
+            images.put(bytes.slice(at * PART, (at + 1) * PART), [id, at]).onsuccess = () => next(at + 1);
+        } catch (error) {
+            abort(error); // no memory for the part
+        }
+    };
+    next(0);
+}
+
+function getImage(images, id, done, abort) {
+    images.get(id).onsuccess = ({ target: { result } }) => {
+        if (!result || result instanceof Uint8Array) return done(result);
+        let bytes;
+        try {
+            bytes = new Uint8Array(result.length);
+        } catch (error) {
+            return abort(error);
+        }
+        const next = at => {
+            if (at * PART >= bytes.length) return done(bytes);
+            images.get([id, at]).onsuccess = ({ target }) => {
+                if (!target.result) return abort("missing");
+                bytes.set(target.result, at * PART);
+                next(at + 1);
+            };
+        };
+        next(0);
+    };
+}
+
+function dropImage(images, id) {
+    images.delete(id);
+    images.delete(partsOf(id));
+}
+
 export function list(db) {
     return transaction(db, ["folios"], "readonly", store => {
         const rows = store("folios").getAll();
         return () => rows.result.sort((a, b) => b.modified - a.modified);
+    });
+}
+
+// A record without its image, or the one that was open last.
+export function row(db, id) {
+    return transaction(db, ["state", "folios"], "readonly", store => {
+        let found;
+        const read = key => { if (key) found = store("folios").get(key); };
+        if (id) read(id);
+        else {
+            const last = store("state").get("last");
+            last.onsuccess = () => read(last.result);
+        }
+        return () => found?.result;
     });
 }
 
@@ -47,11 +109,10 @@ export function load(db, id) {
         function read(key) {
             if (!key) return;
             const meta = store("folios").get(key);
-            const image = store("images").get(key);
-            image.onsuccess = () => {
-                if (!meta.result || !image.result) return abort("missing");
-                result = { meta: meta.result, bytes: image.result };
-            };
+            getImage(store("images"), key, bytes => {
+                if (!meta.result || !bytes) return abort("missing");
+                result = { meta: meta.result, bytes };
+            }, abort);
         }
         if (id) read(id);
         else {
@@ -74,11 +135,25 @@ export function select(db, id) {
 // `meta.place` is there for a Folio from a folder: the file, how it looked
 // last, and whether this copy has changes that aren't in it yet. `read` says
 // that these bytes come from the file right now.
-export function write(db, meta, bytes, read = false) {
+export async function write(db, meta, bytes, read = false) {
+    // Chromium refuses its first half gigabyte or so with a `DataError`, while it still finds
+    // out how much it may put on the disk. A little later it takes the same.
+    for (const wait of [1000, 3000, 8000]) {
+        try {
+            return await writeOnce(db, meta, bytes, read);
+        } catch (error) {
+            if (error?.name !== "DataError" || bytes.length <= PART) throw error;
+        }
+        await new Promise(done => setTimeout(done, wait));
+    }
+    return writeOnce(db, meta, bytes, read);
+}
+
+function writeOnce(db, meta, bytes, read) {
     return transaction(db, ["folios", "images", "state"], "readwrite", (store, abort) => {
         const rows = store("folios");
         const current = rows.get(meta.id);
-        const next = { ...meta, revision: meta.revision + 1, modified: Date.now() };
+        const next = { ...meta, revision: meta.revision + 1, modified: Date.now(), size: bytes.length };
         current.onsuccess = () => {
             if ((current.result?.revision ?? 0) !== meta.revision) return abort("conflict");
             if (meta.place && !read) next.place = { ...meta.place, ...current.result?.place, pending: true };
@@ -86,7 +161,7 @@ export function write(db, meta, bytes, read = false) {
             if (secure && (meta.kind !== "rni" || !isEncrypted(bytes))) return abort("downgrade");
             try {
                 rows.put(next);
-                store("images").put(bytes, meta.id);
+                putImage(store("images"), meta.id, bytes, abort);
                 if (!meta.revision && !read) store("state").put(meta.id, "last");
             } catch (error) {
                 abort(error);
@@ -144,7 +219,7 @@ export function drop(db, id) {
         current.onsuccess = () => {
             if (!current.result?.place || current.result.place.pending) return;
             store("folios").delete(id);
-            store("images").delete(id);
+            dropImage(store("images"), id);
         };
     });
 }
@@ -181,7 +256,7 @@ export function removeFolder(db, id, open) {
                     store("folios").put(row);
                 } else {
                     store("folios").delete(row.id);
-                    store("images").delete(row.id);
+                    dropImage(store("images"), row.id);
                 }
             }
             const keys = store("state").getAllKeys();
@@ -199,7 +274,7 @@ export function removeFolder(db, id, open) {
 export function remove(db, id) {
     return transaction(db, ["folios", "images", "state"], "readwrite", store => {
         store("folios").delete(id);
-        store("images").delete(id);
+        dropImage(store("images"), id);
         store("state").delete("remember:" + id);
         if (!id.startsWith("place:")) store("state").delete("seen:" + id);
         const last = store("state").get("last");
@@ -245,5 +320,27 @@ export function saw(db, id, container, own, newest) {
     return transaction(db, ["state"], "readwrite", store => {
         if (own) store("state").put(own, "seen:" + id);
         if (newest) store("state").put(newest, "newest:" + container);
+    });
+}
+
+// Notes about Folios that are being opened, if localStorage can't take them. See
+// `opening.js`.
+export function jot(db, key, id) {
+    return transaction(db, ["state"], "readwrite", store => {
+        store("state").put(id, key);
+    });
+}
+
+export function jotted(db, prefix) {
+    return transaction(db, ["state"], "readonly", store => {
+        const range = IDBKeyRange.bound(prefix, prefix + "\uffff");
+        const keys = store("state").getAllKeys(range), ids = store("state").getAll(range);
+        return () => keys.result.map((key, i) => [key, ids.result[i]]);
+    });
+}
+
+export function unjot(db, key) {
+    return transaction(db, ["state"], "readwrite", store => {
+        store("state").delete(key);
     });
 }

@@ -610,7 +610,10 @@ impl State {
             return;
         }
         *self.perma.active_realm_name.lock().unwrap() = realm;
+        // It may be about a copy that was only just finished.
+        let notice = self.protect_ui.notice.take();
         *self = Self::new(self.perma.clone(), folio, self.op_tx.clone());
+        self.protect_ui.notice = notice;
     }
 }
 

@@ -1,7 +1,14 @@
 //! Whole SQLite images. Never rebuild an imported Folio from visible chats.
 use crate::db;
-use rusqlite::{Connection, MAIN_DB, config::DbConfig};
+use rusqlite::{Connection, ErrorCode, FileControl, MAIN_DB, config::DbConfig, ffi, serialize::Data};
+use std::io::Read;
 use thiserror::Error;
+
+/// SQLite keeps a Folio in memory in one block, and never asks for a larger one. That
+/// is just under 2 GiB. Its own limit for such a database is only 1 GiB.
+pub const MAX_SIZE: i64 = 0x7fff_feff;
+/// From here on, the apps say that some devices may not open the Folio.
+pub const LARGE: u64 = 64 << 20;
 
 #[derive(Debug, Error)]
 pub enum OpenError {
@@ -15,19 +22,63 @@ pub enum OpenError {
     Damaged,
     #[error("unexpected database objects or unsafe values")]
     Unsupported,
+    #[error("not enough memory")]
+    Memory,
     #[error("cannot read the SQLite database")]
-    Sqlite(#[from] rusqlite::Error),
+    Sqlite(rusqlite::Error),
+}
+
+impl From<rusqlite::Error> for OpenError {
+    fn from(error: rusqlite::Error) -> Self {
+        if is_memory(&error) { Self::Memory } else { Self::Sqlite(error) }
+    }
+}
+
+/// Whether memory ran out. In a Folio in memory, SQLite can say so as a failed write.
+pub fn is_memory(error: &rusqlite::Error) -> bool {
+    error.sqlite_error().is_some_and(|e|
+        e.code == ErrorCode::OutOfMemory || e.extended_code.get() == ffi::SQLITE_IOERR_NOMEM)
+}
+
+fn no_memory() -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_NOMEM), None)
+}
+
+/// The image of an open Folio. One that came from [`decode`] or [`scratch`] is lent
+/// as it is, and any other is copied.
+pub fn borrow(conn: &mut Connection) -> rusqlite::Result<Data<'_>> {
+    let lent = conn.file_control(Some(MAIN_DB), FileControl::SizeLimit(&mut -1)).is_ok();
+    if !lent {
+        // `serialize` panics if SQLite gets no memory for the copy. So ask before.
+        let size: i64 = conn.query_row(
+            "SELECT page_count * page_size FROM pragma_page_count, pragma_page_size", [], |r| r.get(0))?;
+        if size > MAX_SIZE || Vec::<u8>::new().try_reserve_exact(size as usize).is_err() {
+            return Err(no_memory());
+        }
+    }
+    conn.serialize(MAIN_DB)
+}
+
+/// A new Folio in memory, which saves without a copy like an opened one.
+pub fn scratch() -> rusqlite::Result<Connection> {
+    snapshot(&mut db::open_scratch_folio()?)
 }
 
 pub fn encode(conn: &mut Connection) -> rusqlite::Result<Vec<u8>> {
-    Ok(conn.serialize(MAIN_DB)?.to_vec())
+    let image = borrow(conn)?;
+    let mut bytes = Vec::new();
+    // Rust ends the program if an ordinary copy gets no memory, and the text with it.
+    bytes.try_reserve_exact(image.len()).map_err(|_| no_memory())?;
+    bytes.extend_from_slice(&image);
+    Ok(bytes)
 }
 
-fn memory(bytes: &[u8]) -> rusqlite::Result<Connection> {
+fn memory(bytes: impl Read, len: usize) -> rusqlite::Result<Connection> {
     let mut conn = Connection::open_in_memory()?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
-    conn.deserialize_read_exact(MAIN_DB, bytes, bytes.len(), false)?;
+    conn.deserialize_read_exact(MAIN_DB, bytes, len, false)?;
+    conn.file_control(Some(MAIN_DB), FileControl::SizeLimit(&mut { MAX_SIZE }))?;
     conn.pragma_update(None, "foreign_keys", true)?;
     // The journal of a deserialized database is already in memory. Keep
     // sorts, temporary tables and VACUUM there too: the desktop's bundled
@@ -38,32 +89,42 @@ fn memory(bytes: &[u8]) -> rusqlite::Result<Connection> {
 
 /// Make a working copy of an already-open connection for an in-progress edit.
 pub fn snapshot(conn: &mut Connection) -> rusqlite::Result<Connection> {
-    memory(&conn.serialize(MAIN_DB)?)
+    let image = borrow(conn)?;
+    memory(&image[..], image.len())
 }
 
 /// Inspect a separate connection before replacing the editor's current one.
 /// In particular, never call prepare_folio on a database without a version:
 /// the desktop deliberately initializes such databases.
 pub fn decode(bytes: &[u8]) -> Result<Connection, OpenError> {
+    decode_from(bytes, bytes.len())
+}
+
+/// The same for `len` bytes that are somewhere else, for example in the page. They go
+/// straight into SQLite's memory, so there is never a second copy of them here.
+pub fn decode_from(mut from: impl Read, len: usize) -> Result<Connection, OpenError> {
     use OpenError::*;
+    let mut head = [0; 100];
+    let bytes = &mut head[..len.min(100)];
+    from.read_exact(bytes).map_err(|_| Damaged)?;
     if !bytes.starts_with(b"SQLite format 3\0") {
         return Err(NotFolio);
     }
-    if bytes.len() < 100 {
+    if len < 100 {
         return Err(Damaged);
     }
     let page = match u16::from_be_bytes([bytes[16], bytes[17]]) {
         1 => 65536,
         n => n as usize,
     };
-    if page < 512 || !page.is_power_of_two() || !bytes.len().is_multiple_of(page) {
+    if page < 512 || !page.is_power_of_two() || !len.is_multiple_of(page) {
         return Err(Damaged);
     }
     // A WAL file may have uncheckpointed changes in a separate file.
     if bytes[18..20] != [1, 1] {
         return Err(Unsupported);
     }
-    let conn = memory(bytes)?;
+    let conn = memory(bytes.chain(from), len)?;
     conn.pragma_update(None, "query_only", true)?;
     let Some(version) = db::schema_version(&conn)? else {
         return Err(match db::legacy_schema_version(&conn)? {
@@ -129,7 +190,10 @@ pub fn decode(bytes: &[u8]) -> Result<Connection, OpenError> {
     }
     drop(chats);
     conn.pragma_update(None, "query_only", false)?;
-    db::prepare_folio(&conn).map_err(|_| Damaged)?;
+    db::prepare_folio(&conn).map_err(|e| match e {
+        crate::types::MyError::Database(e) if is_memory(&e) => Memory,
+        _ => Damaged,
+    })?;
     Ok(conn)
 }
 
@@ -149,6 +213,7 @@ mod tests {
         other.execute_batch("CREATE TABLE example(x)").unwrap();
         assert!(matches!(decode(&encode(&mut other).unwrap()), Err(OpenError::NotFolio)));
         assert!(matches!(decode(b"plain text"), Err(OpenError::NotFolio)));
+        assert!(matches!(decode(b"SQLite format 3\0"), Err(OpenError::Damaged)));
         let mut truncated = changed("");
         truncated.pop();
         assert!(matches!(decode(&truncated), Err(OpenError::Damaged)));
@@ -173,5 +238,50 @@ mod tests {
         for (conn, expected) in [(opened, 17), (updated, 42)] {
             assert_eq!(conn.query_row("SELECT x FROM custom", [], |r| r.get::<_, i64>(0)).unwrap(), expected);
         }
+    }
+
+    #[test]
+    fn an_image_can_come_in_pieces() {
+        struct Drops<'a>(&'a [u8]);
+        impl Read for Drops<'_> {
+            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                let n = out.len().min(7).min(self.0.len());
+                out[..n].copy_from_slice(&self.0[..n]);
+                self.0 = &self.0[n..];
+                Ok(n)
+            }
+        }
+        let bytes = changed("CREATE TABLE custom(x); INSERT INTO custom VALUES(17)");
+        let mut opened = decode_from(Drops(&bytes), bytes.len()).unwrap();
+        assert_eq!(encode(&mut opened).unwrap(), encode(&mut decode(&bytes).unwrap()).unwrap());
+        // It ends before it should.
+        assert!(decode_from(Drops(&bytes[..5000]), bytes.len()).is_err());
+        assert!(matches!(decode_from(Drops(&bytes[..50]), bytes.len()), Err(OpenError::Damaged)));
+        assert!(matches!(decode_from(Drops(b""), 0), Err(OpenError::NotFolio)));
+    }
+
+    /// Only what was opened, or made with `scratch`, is lent. Otherwise saving needs
+    /// memory for another copy.
+    #[test]
+    fn lends_the_image_without_a_copy() {
+        let lent = |mut conn: Connection| matches!(borrow(&mut conn).unwrap(), Data::Shared(_));
+        assert!(lent(scratch().unwrap()) && lent(decode(&changed("")).unwrap()));
+        assert!(!lent(db::open_scratch_folio().unwrap()));
+        decode(&encode(&mut scratch().unwrap()).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn missing_memory_is_an_error() {
+        let error = |code| rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+        for code in [ffi::SQLITE_NOMEM, ffi::SQLITE_IOERR_NOMEM] {
+            assert!(matches!(OpenError::from(error(code)), OpenError::Memory));
+        }
+        for code in [ffi::SQLITE_FULL, ffi::SQLITE_IOERR, ffi::SQLITE_CORRUPT] {
+            assert!(matches!(OpenError::from(error(code)), OpenError::Sqlite(_)));
+        }
+        let mut limit = -1;
+        let conn = decode(&changed("")).unwrap();
+        conn.file_control(Some(MAIN_DB), FileControl::SizeLimit(&mut limit)).unwrap();
+        assert_eq!(limit, MAX_SIZE, "every opened Folio can grow this far");
     }
 }

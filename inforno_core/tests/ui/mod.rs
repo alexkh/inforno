@@ -31,8 +31,14 @@ pub fn encrypted(path: &Path) -> (String, String) {
 /// Runs the script on a new encrypted Folio in `dir`, and gives back its
 /// path, access code and recovery key.
 pub fn run(dir: &Path, mode: &str) -> (PathBuf, String, String) {
+    run_with(dir, mode, "")
+}
+
+/// The same, with what `sql` adds to the Folio.
+pub fn run_with(dir: &Path, mode: &str, sql: &str) -> (PathBuf, String, String) {
     let path = dir.join("Notebook.rni");
     let mut conn = db::open_scratch_folio().unwrap();
+    conn.execute_batch(sql).unwrap();
     let mut chat = Chat { title: "Field notes".into(), ..Default::default() };
     db::mk_chat(&conn, &mut chat).unwrap();
     let pending = protected::new_credentials().unwrap();

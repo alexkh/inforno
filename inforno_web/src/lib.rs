@@ -67,7 +67,7 @@ impl Demo {
                     font.size *= 1.13;
                 }
             });
-            let (view, error) = ChatView::new(db::open_scratch_folio()?);
+            let (view, error) = ChatView::new(inforno_folio::image::scratch()?);
             let mut app = App {
                 view, host: Host { ru, error }, protected: Default::default(), tours: [None; 2], editing: None,
                 name: String::new(), under: None, deleting: false, moving: None, list_open: false, chats_shown: true, visited: None, search: Default::default(), fonts: Default::default(), ctx: ctx.clone(),

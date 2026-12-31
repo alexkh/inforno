@@ -13,6 +13,15 @@ original, output = map(Path, sys.argv[1:])
 errors = []
 
 
+def old_format(path):
+    """All that Inforno needs to see that a Folio is in the format of version 2."""
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE schema_version (id INTEGER PRIMARY KEY, name TEXT, version INTEGER)")
+        db.execute("INSERT INTO schema_version VALUES (0, 'inforno_main_db', 2)")
+    db.close()
+    return path.read_bytes()
+
+
 def ready(page, state="saved"):
     page.wait_for_selector(f'#status[data-state="{state}"]', timeout=15000)
     page.wait_for_timeout(300)
@@ -75,7 +84,8 @@ def run(browser, url):
     ready(page)
     download(page, output.with_name("again.rno"), "Revised")
     for data, reason in [(b"not sqlite", "not an Inforno Folio"),
-                         (output.read_bytes()[:-1], "damaged")]:
+                         (output.read_bytes()[:-1], "damaged"),
+                         (old_format(output.with_name("old.rno")), "Convert it with the desktop app")]:
         page.set_input_files("#file", {"name": "bad.rno", "mimeType": "application/octet-stream", "buffer": data})
         page.wait_for_selector("#error")
         assert reason in page.inner_text("#reason")

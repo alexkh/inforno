@@ -91,6 +91,10 @@ fn choose(ui: &mut egui::Ui, reach: &mut Reach) {
                 change = Some((listed.iter().chain(&reach.chosen).filter(|p| p.key != reach.here.key).cloned().collect(), false));
             }
         });
+        if reach.has_large() {
+            // A button's text in this menu is cut off, but this has to be read.
+            ui.add(egui::Label::new(egui::RichText::new(t!("search_large")).small()).wrap());
+        }
         ui.separator();
         // Without a minimum, a menu that once was short stays short.
         let height = (ui.ctx().content_rect().height() - 200.0).clamp(80.0, 360.0);

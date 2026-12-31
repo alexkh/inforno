@@ -52,7 +52,24 @@ pub struct ChatView {
     pub pending_score_panes: Vec<(String, Option<nulla_render::abc::datatypes::Span>, ScorePlace)>,
 }
 
+/// Why SQLite couldn't write to this Folio. In memory, it calls a Folio that can't grow
+/// a full disk, and can call missing memory a failed disk.
+pub fn why(conn: &Connection, error: &rusqlite::Error) -> String {
+    let in_memory = conn.path().is_none_or(str::is_empty);
+    if inforno_folio::image::is_memory(error) {
+        t!("no_memory").into()
+    } else if in_memory && error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) {
+        t!("folio_full").into()
+    } else {
+        error.to_string()
+    }
+}
+
 impl ChatView {
+    pub fn why(&self, error: &rusqlite::Error) -> String {
+        why(&self.db_conn, error)
+    }
+
     /// Shows the Folio `db_conn`: its first chat in one tab. Also returns
     /// what couldn't be read, for the user to hear about.
     pub fn new(db_conn: Connection) -> (Self, Option<String>) {

@@ -83,14 +83,12 @@ pub fn ids_fit(conn: &Connection) -> rusqlite::Result<bool> {
 }
 
 /// Runs `f` all or nothing, in a savepoint: unlike a transaction, it nests
-/// inside a caller's transaction or savepoint.
-fn atomic<T>(conn: &Connection, f: impl FnOnce() -> rusqlite::Result<T>) -> rusqlite::Result<T> {
+/// inside a caller's transaction or savepoint. The pages may only be written at the
+/// end. If there is no room for them then, nothing of it stays either.
+pub fn atomic<T>(conn: &Connection, f: impl FnOnce() -> rusqlite::Result<T>) -> rusqlite::Result<T> {
     conn.execute_batch("SAVEPOINT rno_atomic")?;
-    match f() {
-        Ok(value) => {
-            conn.execute_batch("RELEASE rno_atomic")?;
-            Ok(value)
-        }
+    match f().and_then(|value| conn.execute_batch("RELEASE rno_atomic").map(|()| value)) {
+        Ok(value) => Ok(value),
         Err(e) => {
             let _ = conn.execute_batch("ROLLBACK TO rno_atomic; RELEASE rno_atomic");
             Err(e)

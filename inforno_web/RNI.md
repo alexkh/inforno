@@ -83,8 +83,15 @@ browser and on any domain.
 - A conflict copy stays encrypted. It takes over newer codes first, so a
   stale tab cannot restore an access code changed elsewhere. It doesn't take
   over the other tab's list of saves, because it hasn't got those changes.
-- An encrypted file may be larger than the 64 MiB for plain ones. A Folio of
-  more than 1 GiB is refused. Saving is never refused because of the size.
+- There is no fixed limit for the size, for plain Folios either. From 64 MiB on, a remark
+  beside the download says that some devices or browsers may not open the Folio. Saving is
+  never refused because of the size. In memory, a Folio can have just under 2 GiB, and the
+  browser often has room for less ([section 3.3](../inforno_rni/FORMAT_RNI.md#33-limits)).
+- If a tab ends while it opens a Folio, the next start doesn't open that one by itself. It
+  says that the Folio may be too large for this device, and "Try again" opens it.
+  `static/opening.js` keeps the note about it.
+- If memory runs out, the Folio that is open stays open, and the page says so. If it runs
+  out in the encryption worker, the page starts another worker.
 - This browser remembers which versions it has seen, for each record and each file
   in a folder ([section 6](../inforno_rni/FORMAT_RNI.md#6-what-a-device-remembers) of the
   format). An older or separate version opens with a remark, and nothing is saved in
@@ -154,6 +161,12 @@ name or container, so SQLite never creates plaintext at that path.
   and stay if saving fails. Closing the window waits for the last save. If
   it fails, a dialog offers to retry, Save As or quit without saving.
 - Clear Folio keeps working on the in-memory connection and saves.
+- Save As, Save a Copy and the plain copy are written on a background thread, like autosave,
+  one after the other. Typing goes on, and what is typed during Save As goes into the new
+  file. Locking, opening another Folio and closing the window wait for them. If a copy
+  fails then, the Folio stays open and the app says so.
+- An encrypted Folio is in memory, so it can have just under 2 GiB. If it can't grow any
+  more, a new note stays in its field, with the reason.
 - Save As writes the current state with the same credentials and continues
   there. The old file stays, as last saved. Both have the same container ID,
   like copies made by any other program. If an

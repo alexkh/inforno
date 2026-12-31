@@ -254,7 +254,7 @@ fn plaintext_never_appears_at_an_encrypted_path() {
     assert_eq!(with_extension(&dir.path().join("a.RNI"), "rni"), dir.path().join("a.RNI"));
     // A plain copy is an ordinary Folio.
     let plain = dir.path().join("Plain.rno");
-    write_plain(&plain, &mut folio()).unwrap();
+    store_plain(&plain, &image_of(&mut folio()).unwrap()).unwrap();
     assert_eq!(value(&db::connect_folio_db(&plain).unwrap()), "secret note");
 }
 
@@ -616,7 +616,7 @@ fn a_copy_of_an_encrypted_folio_never_replaces_its_own_source() {
 /// A plain Folio on disk, open as in the app.
 fn plain(dir: &Path) -> (PathBuf, Connection) {
     let path = dir.join("Notes.rno");
-    write_plain(&path, &mut folio()).unwrap();
+    store_plain(&path, &image_of(&mut folio()).unwrap()).unwrap();
     let conn = db::connect_folio_db(&path).unwrap();
     (path, conn)
 }

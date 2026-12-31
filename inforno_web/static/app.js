@@ -40,7 +40,7 @@ window.addEventListener("storage", event => {
 const compact = matchMedia("(max-width: 860px)");
 const menu = byId("menu");
 const panel = byId("menuPanel");
-const movable = ["download", "lock", "protect", "langs", "appearance", "fonts", "privacy", "desktop"].map(byId);
+const movable = ["download", "large", "lock", "protect", "langs", "appearance", "fonts", "privacy", "desktop"].map(byId);
 const homes = movable.map(item => {
     const mark = document.createComment("");
     item.before(mark);

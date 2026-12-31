@@ -6,9 +6,11 @@ use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
 use zeroize::Zeroizing;
 
-/// The largest image that is opened. A browser module has at most 4 GiB, and
-/// this one needs about three times the size of a Folio.
-const MAX_IMAGE: usize = 1 << 30;
+/// The largest image that is opened: no block of memory can be larger here. The worker
+/// needs about three times the size of a Folio, and it is up to the browser how much of
+/// its 4 GiB a module gets. If there isn't enough, this module may end, and the page
+/// starts another one.
+const MAX_IMAGE: usize = isize::MAX as usize;
 
 /// What waits for the page to install its Folio or store its first save.
 enum Pending {

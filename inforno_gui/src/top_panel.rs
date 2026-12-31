@@ -202,6 +202,7 @@ pub fn ui_top_panel(ui: &mut egui::Ui, state: &mut State) {
                         crate::save_folio::dialog(state, FileOp::SaveCopy);
                         ui.close();
                     }
+                    crate::save_folio::size_remark(ui, state);
                 });
 
                 ui.separator();

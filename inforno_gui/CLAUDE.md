@@ -81,6 +81,8 @@ make xwin       # MSVC, through cargo-xwin
 - **`reach.rs`**: which Folios a search looks through (`Reach`), and what it found in each (`FolioSearch`). The open one is searched on its own connection. For the others the app gets an `Errand`, reads them with `Look` and reports with `ChatView::search_answer`. A result in another Folio is left for the app (`take_clicked`), which opens it between `carry_searches` and `go_on`. Never say which Folio was skipped, and never take along what was found in an encrypted one
 - **`score.rs`**, **`search_highlight.rs`**, **`split_button.rs`**
 
+**`inforno_folio/src/image.rs`**: a whole Folio as bytes, for everything that is in memory. Rust ends the program if an ordinary copy (`to_vec`) gets no memory, and the text with it. So use `borrow`, which lends the image without a copy, or `encode`, which returns an error. `is_memory` recognizes it, and `view::why` puts it into words. SQLite holds at most `MAX_SIZE` in memory
+
 Neither crate may depend on Realms, FUSE, vaultorno, tokio, ollama-rs or openrouter-rs.
 
 `inforno_core/src` (no egui in it; re-exports `inforno_folio`'s types, `db` and `parsing`):
@@ -144,7 +146,7 @@ Neither crate may depend on Realms, FUSE, vaultorno, tokio, ollama-rs or openrou
 
 **Windows**: `key_manager.rs`, `model_preset_editor.rs`, `talker_config.rs`, `realm_config.rs`, `workflow_editor.rs` (ComfyUI workflows), `folio_convert.rs`, `security_report.rs`
 
-**`protect.rs`**: encrypted Folios. `State::protection` is `Some` while an `.rni` is unlocked; its connection is in memory, so nothing reaches the file until `tick` (at the end of each frame) or `flush` saves it. `State::reload` flushes first. Opening an encrypted candidate from the Folio menu keeps the current State until validation and a second flush succeed. Explicit Lock still reloads into a blank locked State; `State::unlocked` builds a State around an unlocked connection
+**`protect.rs`**: encrypted Folios. `State::protection` is `Some` while an `.rni` is unlocked; its connection is in memory, so nothing reaches the file until `tick` (at the end of each frame) or `flush` saves it. `State::reload` flushes first. Opening an encrypted candidate from the Folio menu keeps the current State until validation and a second flush succeed. Explicit Lock still reloads into a blank locked State; `State::unlocked` builds a State around an unlocked connection. Whatever writes the file is a `Work`, one at a time on a thread (`begin`, `collect`): autosave, Save As, Save a Copy and the plain copy. The last three wait in `asked`. Never lock `Protection::folio` on the UI thread while a job runs: `path` and `identity` have copies. Before anything replaces the State, `flush` waits for all of it, and returns an error if a copy that was asked for failed
 
 **`device_unlock.rs`**: one-click unlock as the unlock dialog and the Folio menu show it (see One-Click Unlock)
 
@@ -235,6 +237,7 @@ Neither crate may depend on Realms, FUSE, vaultorno, tokio, ollama-rs or openrou
 - **Open Folio** (`FileOp::Open`): Load existing `.rno` file
 - **Save As** (`FileOp::SaveAs`): save to a new file and continue there
 - **Save Copy** (`FileOp::SaveCopy`): save a copy and stay in this Folio
+- `size_remark` says beside them that some devices may not open a large Folio (`image::LARGE`)
 - Neither changes, moves or removes the old file (`save_folio.rs`). `protected::copy_plain` copies a plain Folio from disk to disk on a thread, through a temporary file beside the new one. Never `fs::rename` (it fails between drives) or `fs::copy` (it empties a file that is copied onto itself)
 - `watch.rs`: shows what another window wrote to the same plain Folio (`db::watch::Watch`, `ChatView::reload_changed`, which keeps unsaved text), and a banner when the file was replaced, moved or deleted
 - `folios_panel.rs`: the tab "Folios" of the side panel. The folders and recent Folios are in `<data_dir>/folio_list.json` (`db::shelf`), not in eframe's storage, which two windows overwrite. It only lists names: never open a Folio for it, and never mark encrypted ones

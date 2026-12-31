@@ -73,7 +73,7 @@ nav section { left: 0; right: auto; top: 41px; width: 340px; max-height: calc(10
 #older { padding: 8px 16px; background: var(--surface); border-bottom: 1px solid var(--line); line-height: 1.5 }
 #older button { margin-left: 6px; border: 1px solid var(--edge); color: var(--link) }
 .folios #older { margin-left: 300px }
-.folios #locked { left: 300px }
+.folios :is(#locked, #halted) { left: 300px }
 #openers { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 18px }
 #library p { color: var(--muted); font-size: 12px; margin: 6px 0 }
 #library h3 { margin: 0; font-size: 14px }
@@ -91,6 +91,8 @@ nav section { left: 0; right: auto; top: 41px; width: 340px; max-height: calc(10
 #new { display: flex; gap: 6px; margin: 0 0 4px }
 #name { min-width: 0; flex: 1; border-radius: 5px; border: 1px solid var(--edge); padding: 9px; font: inherit }
 #download, #copy, #new button { background: var(--primary); padding: 7px 12px; color: var(--on-primary); white-space: nowrap }
+#large { max-width: 210px; line-height: 1.3; text-align: right; color: var(--muted) }
+#menuPanel > #large { max-width: none; padding: 0 18px 12px; text-align: left; border: 0 }
 #download:hover, #copy:hover, #new button:hover { background: var(--primary-hover) }
 #current { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 28vw }
 #status { margin-right: auto; font-size: 13px; color: var(--muted) }
@@ -102,6 +104,7 @@ nav section { left: 0; right: auto; top: 41px; width: 340px; max-height: calc(10
 .entry[aria-current] small { color: var(--text) }
 nav p { margin-bottom: 0 }
 #error { position: fixed; top: 115px; left: 50%; transform: translateX(-50%); z-index: 12; border-radius: 7px; background: var(--error-bg); color: var(--error); padding: 12px; box-shadow: 0 3px 10px #0002 }
+#error[data-calm=true] { background: var(--surface); color: var(--text); box-shadow: 0 5px 25px #00000033 }
 #error button { margin-left: 10px; border: 1px solid }
 #badge { color: var(--link); font-size: 13px; font-weight: 600; white-space: nowrap }
 #lock { color: var(--text); font-weight: 600; background: var(--button); padding: 7px 13px }
@@ -113,10 +116,9 @@ nav p { margin-bottom: 0 }
 .entry-row { display: flex; align-items: stretch; gap: 4px }
 .entry-row .entry { flex: 1 }
 .drop { color: var(--error); font-size: 12px }
-#locked { position: fixed; inset: var(--bars) 0 0; z-index: 5; display: grid; place-content: center; justify-items: center; gap: 4px; background: var(--panel); text-align: center }
-#locked[hidden] { display: none }
-#locked h2 { margin: 0 }
-#locked p { margin: 4px 0; color: var(--muted); overflow-wrap: anywhere; max-width: 80vw }
+#locked, #halted { position: fixed; inset: var(--bars) 0 0; z-index: 5; display: grid; place-content: center; justify-items: center; gap: 4px; background: var(--panel); text-align: center }
+:is(#locked, #halted) h2 { margin: 0 }
+:is(#locked, #halted) p { margin: 4px 0; color: var(--muted); overflow-wrap: anywhere; max-width: 80vw }
 .primary { background: var(--primary); color: var(--on-primary); padding: 8px 14px; margin-top: 8px }
 .primary:hover { background: var(--primary-hover) }
 dialog { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 22px 24px; width: min(560px, 94vw); color: var(--text); box-shadow: 0 8px 40px #00000055; line-height: 1.5 }
@@ -178,5 +180,5 @@ dialog button:not(.primary):hover, .drop:hover, .more:hover, .wide:hover, .link:
     #library { width: auto; right: 0; border-right: 0 }
     .folios canvas { width: 100vw; margin-left: 0 }
     .folios #older { margin-left: 0 }
-    .folios #locked { left: 0 }
+    .folios :is(#locked, #halted) { left: 0 }
 }

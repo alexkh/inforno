@@ -3,7 +3,7 @@
 Alex has approved this design. The codec in this folder is complete (stage B). It
 creates, opens and saves every container described here, changes its members, and
 compares a file with what a device remembers. An independent reader in Python agrees
-with it. Desktop and Web open and save containers with one member (stage C).
+with it. Desktop and Web open and save containers with one member (stage C, complete).
 [RNI.md](../inforno_web/RNI.md) says how both apps behave. Someone outside
 the project reviews the format before RC1, and that may still change details.
 
@@ -239,28 +239,51 @@ everything before the signature. Each entry:
 | Active members | 256 | 64 |
 | Access block | 1 MiB | – |
 | Records in the saves block | 512 | 512 |
-| Contents | 64-bit length | No fixed limit. For the Web, see below |
+| Contents | 64-bit length | No fixed limit. In memory just under 2 GiB, see below |
 
 The access block has 653 bytes for one person, 4.2 KiB for 10 members and 26 KiB
 for 64, with short nicknames. That is about 0.4 KiB per member.
 
-**On the Web,** a Folio is in memory several times: in the app, in the encryption
-worker and on the way between them. The worker alone needs about 3 times its size,
-and the whole tab reached 9 to 10 times in the measurement of section 4. Chromium on a
-computer managed 512 MiB. A phone may end the tab much earlier, and every phone is
-different. So there is **no fixed limit.** Instead, for plain Folios too:
+**In memory.** A plain `.rno` on the Desktop is never in memory as a whole. Every other open
+Folio is: encrypted ones, and all of them on the Web. There, SQLite keeps the Folio in one
+block of memory, and never asks for one larger than 2,147,483,391 bytes. So such a Folio
+can have **just under 2 GiB**, which is the only bound that Inforno can't lift. (SQLite's
+own limit for this is 1 GiB. Inforno raises it.) A larger Folio can't be opened or encrypted. A note
+that no longer fits stays in its field, and the app says why.
 
-- Inforno tries to open every Folio. The only bound is technical: a browser module can
-  use at most 4 GiB. So the Web gives the codec 1 GiB as the largest image.
+**On the Web,** a Folio is in memory several times: in the app, in the encryption
+worker and on the way between them. The whole tab needs about 3 to 5 times the size of a
+plain Folio, and 6 to 10 times that of an encrypted one. Chromium on a computer with 8 GiB
+managed 800 MiB of a plain Folio and 512 MiB of an encrypted one. A phone may end the tab
+much earlier, and every phone is different. So there is **no fixed limit.** Instead, for
+plain Folios too:
+
+- Inforno tries to open every Folio. A browser module can use at most 4 GiB, and a
+  browser may give it less.
+- From 64 MiB on, a short remark says that some devices or browsers may not open the
+  Folio. It stands beside the buttons that make a file for elsewhere, also on the
+  Desktop, and nothing asks for a confirmation.
 - **A phone often doesn't report that memory ran out. It just ends the tab.** So before
   Inforno opens a Folio, it stores a note about that in the browser, and removes it once
-  the Folio is open. If the note is still there at the next start, Inforno doesn't open
-  this Folio by itself, because that could end the tab every time. It says that the Folio
-  may be too large for this device, with a button to try again. A note of another tab that
-  is still opening its Folio doesn't count.
+  the Folio is open, or can't be opened for an ordinary reason such as a wrong code. The
+  note comes before the Folio is read, which is the first large step, also for an
+  encrypted one that only shows the locked screen.
+- If the note is still there at the next start, Inforno doesn't open this Folio by itself,
+  because that could end the tab every time. It says that the Folio may be too large for
+  this device, with a button to try again. If it was another Folio than the last one,
+  Inforno says so once and starts as always.
+- A note of another tab that is still opening its Folio doesn't count. Each tab holds a
+  lock for that, which the browser frees when the tab ends. Without such locks, every note
+  counts: one click too many is better than a tab that ends every time.
+- The note has only the key of a record that the browser has anyway. If there is no
+  record yet, it doesn't say which file it was.
 - Saving is never refused because a Folio has grown. If the browser reports that memory
   ran out, the text stays open and the app says so.
-- A Folio can still grow until saving ends the tab. Autosave keeps that loss small.
+- A Folio can still grow until saving ends the tab. Autosave keeps that loss small. It
+  waits longer after a slow save, up to half a minute, but not when someone leaves the page.
+- The browser's storage has bounds of its own. In a private window, for example, Chromium
+  took 400 MiB, but not 512. If it refuses, the app says that the Folio is only in memory,
+  and to download it.
 
 ### 3.4 Saves block
 
@@ -963,8 +986,8 @@ alone and shares no code with the crate.
   and new keys. (4) An independent reader in Python, and measurements in the browser.
 - **C. Desktop and Web open and save** `.rni` with one member. (1) Both apps switch, and
   `inforno_rne` is deleted (done). (2) The new record of saved codes, at the end of
-  section 6 (done). (3) What a device remembers, and going on with a newer file (done). (4) The Web's limit
-  of 64 MiB goes for plain Folios too, and the note of 3.3 comes.
+  section 6 (done). (3) What a device remembers, and going on with a newer file (done). (4) No
+  size limit on the Web, and the note of 3.3 (done).
 - **D. Members.**
 - **Outside review,** before RC1.
 - Later: collections, secrets, history, `autorno`.
@@ -992,7 +1015,8 @@ alone and shares no code with the crate.
 12. After new keys, the list of saves starts from zero (5.4).
 13. Lists that the owner changed on two devices are combined in stage D, not by the codec
     (5.5).
-14. No fixed limit for the size of a Folio, on the Web either (3.3).
+14. No fixed limit for the size of a Folio, on the Web either. A remark says that some
+    devices may not open a large one (3.3).
 15. The one who manages members is called the owner, in the nickname too. Nicknames
     follow the convention for file names (3.2).
 16. Saved codes have one entry for each container ID and locator, not only for each

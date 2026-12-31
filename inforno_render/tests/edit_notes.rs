@@ -4,6 +4,7 @@
 use egui::{Context, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, vec2};
 
 use inforno_folio::db::{add_msg, mk_chat, mk_msg, open_scratch_folio};
+use inforno_folio::image;
 use inforno_folio::types::{Chat, ChatMsg, MsgRole};
 use inforno_render::host::ChatHost;
 use inforno_render::view::ChatView;
@@ -34,6 +35,7 @@ struct App {
     host: Plain,
     note: i64,
     time: f64,
+    height: f32,
     shapes: Vec<egui::epaint::ClippedShape>,
 }
 
@@ -54,7 +56,7 @@ impl App {
         .unwrap();
         let (view, error) = ChatView::new(conn);
         assert_eq!(error, None);
-        let mut app = Self { ctx: Context::default(), view, host: Plain::default(), note: note.id, time: 0.0, shapes: vec![] };
+        let mut app = Self { ctx: Context::default(), view, host: Plain::default(), note: note.id, time: 0.0, height: 900.0, shapes: vec![] };
         app.settle();
         app
     }
@@ -62,7 +64,7 @@ impl App {
     fn frame(&mut self, events: Vec<Event>) {
         self.time += 0.1;
         let input = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 900.0))),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, self.height))),
             time: Some(self.time),
             focused: true,
             events,
@@ -369,4 +371,46 @@ fn a_note_starts_with_what_is_typed_wherever_the_empty_field_was_clicked() {
             .query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
         assert_eq!((notes.len(), notes.last().unwrap().as_str()), (i + 2, "new"), "clicked {below} px lower");
     }
+}
+
+/// SQLite can refuse to write, because a Folio in memory can't grow any more or memory
+/// ran out. What was typed must not disappear.
+#[test]
+fn a_note_that_does_not_fit_stays_in_its_field() {
+    let mut app = App::new();
+    let limit = |app: &App, size: i64| {
+        app.view.db_conn.file_control(Some("main"), rusqlite::FileControl::SizeLimit(&mut { size })).unwrap();
+    };
+    app.view = ChatView::new(image::snapshot(&mut app.view.db_conn).unwrap()).0;
+    app.settle();
+    let chat = app.view.active_chat_id.unwrap();
+    app.height = 4000.0;
+    limit(&app, 0); // which means as large as it is now
+    let typed = "A long note. ".repeat(800);
+    app.click("Click to add a note or executable script...");
+    app.type_text(&typed);
+    app.key(Key::S, Modifiers::COMMAND);
+    assert_eq!(app.view.open_chats[&chat].draft_note, typed);
+    let errors = std::mem::take(&mut app.host.errors);
+    assert!(!errors.is_empty() && errors.iter().all(|e| e == "Couldn't save the note: Held in memory, it can't grow beyond 2 GiB."), "{errors:?}");
+    let notes = |app: &App| app.view.db_conn.query_row("select count(*) from rno_msg", [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(notes(&app), 1, "nothing of it is left behind");
+    assert!(app.view.db_conn.is_autocommit());
+    // The one that is there already
+    app.click("📝 Edit");
+    app.type_text(&typed);
+    app.key(Key::S, Modifiers::COMMAND);
+    assert!(app.msg().is_unsaved && app.msg().source().contains(&typed));
+    assert!(!std::mem::take(&mut app.host.errors).is_empty());
+
+    limit(&app, image::MAX_SIZE);
+    app.click("📝 Edit");
+    app.key(Key::S, Modifiers::COMMAND);
+    assert!(app.stored().contains(&typed) && !app.msg().is_unsaved);
+    let draft = std::mem::take(&mut app.view.open_chats.get_mut(&chat).unwrap().draft_note);
+    app.settle();
+    app.click("Click to add a note or executable script...");
+    app.type_text(&draft);
+    app.key(Key::S, Modifiers::COMMAND);
+    assert_eq!((notes(&app), app.host.errors.len()), (2, 0));
 }

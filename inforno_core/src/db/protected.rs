@@ -11,7 +11,8 @@ use std::{
     sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use inforno_folio::image::{self, OpenError};
+use inforno_folio::image;
+pub use inforno_folio::image::{LARGE, OpenError, is_memory};
 use inforno_rni::{Change, Compared, Kind, Prepared, Seen, Session, credential, inspect};
 pub use inforno_rni::{Error as RniError, Locator, Older};
 use rusqlite::{Connection, OpenFlags, backup::{Backup, StepResult}};
@@ -299,11 +300,10 @@ fn sweep(path: &Path) {
     }
 }
 
-/// A plain `.rno` copy of an open Folio, written atomically. Only on request.
-pub fn write_plain(path: &Path, conn: &mut Connection) -> Result<()> {
-    let image = Zeroizing::new(image::encode(conn)?);
-    atomic_write(path, &image)?;
-    Ok(())
+/// A plain `.rno` copy of an open Folio, from its [`image_of`], written atomically. Only
+/// on request.
+pub fn store_plain(path: &Path, image: &[u8]) -> Result<()> {
+    Ok(atomic_write(path, image)?)
 }
 
 /// How long another program may keep a plain Folio locked while it is copied.

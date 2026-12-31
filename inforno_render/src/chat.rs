@@ -13,7 +13,7 @@ use rust_i18n::t;
 use inforno_folio::types::{Chat, ChatMsg, MsgRole};
 
 use crate::host::ChatHost;
-use crate::view::ChatView;
+use crate::view::{ChatView, why};
 
 mod cell;
 pub mod content;
@@ -480,7 +480,7 @@ fn apply_actions(
             let mut note = ChatMsg { msg_role: MsgRole::Cell, ..Default::default() };
             let talker_ids: Vec<i64> = chat.talkers.iter().map(|t| t.id).collect();
             if let Err(e) = inforno_folio::db::mk_msg(&view.db_conn, &mut note) {
-                host.error(format!("Couldn't insert the note: {}", e));
+                host.error(format!("Couldn't insert the note: {}", why(&view.db_conn, &e)));
                 continue;
             }
             let inserted = inforno_folio::db::insert_msg_after(&view.db_conn, chat_id, after, note.id, &talker_ids)
@@ -493,7 +493,7 @@ fn apply_actions(
                 Err(e) => {
                     // The note is in no chat: it goes.
                     let _ = inforno_folio::db::remove_msg(&view.db_conn, chat_id, note.id);
-                    host.error(format!("Couldn't insert the note: {}", e));
+                    host.error(format!("Couldn't insert the note: {}", why(&view.db_conn, &e)));
                 }
             }
         }
@@ -513,7 +513,7 @@ fn apply_actions(
                         m.is_unsaved = false;
                     }
                 }
-                Err(e) => host.error(format!("Couldn't save the note: {}", e)),
+                Err(e) => host.error(format!("Couldn't save the note: {}", why(&view.db_conn, &e))),
             }
         }
 

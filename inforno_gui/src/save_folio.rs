@@ -57,6 +57,16 @@ pub fn dialog(state: &mut State, op: FileOp) {
     state.file_dialog.save_file();
 }
 
+/// Beside the buttons that make a file for elsewhere: how large it is, once that
+/// matters. A phone, for example, may have no memory for it.
+pub fn size_remark(ui: &mut egui::Ui, state: &State) {
+    let size: i64 = state.view.db_conn.query_row(
+        "SELECT page_count * page_size FROM pragma_page_count, pragma_page_size", [], |r| r.get(0)).unwrap_or(0);
+    if size >= protected::LARGE as i64 {
+        ui.small(t!("folio_large", size = size >> 20));
+    }
+}
+
 /// The open Folio's own name. The Home Folio has none, so it's named after
 /// the chat in front, unless that would say what is in a `secret` Folio.
 fn suggested(state: &State, secret: bool) -> String {

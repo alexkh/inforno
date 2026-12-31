@@ -73,6 +73,7 @@
       <p data-ru="Шифрование защищает фолио, когда файл находится в другом месте: в облаке, в резервной копии, на потерянном диске. Оно не защищает от программ и администраторов, которые управляют этим компьютером, пока фолио открыт.">Encryption protects a Folio when the file is somewhere else: in the cloud, in a backup, on a lost drive. It doesn't protect it from programs or administrators that control this computer while the Folio is open.</p>
     </section>
   </details>
+  <small id="large" hidden></small>
   <button id="download">↓ Download .rno</button>
 </nav>
 <aside id="library" hidden>
@@ -101,6 +102,12 @@
   <p id="onlyHere" class="note" data-ru="Эта копия хранится в браузере. Держите скачанный файл .rni ещё и в другом месте.">This copy lives in this browser. Keep a downloaded .rni file elsewhere too.</p>
   <button id="unlock" class="primary" data-ru="Разблокировать…">Unlock…</button>
   <button id="unlockRemembered" class="primary" hidden data-ru="Разблокировать на этом устройстве">Unlock on this device</button>
+</div>
+<div id="halted" hidden>
+  <h2 data-ru="Этот фолио не открыт">This Folio isn't open</h2>
+  <p id="haltedName"></p>
+  <p data-ru="В прошлый раз он не успел открыться. Возможно, он слишком велик для этого устройства. С ним ничего не случилось, и он остаётся в списке.">It didn't finish opening here last time. It may be too large for this device. Nothing happened to it, and it stays in the list.</p>
+  <button id="tryAgain" class="primary" data-ru="Попробовать ещё раз">Try again</button>
 </div>
 <div id="older" role="status" hidden><span id="olderWhat"></span> <button id="continueOlder" data-ru="Продолжить с этой версии">Continue from this version</button></div>
 <canvas id="app" inert></canvas>

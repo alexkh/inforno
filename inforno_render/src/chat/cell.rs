@@ -505,7 +505,9 @@ pub(super) fn commit_draft(
         };
 
         // mk_chat() saves its talkers, Omnis (talker 0) included
-        if let Ok(()) = inforno_folio::db::mk_chat(&view.db_conn, &mut new_chat) {
+        if let Err(e) = inforno_folio::db::mk_chat(&view.db_conn, &mut new_chat) {
+            return keep_draft(view, host, chat_id, draft_content, &e);
+        } else {
             actual_chat_id = new_chat.id;
             view.open_chats.insert(actual_chat_id, new_chat);
             view.active_chat_id = Some(actual_chat_id);
@@ -523,25 +525,31 @@ pub(super) fn commit_draft(
     let mut new_msg = ChatMsg {
         id: 0,
         msg_role: MsgRole::Cell,
-        content: draft_content,
+        content: draft_content.clone(),
         ..Default::default()
     };
 
-    if let Ok(()) = inforno_folio::db::mk_msg(&view.db_conn, &mut new_msg) {
-        let new_id = new_msg.id;
-        if let Some(target_chat) = view.open_chats.get_mut(&actual_chat_id) {
-            let talker_ids: Vec<i64> = target_chat.talkers.iter().map(|t| t.id).collect();
-            match inforno_folio::db::add_msg(&view.db_conn, actual_chat_id, new_id, &talker_ids) {
-                Ok(_) => {
-                    target_chat.msg_pool.insert(new_id, new_msg);
-                    for talker in target_chat.talkers.iter_mut() {
-                        talker.msg_ids.push(new_id);
-                    }
-                }
-                Err(e) => {
-                    host.error(format!("Couldn't save the note: {}", e));
-                }
+    let Some(target_chat) = view.open_chats.get_mut(&actual_chat_id) else { return };
+    let talker_ids: Vec<i64> = target_chat.talkers.iter().map(|t| t.id).collect();
+    let saved = inforno_folio::db::atomic(&view.db_conn, || {
+        inforno_folio::db::mk_msg(&view.db_conn, &mut new_msg)?;
+        inforno_folio::db::add_msg(&view.db_conn, actual_chat_id, new_msg.id, &talker_ids)
+    });
+    match saved {
+        Ok(_) => {
+            for talker in target_chat.talkers.iter_mut() {
+                talker.msg_ids.push(new_msg.id);
             }
+            target_chat.msg_pool.insert(new_msg.id, new_msg);
         }
+        Err(e) => keep_draft(view, host, actual_chat_id, draft_content, &e),
+    }
+}
+
+/// A note that can't be saved stays in the field where it was typed.
+fn keep_draft(view: &mut ChatView, host: &mut dyn ChatHost, chat_id: i64, draft: String, e: &rusqlite::Error) {
+    host.error(format!("Couldn't save the note: {}", view.why(e)));
+    if let Some(chat) = view.open_chats.get_mut(&chat_id) {
+        chat.draft_note = draft;
     }
 }

@@ -126,6 +126,8 @@ pub struct Reach {
     pub listing: bool,
     /// Every Folio that can be chosen, in the order of the app's list.
     pub listed: Option<Vec<Place>>,
+    /// Those of them that are large for a browser. The Web fills this in.
+    pub large: Vec<PathBuf>,
     /// Empty for the open Folio, whichever that is.
     pub(crate) chosen: Vec<Place>,
     errands: VecDeque<Errand>,
@@ -147,6 +149,10 @@ impl Reach {
 
     pub(crate) fn is_chosen(&self, key: &Path) -> bool {
         if self.chosen.is_empty() { key == self.here.key } else { self.chosen.iter().any(|p| p.key == key) }
+    }
+
+    pub(crate) fn has_large(&self) -> bool {
+        self.chosen.iter().any(|p| p.key != self.here.key && self.large.contains(&p.key))
     }
 
     /// Ticks or unticks these. With none left, it's the open Folio again.

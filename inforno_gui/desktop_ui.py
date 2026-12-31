@@ -425,6 +425,74 @@ def save_as():
     assert app.wait(timeout=15) == 0
 
 
+def copies():
+    """Copies of a large encrypted Folio, which take a while. Someone goes on typing,
+    locks and closes the window before they are done, and nothing is lost."""
+    # In the Folio menu. The remark that this Folio is large moves what is below it.
+    as_, copy, locks, plain = 147, 170, 219, 311
+    away = (500, 545)
+
+    def ask(entry, name):
+        click(60, 35)
+        click(110, entry)
+        if entry == plain:
+            shot("c0-plain")
+            click(331, 365)  # Choose where to save…
+        time.sleep(0.8)
+        x("key", "ctrl+a")
+        x("type", "--delay", 20, name)
+        time.sleep(0.3)
+        click(616, 387)
+
+    def write(text, y):
+        click(400, y)
+        x("type", "--delay", 20, text)
+        time.sleep(0.2)
+        click(*away)
+
+    def there(name):
+        return folio.with_name(name).exists()
+
+    enter(code)
+    time.sleep(4)
+    note("One", 513)
+    old = folio.read_bytes()
+    ask(as_, "next.rni")
+    write("Two", 171)
+    assert not there("next.rni"), "the copy was done before anyone could type"
+    shot("c1-typed-meanwhile")
+    time.sleep(12)
+    assert folio.read_bytes() == old, "the old file was changed"
+    shot("c2-next")
+    # With what was typed meanwhile, although nothing was changed since.
+    folio.with_name("then.rni").write_bytes(folio.with_name("next.rni").read_bytes())
+    # Not saved yet, so it goes into the open file first. Lock waits for both.
+    write("Three", 249)
+    ask(copy, "copy.rni")
+    assert not there("copy.rni")
+    click(60, 35)
+    click(77, locks)
+    time.sleep(12)
+    assert there("copy.rni")
+    shot("c3-locked")
+    enter(code)
+    time.sleep(4)
+    # Two at once
+    write("Four", 327)
+    ask(plain, "plain.rno")
+    ask(as_, "last.rni")
+    assert not there("last.rni")
+    time.sleep(15)
+    shot("c4-last")
+    click(195, 350)  # OK, below the remark that the plain copy is saved
+    shot("c5-ok")
+    # Everything is saved, and the window closes while a copy is written.
+    ask(copy, "final.rni")
+    x("key", "alt+F4")
+    assert not there("final.rni")
+    assert app.wait(timeout=60) == 0
+
+
 def two_windows():
     """Two windows on one plain Folio, then a file that a sync replaces."""
     global app
@@ -667,7 +735,7 @@ def folio_search():
 
 assert x("getdisplaygeometry") == "800 600", "use a dedicated 800x600 Xvfb display"
 steps = {"one-click": one_click, "new-keys": new_keys, "saved-list": saved_list,
-         "chat-tree": chat_tree, "save-as": save_as, "two-windows": two_windows, "folios": folios,
+         "chat-tree": chat_tree, "save-as": save_as, "copies": copies, "two-windows": two_windows, "folios": folios,
          "folio-search": folio_search, "versions": versions}.get(sys.argv[2])
 if steps:
     with launch(home, sys.argv[3] if sys.argv[2] == "save-as" else folio.parent) as app:

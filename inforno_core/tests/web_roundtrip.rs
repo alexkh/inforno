@@ -89,6 +89,18 @@ fn preserves_desktop_folio() {
     roundtrip(false);
 }
 
+/// In JavaScript, a second entry of the same name silently hides the first.
+#[test]
+fn web_messages_have_their_own_names() {
+    let script = include_str!("../../inforno_web/static/folios.js");
+    let (_, rest) = script.split_once("\nconst messages = {\n").unwrap();
+    let (list, _) = rest.split_once("\n};").unwrap();
+    let names: Vec<&str> = list.lines().map(|line| line.split_once(": [").expect(line).0.trim()).collect();
+    assert!(names.len() > 40, "{names:?}");
+    let twice: Vec<_> = names.iter().enumerate().filter(|(i, name)| names[..*i].contains(name)).collect();
+    assert!(twice.is_empty(), "there twice: {twice:?}");
+}
+
 #[test]
 #[ignore = "requires the web release build, Python Playwright and a browser"]
 fn browser_desktop_folio() {
@@ -195,6 +207,35 @@ fn browser_folders() {
     let (written, _) = Protected::open(&path("from_browser.rni"), &code).unwrap();
     assert_eq!(rows(&written, "SELECT content FROM rno_msg ORDER BY id"),
                ["First", "Hidden"].map(|text| vec![Value::Text(text.into())]));
+}
+
+/// Folios for `opening_test.py`. The large ones are made here and never kept.
+#[test]
+#[ignore = "requires the web release build, Python Playwright and Chromium"]
+fn browser_opening() {
+    use db::protected::{self, Protected};
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    let conn = db::connect_folio_db(&path("Notes.rno")).unwrap();
+    let mut chat = Chat { title: "Notes".into(), ..Default::default() };
+    db::mk_chat(&conn, &mut chat).unwrap();
+    let mut cell = ChatMsg { msg_role: MsgRole::Cell, content: "First".into(), ..Default::default() };
+    db::mk_msg(&conn, &mut cell).unwrap();
+    db::add_msg(&conn, chat.id, cell.id, &[chat.talkers[0].id]).unwrap();
+    conn.close().unwrap();
+    fs::copy(path("Notes.rno"), path("Large.rno")).unwrap();
+    let mut large = db::connect_folio_db(&path("Large.rno")).unwrap();
+    large.execute_batch("CREATE TABLE noise(x);
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 66)
+        INSERT INTO noise SELECT randomblob(1048576) FROM n;").unwrap();
+    let pending = protected::new_credentials().unwrap();
+    fs::write(path("code.txt"), &**pending.secrets.code.as_ref().unwrap()).unwrap();
+    Protected::create(&path("Large.rni"), pending, &mut protected::memory_copy(&mut large).unwrap()).unwrap();
+    drop(large);
+    // `folder_test.py`, whose helpers it uses, reads this one.
+    fs::copy(path("Large.rni"), path("Secret.rni")).unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../inforno_web/opening_test.py");
+    assert!(std::process::Command::new("python3").arg(script).arg(dir.path()).status().unwrap().success());
 }
 
 /// Folios for `folio_search_test.py`, with a needle in each. The names of the

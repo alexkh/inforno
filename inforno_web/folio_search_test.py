@@ -44,7 +44,7 @@ def search(page, text="needle"):
 
 
 def everywhere(page):
-    click(page, MENU)
+    click(page, MENU, 1500)  # the list takes about half a second
     click(page, ALL)
     click(page, (900, 700))
 
@@ -82,7 +82,7 @@ def wide(context, url):
     search(page)
     shot(page, "01-this-folio")
     assert marks(page) == 1
-    click(page, MENU)
+    click(page, MENU, 1500)
     shot(page, "02-menu")
     click(page, ALL)
     shot(page, "03-all")
@@ -187,6 +187,7 @@ def phone(browser, url):
     page.click("#chatsTab")
     page.wait_for_timeout(500)
     tap(287, 167)
+    page.wait_for_timeout(1000)
     shot(page, "20-phone-menu")
     tap(48, 221)  # «Все»
     shot(page, "21-phone-all")

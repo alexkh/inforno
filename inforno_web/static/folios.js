@@ -1,8 +1,9 @@
 import {
-    openStore, list, load, select, write, visit, remove, recall, keep, forget,
+    openStore, list, row as storedRow, load, select, write, visit, remove, recall, keep, forget,
     rename, placed, drop, folders as storedFolders, addFolder, removeFolder, versions, saw,
 } from "./storage.js";
 import * as files from "./folders.js";
+import * as opening from "./opening.js";
 import * as rni from "./rni.js";
 
 const el = id => document.getElementById(id);
@@ -17,11 +18,15 @@ const messages = {
     snapshot: ["Could not create a copy. Your notes are still open.", "Не удалось создать копию. Заметки остались открыты."],
     missing: ["Browser copy missing. Your current Folio is unchanged.", "Копия в браузере не найдена. Текущий фолио не изменён."],
     notFolio: ["This file is not an Inforno Folio.", "Это не файл фолио Inforno."],
-    older: ["Older Folio. Convert it with the desktop app first.", "Старый формат. Сначала преобразуйте его в настольной версии."],
+    oldFormat: ["Older Folio. Convert it with the desktop app first.", "Старый формат. Сначала преобразуйте его в настольной версии."],
     newer: ["This Folio needs a newer version of Inforno.", "Для этого фолио нужна более новая версия Inforno."],
     unsupported: ["Unsupported database objects or journal format. Open it on desktop.", "Неподдерживаемые объекты базы или журнал. Откройте файл на компьютере."],
     damaged: ["The Folio is damaged or incomplete.", "Фолио повреждён или неполон."],
-    size: ["The browser import limit is 64 MiB.", "Ограничение на импорт в браузере — 64 МиБ."],
+    tooLarge: ["There isn't enough memory on this device for this Folio. Nothing was changed.", "На этом устройстве не хватает памяти для этого фолио. Ничего не изменилось."],
+    memory: ["This device ran out of memory. Your notes are still open.", "Устройству не хватило памяти. Заметки остались открыты."],
+    ended: ["Inforno stopped, probably because memory ran out. Reload the page.", "Inforno остановился. Вероятно, не хватило памяти. Перезагрузите страницу."],
+    notOpen: ["Not open", "Не открыт"],
+    unfinished: ["A Folio didn't finish opening here last time. It may be too large for this device.", "В прошлый раз один фолио не успел открыться. Возможно, он слишком велик для этого устройства."],
     read: ["Could not read this file.", "Не удалось прочитать файл."],
     busy: ["Editor busy. Please try again.", "Редактор занят. Повторите попытку."],
     wrongCode: ["Wrong code, or you are no longer a member of this Folio.", "Неверный код, или у вас больше нет доступа к этому фолио."],
@@ -70,12 +75,34 @@ const placeId = (folder, file) => `place:${folder}/${file}`;
 // The files with changes in this browser that aren't in the file yet
 const waitingIn = (folder, rows) => rows.filter(item => item.place?.folder === folder.id && item.place.pending).map(item => item.place.file);
 const stem = file => file.replace(/\.rn[oi]$/i, "");
-const LIMIT = 64 * 1024 * 1024;
+// From this size on, a remark says that some devices may not open it. As `LARGE` in
+// inforno_folio/src/image.rs.
+const LARGE = 64 * 1024 * 1024;
+const mebibytes = size => (size / 1048576).toFixed(0);
+// Memory that ran out in the page itself. A trap ends the whole module instead.
+const reasonOf = error => error instanceof WebAssembly.RuntimeError ? "ended" : error instanceof RangeError ? "memory" : error;
 // The locators of an encrypted file are within its first bytes.
 const HEAD = 64 + 1024 * 1024;
 // The container ID in a state that the encryption module gives out.
 const container = state => Array.from(state.slice(1, 17), byte => byte.toString(16).padStart(2, "0")).join("");
 const small = matchMedia("(max-width: 599px)");
+
+// Autosave waits for a short break in typing. A save copies the whole Folio, on the only
+// thread there is, so after a slow one it rests for about five times as long.
+function pacing() {
+    let took = 0, ended = 0;
+    return {
+        begin: () => performance.now(),
+        end(begun, more = false) {
+            ended = performance.now();
+            took = ended - begun + (more ? took : 0);
+        },
+        pause() {
+            const rest = took < 250 ? 0 : Math.min(5 * took, 30000);
+            return Math.max(450, ended + rest - performance.now());
+        },
+    };
+}
 
 // Other tabs can see which Folios are open, so that none drops the browser's
 // copy of a Folio that another one is using.
@@ -109,6 +136,11 @@ export async function startFolios(app, t, shown) {
     let generation = 0, downloaded = -1;
     // An encrypted record is selected but not decrypted. Nothing is saved.
     let locked = false;
+    // The last Folio isn't opened by itself, because a tab ended while it was opened.
+    // Then this is also locked, and not even its bytes are read.
+    let halted = false;
+    // How large the open Folio was when it was last opened or saved
+    let size = 0;
     // What this device remembers for it: nothing, something that "fits" the
     // file, something for an "other" version, or "unknown".
     let remembered;
@@ -118,13 +150,15 @@ export async function startFolios(app, t, shown) {
     let mine, older;
     const secure = () => meta.kind === "rni";
     const say = key => t(...messages[key]);
+    const sizeNote = size => size >= LARGE ? " · " + mebibytes(size) + t(" MiB", " МиБ") : "";
     const canRemember = Boolean(globalThis.crypto?.subtle);
     // For a Folio from a folder: "ok", or why its file isn't up to date.
     let folders = [], fileState = "ok", fileTimer, searching = Promise.resolve();
-    const hold = holding();
+    const hold = holding(), pace = pacing();
     const folderOf = ({ place }) => folders.find(f => f.id === place?.folder)?.handle;
 
     function status() {
+        if (halted) return "notOpen";
         if (locked) return "locked";
         if (older && !["conflict", "storage", "exported"].includes(state)) return "older";
         if (state !== "saved" || !meta.place) return state;
@@ -154,14 +188,19 @@ export async function startFolios(app, t, shown) {
         el("reopen").hidden = !meta.place || fileState !== "permission";
         el("lock").hidden = !secure() || locked;
         el("download").textContent = secure() ? t("↓ Download .rni", "↓ Скачать .rni") : t("↓ Download .rno", "↓ Скачать .rno");
-        el("download").disabled = locked;
+        el("download").disabled = el("encrypt").disabled = locked;
+        el("large").hidden = locked || size < LARGE;
+        el("large").textContent = t(`${mebibytes(size)} MiB. Some devices or browsers may not open it.`,
+            `${mebibytes(size)} МиБ. Некоторые устройства или браузеры могут его не открыть.`);
         el("plainActions").hidden = secure();
         el("secureActions").hidden = !secure();
         for (const button of el("secureActions").querySelectorAll("button")) button.disabled = locked;
         if (older) el("newCode").disabled = el("newRecovery").disabled = true;
         el("forget").hidden = !remembered;
-        el("locked").hidden = !locked;
+        el("locked").hidden = !locked || halted;
         el("lockedName").textContent = meta.name;
+        el("halted").hidden = !halted;
+        el("haltedName").textContent = meta.name + sizeNote(meta.size);
         app.here(meta.id, meta.name);
         el("onlyHere").hidden = Boolean(meta.place);
         el("otherVersion").hidden = remembered !== "other";
@@ -170,10 +209,12 @@ export async function startFolios(app, t, shown) {
         el("credential").placeholder = t("e.g. 7KQ3XRMV9HW2PD", "например, 7KQ3XRMV9HW2PD");
         el("unlockSubmit").textContent = t("Unlock", "Разблокировать");
         el("error").hidden = !problem;
+        el("error").dataset.calm = problem === "unfinished";
         el("reason").textContent = problem ? say(problem) : "";
     }
 
     function report(error) {
+        error = reasonOf(error);
         problem = Object.hasOwn(messages, error) ? error : "storage";
         refresh();
     }
@@ -187,13 +228,32 @@ export async function startFolios(app, t, shown) {
     }
     const queue = work => serial(work).catch(report);
 
+    // While `work` opens the Folio `id`, a note says so, see `opening.js`. If this browser
+    // has no record of it, the note only says that something is being opened.
+    async function noted(id, work) {
+        const about = id && db && await storedRow(db, id).catch(() => undefined) ? id : "";
+        await opening.begin(db, about);
+        let result;
+        try {
+            result = await work();
+        } catch (error) {
+            // After an ordinary error, it can be tried again. After this one, only in a new page.
+            const reason = reasonOf(error);
+            if (reason !== "ended") await opening.end(db, about);
+            throw reason === "memory" ? "tooLarge" : error;
+        }
+        await opening.end(db, about);
+        return result;
+    }
+
     async function save() {
         if (!dirty || state === "conflict" || locked || older) return;
-        const version = generation;
+        const version = generation, begun = pace.begin();
         let done = false;
         try {
             if (!db) db = await openStore();
             let bytes = app.snapshot();
+            size = bytes.length;
             // Drafts are part of the snapshot, so they are encrypted too.
             if (secure()) bytes = await crypt("save", [bytes], [bytes.buffer]);
             meta = await write(db, { ...meta, navigation: secure() ? "" : app.navigation() }, bytes);
@@ -201,11 +261,13 @@ export async function startFolios(app, t, shown) {
             state = dirty ? "pending" : downloaded === generation && !meta.place ? "downloaded" : "saved";
             fileLater();
             done = true;
-        } catch (error) {
+        } catch (failure) {
+            const error = reasonOf(failure);
             state = error === "conflict" ? "conflict" : "storage";
             if (error !== "conflict" && error !== "storage" && typeof error === "string") report(error);
             if (error === "worker") setTimeout(resume);
         }
+        pace.end(begun);
         refresh();
         if (done && secure()) await rememberSave();
     }
@@ -254,8 +316,8 @@ export async function startFolios(app, t, shown) {
     // What is written is the stored copy, which is complete and, for an
     // encrypted Folio, encrypted already.
     async function saveFile() {
-        if (!meta.place?.pending || !db) return;
-        const folder = folderOf(meta);
+        if (!meta.place?.pending || !db || halted) return;
+        const folder = folderOf(meta), begun = pace.begin();
         try {
             if (!folder) throw "gone";
             const record = await load(db, meta.id);
@@ -267,6 +329,7 @@ export async function startFolios(app, t, shown) {
         } catch (error) {
             fileState = ["permission", "changed", "gone"].includes(error) ? error : "failed";
         }
+        pace.end(begun, true);
         refresh();
     }
 
@@ -278,7 +341,7 @@ export async function startFolios(app, t, shown) {
         const stored = await load(db, placeId(folder.id, file)).catch(() => undefined);
         const old = stored?.meta;
         if (old?.place.pending || old && await files.unchanged(folder.handle, old.place)) return stored;
-        const { bytes, stamp } = await files.read(folder.handle, file, LIMIT, Infinity);
+        const { bytes, stamp } = await files.read(folder.handle, file);
         if (rni.isCollection(bytes, file)) throw "collection";
         const secret = rni.isEncrypted(bytes);
         if (!secret && /\.rni$/i.test(file)) throw "format";
@@ -292,7 +355,8 @@ export async function startFolios(app, t, shown) {
 
     async function openPlace(folder, file) {
         try {
-            if (!await openRecord(await readFile(folder, file))) return;
+            const id = placeId(folder.id, file);
+            if (!await noted(id, async () => openRecord(await readFile(folder, file)))) return;
         } catch (error) {
             await tidy(placeId(folder.id, file));
             throw error;
@@ -304,21 +368,25 @@ export async function startFolios(app, t, shown) {
 
     // All that the tab "Folios" lists: keys, names and groups.
     async function searchable() {
-        const places = [];
+        const places = [], large = [];
+        const add = (size, ...place) => {
+            places.push(place);
+            if (size >= LARGE) large.push(place[0]);
+        };
         if (db) {
             folders = await storedFolders(db);
             const rows = await list(db);
             for (const item of rows.filter(item => !folders.some(f => f.id === item.place?.folder))) {
-                places.push([item.id, item.name, t("In this browser", "В этом браузере")]);
+                add(item.size, item.id, item.name, t("In this browser", "В этом браузере"));
             }
             for (const folder of folders) {
-                const names = await files.list(folder.handle).catch(() => []);
-                for (const file of new Set([...names, ...waitingIn(folder, rows)])) {
-                    places.push([placeId(folder.id, file), shown(stem(file)), folder.handle.name]);
-                }
+                const inIt = await files.list(folder.handle).catch(() => []);
+                const names = [...new Set([...inIt, ...waitingIn(folder, rows)])];
+                const sizes = await files.sizes(folder.handle, names);
+                names.forEach((file, i) => add(sizes[i], placeId(folder.id, file), shown(stem(file)), folder.handle.name));
             }
         }
-        return [0, 1, 2].map(i => places.map(place => place[i]));
+        return [...[0, 1, 2].map(i => places.map(place => place[i])), large];
     }
 
     function placeOf(key) {
@@ -332,7 +400,7 @@ export async function startFolios(app, t, shown) {
         const place = placeOf(key);
         const stored = await load(db, key).catch(() => undefined);
         const bytes = place && !stored?.meta.place?.pending
-            ? (await files.read(place[0].handle, place[1], LIMIT)).bytes : stored?.bytes;
+            ? (await files.read(place[0].handle, place[1])).bytes : stored?.bytes;
         return bytes && !stored?.meta.kind && !rni.isEncrypted(bytes) ? bytes : undefined;
     }
 
@@ -342,7 +410,7 @@ export async function startFolios(app, t, shown) {
         app.carry(secure());
         try {
             if (place) await openPlace(...place);
-            else await openRecord(await load(db, key));
+            else await openStored(key);
         } finally {
             app.carried();
         }
@@ -358,7 +426,7 @@ export async function startFolios(app, t, shown) {
     // Has another program changed the open file? If nothing was changed here,
     // show the new version.
     async function lookAtFile() {
-        if (!meta.place || !db || fileState === "changed") return;
+        if (!meta.place || !db || halted || fileState === "changed") return;
         const folder = folders.find(f => f.id === meta.place.folder);
         try {
             if (!folder) throw "gone";
@@ -369,20 +437,24 @@ export async function startFolios(app, t, shown) {
                 return refresh();
             }
             const navigation = secure() ? "" : app.navigation();
-            const record = await readFile(folder, meta.place.file);
-            fileState = "ok";
-            if (record.meta.kind === "rni") {
-                const wasOpen = !locked;
-                if (wasOpen && await goOn(record)) return;
-                enterLocked(record.meta);
-                mine = undefined;
-                await lookForRemembered(record.bytes);
-                if (wasOpen) problem = "reread";
-                refresh();
-            } else {
-                await use(record.meta, () => app.restore(record.bytes, navigation), false, true);
-            }
-        } catch (error) {
+            await noted(meta.id, async () => {
+                const record = await readFile(folder, meta.place.file);
+                fileState = "ok";
+                if (record.meta.kind === "rni") {
+                    const wasOpen = !locked;
+                    if (wasOpen && await goOn(record)) return;
+                    enterLocked(record.meta);
+                    mine = undefined;
+                    await lookForRemembered(record.bytes);
+                    if (wasOpen) problem = "reread";
+                    refresh();
+                } else {
+                    await use(record.meta, installing(record, navigation), false, true);
+                }
+            });
+        } catch (failure) {
+            const error = reasonOf(failure);
+            if (["tooLarge", "ended"].includes(error)) problem = error;
             fileState = ["permission", "gone"].includes(error) ? error : "failed";
             refresh();
         }
@@ -442,6 +514,8 @@ export async function startFolios(app, t, shown) {
             const clicked = app.search_clicked();
             if (clicked) queue(() => openResult(clicked));
             const next = app.search_next();
+            // Nothing is lost if a very large one should end the tab.
+            if (next && dirty) await queue(save);
             if (next) app.search_in(next, await peek(next).catch(() => undefined));
         }).catch(() => {});
     };
@@ -453,7 +527,7 @@ export async function startFolios(app, t, shown) {
         state = "pending";
         refresh();
         clearTimeout(timer);
-        timer = setTimeout(() => queue(save), 450);
+        timer = setTimeout(() => queue(save), pace.pause());
     };
 
     // Switch documents. A pending encryption session becomes active only
@@ -475,10 +549,12 @@ export async function startFolios(app, t, shown) {
         // connection, its identity and its revision together.
         install();
         const before = meta.id;
+        // It has been read by whoever wanted something else now.
+        if (halted) await opening.forget(db, before);
         meta = next;
         hold(meta.id);
         fileState = "ok";
-        locked = false;
+        locked = halted = false;
         problem = undefined;
         generation++;
         dirty = !meta.revision;
@@ -524,12 +600,26 @@ export async function startFolios(app, t, shown) {
     // Decrypted bytes are wiped from the page after SQLite has copied them.
     const restoring = (image, navigation = "") => () => {
         try { app.restore(image, navigation); } finally { image.fill(0); }
+        size = image.length;
+    };
+
+    // The record gives its bytes away, so that there is one copy less while the Folio is
+    // stored again.
+    const installing = (record, navigation) => () => {
+        app.restore(record.bytes, navigation);
+        size = record.bytes.length;
+        record.bytes = undefined;
     };
 
     function enterLocked(record) {
+        close({ ...record, kind: "rni" });
+    }
+
+    // Nothing is open, and `record` is only selected.
+    function close(record) {
         rni.lock();
         app.blank();
-        meta = { ...record, kind: "rni" };
+        meta = record;
         hold(meta.id);
         locked = true;
         older = undefined;
@@ -555,6 +645,7 @@ export async function startFolios(app, t, shown) {
         const version = generation;
         try {
             const image = app.snapshot();
+            size = image.length;
             const bytes = await crypt("savePending", [image], [image.buffer]);
             meta = await write(db, { ...next, navigation: "" }, bytes);
         } catch (error) {
@@ -566,7 +657,7 @@ export async function startFolios(app, t, shown) {
         await crypt("commit");
         dirty = version !== generation;
         state = dirty ? "pending" : "saved";
-        if (dirty) timer = setTimeout(() => queue(save), 450);
+        if (dirty) timer = setTimeout(() => queue(save), pace.pause());
         fileLater();
         refresh();
         await rememberSave();
@@ -643,7 +734,8 @@ export async function startFolios(app, t, shown) {
                     await attempt({ nickname, text, remember: el("remember").checked });
                     finish(true);
                 } catch (error) {
-                    el("unlockError").textContent = say(Object.hasOwn(messages, error) ? error : "crypto");
+                    const reason = reasonOf(error);
+                    el("unlockError").textContent = say(Object.hasOwn(messages, reason) ? reason : "crypto");
                     el("credential").select();
                 } finally {
                     busy = false;
@@ -828,18 +920,27 @@ export async function startFolios(app, t, shown) {
 
     async function openEncrypted(bytes, name) {
         await credentialDialog({ name, editable: true, attempt: ({ nickname, text, remember }) => serial(async () => {
-            const image = await crypt("open", [bytes.slice(), text]);
-            if (!await usePending(fresh(nickname, "rni"), restoring(image), false, bytes)) return;
+            const opened = await noted("", async () => {
+                const image = await decrypt([bytes, text]);
+                return usePending(fresh(nickname, "rni"), restoring(image), false, bytes);
+            });
+            if (!opened) return;
             if (remember && canRemember) await rememberCredential(meta.id, text).then(
                 () => { remembered = "fits"; refresh(); }, () => report("rememberFailed"));
             bytes.fill(0);
         }) });
     }
 
+    // A worker that ends while it opens a file has run out of memory. The next call
+    // starts another one.
+    const decrypt = (args, transfer) => crypt("open", args, transfer).catch(error => { throw error === "worker" ? "tooLarge" : error; });
+
     async function unlockStored(text, remember, record) {
-        record ??= await load(db, meta.id);
-        const image = await crypt("open", [record.bytes, text], [record.bytes.buffer]);
-        await usePending({ ...record.meta, kind: "rni" }, restoring(image));
+        await noted(meta.id, async () => {
+            record ??= await load(db, meta.id);
+            const image = await decrypt([record.bytes, text], [record.bytes.buffer]);
+            await usePending({ ...record.meta, kind: "rni" }, restoring(image));
+        });
         if (remember && canRemember) await rememberCredential(meta.id, text).then(
             () => { remembered = "fits"; refresh(); }, () => report("rememberFailed"));
     }
@@ -848,7 +949,7 @@ export async function startFolios(app, t, shown) {
     async function openRecord(record) {
         if (record.meta.kind === "rne") throw "old";
         if (record.meta.kind !== "rni" && !rni.isEncrypted(record.bytes)) {
-            return use(record.meta, () => app.restore(record.bytes, record.meta.navigation));
+            return use(record.meta, installing(record, record.meta.navigation));
         }
         if (!await use({ ...record.meta, kind: "rni" }, () => enterLocked(record.meta))) return false;
         locked = true;
@@ -856,6 +957,8 @@ export async function startFolios(app, t, shown) {
         refresh();
         return true;
     }
+
+    const openStored = id => noted(id, async () => openRecord(await load(db, id)));
 
     // --- The tabs "Chats" and "Folios" ---
 
@@ -990,8 +1093,8 @@ export async function startFolios(app, t, shown) {
         drawn = now;
         el("entries").replaceChildren(...inBrowser.flatMap(item => row({
             key: item.id, name: item.name, current: item.id === meta.id,
-            note: new Date(item.modified).toLocaleString(document.documentElement.lang),
-            open: async () => openRecord(await load(db, item.id)),
+            note: new Date(item.modified).toLocaleString(document.documentElement.lang) + sizeNote(item.size),
+            open: () => openStored(item.id),
             menu: () => browserMenu(item),
         })));
         el("folders").replaceChildren(...folders.flatMap((folder, i) => {
@@ -1085,19 +1188,15 @@ export async function startFolios(app, t, shown) {
         el("file").value = "";
         const name = file.name.replace(/\.rn[oi]$/i, "") || "Folio";
         const read = async part => new Uint8Array(await part.arrayBuffer().catch(() => { throw "read"; }));
-        let bytes;
-        try {
-            // The encryption module has its own limit.
-            if (file.size > LIMIT && !rni.isEncrypted(await read(file.slice(0, 4)))) throw "size";
-            bytes = await read(file);
+        const bytes = await queue(() => noted("", async () => {
+            const bytes = await read(file);
             if (rni.isCollection(bytes, file.name)) throw "collection";
-            if (/\.rni$/i.test(file.name) && !rni.isEncrypted(bytes)) throw "format";
-        } catch (error) {
-            return report(error);
-        }
+            if (rni.isEncrypted(bytes)) return bytes;
+            if (/\.rni$/i.test(file.name)) throw "format";
+            await use(fresh(name), installing({ bytes }, ""));
+        }));
         // The dialog queues its own work, so it must not wait inside the queue.
-        if (rni.isEncrypted(bytes)) return openEncrypted(bytes, name);
-        queue(() => use(fresh(name), () => app.restore(bytes, "")));
+        if (bytes) await openEncrypted(bytes, name);
     };
     el("copy").onclick = () => queue(async () => {
         if (secure()) {
@@ -1173,6 +1272,10 @@ export async function startFolios(app, t, shown) {
         el("protect").open = false;
         refresh();
     });
+    el("tryAgain").onclick = () => queue(async () => {
+        await openStored(meta.id);
+        await lookAtFile();
+    });
     el("unlock").onclick = () => credentialDialog({
         name: meta.name, editable: false,
         attempt: ({ text, remember }) => serial(() => unlockStored(text, remember)),
@@ -1234,16 +1337,35 @@ export async function startFolios(app, t, shown) {
         db = await openStore();
         folders = await storedFolders(db);
         // Nothing opens an `.rne` any more. It stays in the list, and can be deleted.
-        const last = await load(db).then(record => record?.meta.kind === "rne" ? undefined : record);
-        if (last && (last.meta.kind === "rni" || rni.isEncrypted(last.bytes))) {
-            // An encrypted Folio always starts locked.
-            enterLocked(last.meta);
-            await lookForRemembered(last.bytes);
+        const last = await storedRow(db).then(row => row?.kind === "rne" ? undefined : row);
+        // Reading it is a large step already, so its notes come first.
+        const unfinished = await opening.unfinished(db);
+        if (last && unfinished.includes(last.id)) {
+            close(last);
+            halted = true;
         } else if (last) {
-            await use(last.meta, () => app.restore(last.bytes, last.meta.navigation));
+            await noted(last.id, async () => {
+                const record = await load(db, last.id);
+                if (record.meta.kind === "rni" || rni.isEncrypted(record.bytes)) {
+                    // An encrypted Folio always starts locked.
+                    enterLocked(record.meta);
+                    await lookForRemembered(record.bytes);
+                } else {
+                    await use(record.meta, installing(record, record.meta.navigation));
+                }
+            }).catch(error => {
+                if (error !== "tooLarge") throw error;
+                close(last);
+                halted = true;
+                report(error);
+            });
         } else {
             await use(meta, () => {});
         }
+        // Another one, which nothing opens by itself. Saying it once is enough.
+        const others = unfinished.filter(id => id !== last?.id);
+        if (others.length) report("unfinished");
+        for (const id of others) await opening.forget(db, id);
     } catch (error) {
         state = "storage";
         report(error);

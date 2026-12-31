@@ -51,14 +51,22 @@ async function digest(bytes) {
 const contents = async file => new Uint8Array(await file.arrayBuffer());
 const stamp = async (file, bytes) => ({ size: file.size, modified: file.lastModified, hash: await digest(bytes) });
 
-/** A Folio's contents, and the stamp that shows later whether it changed.
- *  An encrypted one can have another limit. */
-export async function read(folder, name, limit, encrypted = limit) {
+/** How large the files are. Their contents aren't read for this. */
+export async function sizes(folder, names) {
+    return Promise.all(names.map(async name => {
+        try {
+            return (await (await folder.getFileHandle(name)).getFile()).size;
+        } catch {
+            return 0;
+        }
+    }));
+}
+
+/** A Folio's contents, and the stamp that shows later whether it changed. */
+export async function read(folder, name) {
     try {
         await allowed(folder);
         const file = await (await folder.getFileHandle(name)).getFile();
-        const start = new Uint8Array(await file.slice(0, 4).arrayBuffer());
-        if (file.size > (isEncrypted(start) ? encrypted : limit)) throw "size";
         const bytes = await contents(file);
         return { bytes, stamp: await stamp(file, bytes) };
     } catch (error) {
