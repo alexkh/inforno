@@ -91,7 +91,7 @@ Neither crate may depend on Realms, FUSE, vaultorno, tokio, ollama-rs or openrou
 
 **`db/mod.rs`**: where Folios live on disk, and opening them (`connect_folio_db`, which refuses every `.rni`)
 
-**`db/protected.rs`**: encrypted `.rni` Folios. `Protected::open` decrypts into an in-memory connection; `save` writes complete containers atomically and refuses with `Conflict` if another program replaced the file; `new_code`, `new_recovery` and `apply` replace credentials only once stored. They stay in the same container; only `copy_with_new_keys` makes another one. `save_as` after a conflict takes over new credentials, but never the other list of saves. The first bytes of a file decide what it is, never its name (`is_collection`). `Identity` is the container ID, which stays, and the locators of the credentials that open the file. Both are readable without any. `Protected::locator` names the credential that was used or replaced last. `inforno_web/RNI.md` has the rules, `inforno_rni/FORMAT_RNI.md` the format
+**`db/protected.rs`**: encrypted `.rni` Folios. `Protected::open` decrypts into an in-memory connection; `save` writes complete containers atomically and refuses with `Conflict` if another program replaced the file; `new_code`, `new_recovery` and `apply` replace credentials only once stored. They stay in the same container; only `copy_with_new_keys` makes another one. `save_as` after a conflict takes over new credentials, but never the other list of saves. `known_to` compares a file that was just opened with what the device remembers, and `older` says if it is an older or separate version. Then `save` and `apply` refuse with `Older` until `continue_here`. `watch` notices what others save, `newer` reads it without a code, and `go_on` switches to it if nothing is unsaved (`go_on` in `protect.rs`). The first bytes of a file decide what it is, never its name (`is_collection`). `Identity` is the container ID, which stays, and the locators of the credentials that open the file. Both are readable without any. `Protected::locator` names the credential that was used or replaced last. `inforno_web/RNI.md` has the rules, `inforno_rni/FORMAT_RNI.md` the format
 
 **`db/migrate.rs`**
 - Converts older Folios (version 2, and development builds of version 3) to the current format
@@ -118,6 +118,8 @@ Neither crate may depend on Realms, FUSE, vaultorno, tokio, ollama-rs or openrou
 **`scripting.rs`**: Rhai scripts of note cells (`run_rhai`). A script reaches only Realms that list its Folio with the duty it asks for (`realm::folio_may_use`)
 
 **`api_keys.rs`**: API keys in vaultorno (see API Keys)
+
+**`db/versions.rs`**: which versions of encrypted Folios this device has seen, for each file and each container (section 6 of `inforno_rni/FORMAT_RNI.md`). `Memory` is the file `folio_versions.json`. Every state is remembered only once it is stored. The rules themselves are in `inforno_rni/src/seen.rs`, for the Web too
 
 **`device_unlock.rs`**: access codes and recovery keys of encrypted Folios saved on this device (see One-Click Unlock)
 

@@ -4,8 +4,8 @@ use crate::{Error, Result, Session, layout::{MAX_RECORDS, RECORD, Record, array}
 const VERSION: u8 = 1;
 const SEEN: usize = 53 + RECORD;
 
-/// The newest state of a container that this device has seen. No key, no code
-/// and no text, so it may be stored as it is.
+/// One state of a container that this device has seen: its member list and its
+/// newest save. No key, no code and no text, so it may be stored as it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Seen {
     container: [u8; 16],
@@ -47,14 +47,25 @@ impl Seen {
 pub enum Compared {
     /// The same or newer, as far as anyone can tell. Remember its state.
     Fine,
-    /// An older member list, or another one with the same number. Never save
-    /// into this file, and don't remember its state.
+    /// An older member list, or another one with the same number. An open
+    /// session never goes on with this file.
     OldList,
-    /// The save that the device remembers isn't part of this file. Read-only,
-    /// until the person continues from this version.
+    /// The save that the device remembers isn't part of this file.
     Missing,
     /// Another container, for example after new keys.
     Other,
+}
+
+/// What makes a file an older or a separate version. It opens read-only, until
+/// the person continues from it. Then remember it like any other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Older {
+    /// When the save was made that this version lacks, in Unix seconds, by the
+    /// clock of whoever saved. Only a note.
+    pub lacks: i64,
+    /// The member list is an older one too, or another one with the same number.
+    /// Older codes still open this version, also for whoever has been removed.
+    pub old_list: bool,
 }
 
 impl Session {
@@ -92,5 +103,54 @@ impl Session {
         } else {
             Compared::Missing
         }
+    }
+    /// Whether the opened file is an older or a separate version, for this
+    /// device. `own` is what it remembers of the file at this place, and
+    /// `newest` are the newest saves of its container in any file, as `newest`
+    /// keeps them. A file that the device knows is compared only with itself, so
+    /// copies that went different ways, or have an older member list, raise no
+    /// alarm. One at an unknown place has to go on from one of the newest.
+    pub fn judge(&self, own: Option<&Seen>, newest: &[Seen]) -> Option<Older> {
+        let lacks = |seen: &Seen| match self.compare(seen) {
+            Compared::Fine | Compared::Other => None,
+            compared => Some(Older { lacks: seen.save.time(), old_list: compared == Compared::OldList }),
+        };
+        let here = |seen: &&Seen| seen.container == self.container_id();
+        if let Some(own) = own.filter(here) {
+            return lacks(own);
+        }
+        let known = newest.iter().filter(here);
+        if known.clone().any(|seen| lacks(seen).is_none()) {
+            return None;
+        }
+        lacks(known.max_by_key(|seen| (seen.list_number, seen.save.number()))?)
+    }
+
+    /// The newest saves of this container, one for each version that has gone its
+    /// own way, now that the device has seen this one too. `saved` means that it
+    /// was just stored here. A file that was only opened may be an older version
+    /// that the device knows, and doesn't count then.
+    pub fn newest(&self, known: &[Seen], saved: bool) -> Vec<Seen> {
+        let known = known.iter().filter(|seen| seen.container == self.container_id());
+        let mut newest: Vec<_> = known.clone().filter(|seen| self.compare(seen) != Compared::Fine).cloned().collect();
+        if saved || newest.is_empty() || newest.len() < known.count() {
+            newest.push(self.seen());
+        }
+        newest
+    }
+
+    /// The document that this session goes on with is from the save `seen`, not
+    /// from the file that the session was opened with. That happens when the keys
+    /// were lost, but not the document, and someone has saved meanwhile. The next
+    /// save then doesn't claim to follow saves whose changes it hasn't got. The
+    /// members, codes and keys stay the newer ones. An error changes nothing.
+    pub fn back_to(&mut self, seen: &Seen) -> Result<()> {
+        let kept = 1 + self.records.iter().position(|record| *record == seen.save).ok_or(Error::Changed)?;
+        // Nobody could open a shorter list without its beginning.
+        if kept < self.records.len() && self.records[0].previous() != [0; 32] {
+            return Err(Error::Changed);
+        }
+        self.records.truncate(kept);
+        Ok(())
     }
 }

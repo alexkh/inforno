@@ -48,8 +48,10 @@ def open_page(context, url, state="saved"):
 
 
 def edit(page, text):
-    # Fixed desktop viewport. The first cell's Edit control is drawn on canvas.
-    page.mouse.click(942, 168)
+    # Fixed desktop viewport. The first cell's Edit control is drawn on canvas,
+    # which begins below the remark about an older version.
+    strip = page.evaluate("() => document.getElementById('older').offsetHeight")
+    page.mouse.click(942, 168 + strip)
     page.wait_for_timeout(350)
     page.keyboard.press("Control+a")
     page.keyboard.type(text, delay=30)
@@ -513,13 +515,16 @@ def run(browser, url):
     assert not errors, errors
     context.close()
     versions(browser, url)
+    older(browser, url)
+    two_tabs(browser, url)
     old_record(browser, url)
     compact(browser, url)
 
 
 def replace_stored(page, nickname, data, entry="same"):
     """Put another version into the record, as another device would through a
-    folder. `entry` "old" makes what is remembered one from before locators."""
+    folder, and forget what this browser has seen of versions. `entry` "old"
+    makes what is remembered one from before locators."""
     page.evaluate("""async ([name, data, entry]) => {
         const storage = await import(new URL("./storage.js", location.href));
         const db = await storage.openStore();
@@ -530,6 +535,11 @@ def replace_stored(page, nickname, data, entry="same"):
                 const { locator, ...rest } = await storage.recall(db, row.id);
                 await storage.keep(db, row.id, rest);
             }
+            await new Promise(done => {
+                const state = db.transaction(["state"], "readwrite").objectStore("state");
+                state.delete(IDBKeyRange.bound("newest:", "newest;"));
+                state.delete(IDBKeyRange.bound("seen:", "seen;")).onsuccess = done;
+            });
         } finally { db.close(); }
     }""", [nickname, list(data) if data else None, entry])
 
@@ -650,6 +660,145 @@ def versions(browser, url):
     context.close()
 
 
+def older(browser, url):
+    """An older version opens read-only until the person continues from it."""
+    context = browser.new_context(viewport={"width": 1320, "height": 900}, locale="en", accept_downloads=True)
+    page = open_page(context, url)
+    access, key, _ = (folder / "rotated.txt").read_text().splitlines()
+    first = (folder / "Desktop.rni").read_bytes()
+
+    def pick(name, text, nickname, state):
+        page.set_input_files("#file", folder / name)
+        unlock(page, text, nickname=nickname)
+        ready(page, state)
+        assert page.is_visible("#older") == (state == "older")
+
+    # A picked file stays as it is. So a later one from elsewhere follows it.
+    pick("Access.rni", access, "Two", "saved")
+    assert stored_container(page, "Two") == (folder / "Access.rni").read_bytes()
+    pick("Recovery.rni", access, "Three", "saved")
+
+    # The oldest still opens with its old code. That's what the remark says.
+    pick("Desktop.rni", code, "One", "older")
+    remark = page.inner_text("#older")
+    assert "older or separate version" in remark and "Older codes still open it" in remark, remark
+    shot(page, "23-older-version")
+    page.click("#ru")
+    assert "более ранняя или отдельная версия" in page.inner_text("#older"), page.inner_text("#older")
+    shot(page, "24-older-version-russian")
+    page.click("#en")
+    page.click("#protect summary")
+    assert page.is_disabled("#newCode") and page.is_disabled("#newRecovery")
+    page.click("#protect summary")
+    # Looking isn't agreeing, also after a restart.
+    page.reload()
+    ready(page, "locked")
+    assert page.is_hidden("#older")
+    page.click("#unlock")
+    unlock(page, code)
+    ready(page, "older")
+    # Edits wait. Nothing is saved, so it can't be locked either.
+    edit(page, "In an older version")
+    ready(page, "older")
+    assert stored_container(page, "One") == first
+    page.click("#lock")
+    page.wait_for_selector("#reason:has-text('until you continue')")
+    page.click("#dismiss")
+    # One click, and it's a version like any other.
+    page.click("#continueOlder")
+    ready(page)
+    assert page.is_hidden("#older") and stored_container(page, "One") != first
+    edit(page, "It goes on")
+    ready(page)
+    page.reload()
+    ready(page, "locked")
+    page.click("#unlock")
+    unlock(page, code)
+    ready(page)
+    assert page.is_hidden("#older")
+    download(page, folder / "continued.rni")
+    # Its download is no surprise, and neither is the newest of the others.
+    pick("continued.rni", code, "Again", "saved")
+    pick("Recovery.rni", access, "Three again", "saved")
+
+    # Instead of continuing, a copy can keep the edits.
+    pick("Desktop.rni", code, "Left alone", "older")
+    edit(page, "Into a copy")
+    ready(page, "older")
+    page.click("#copy")
+    ready(page)
+    assert page.inner_text("#current") == "Left alone (copy)" and page.is_hidden("#older")
+    assert stored_container(page, "Left alone") == first
+    # Continuing needs no edits. It is remembered all the same.
+    page.click("#foliosTab")
+    page.locator(".entry b").filter(has_text=re.compile("^Left alone$")).click()
+    ready(page, "locked")
+    page.click("#unlock")
+    unlock(page, code)
+    ready(page, "older")
+    page.click("#continueOlder")
+    ready(page)
+    page.reload()
+    ready(page, "locked")
+    page.click("#unlock")
+    unlock(page, code)
+    ready(page)
+    assert page.is_hidden("#older") and stored_container(page, "Left alone") == first
+    # Between two versions: missing a save, but with the newest member list
+    page.click("#foliosTab")
+    page.locator(".entry b").filter(has_text=re.compile("^Three$")).click()
+    ready(page, "locked")
+    page.click("#unlock")
+    unlock(page, access)
+    ready(page)
+    edit(page, "Newest")
+    ready(page)
+    pick("Recovery.rni", access, "Separate", "older")
+    remark = page.inner_text("#older")
+    assert "Older codes" not in remark, remark
+    check_storage(page, expect_plain=["Quick tour"])
+    assert not errors, errors
+    context.close()
+
+
+def two_tabs(browser, url):
+    """The encryption worker of a tab stops, and another tab saves meanwhile."""
+    context = browser.new_context(viewport={"width": 1320, "height": 900}, locale="en", accept_downloads=True)
+    page = open_page(context, url)
+    page.set_input_files("#file", folder / "Desktop.rni")
+    unlock(page, code)
+    ready(page)
+    edit(page, "Before")
+    ready(page)
+    download(page, folder / "before.rni")
+    page.evaluate("""async () => (await import(new URL("./rni.js", location.href))).lock()""")
+    other = open_page(context, url, "locked")
+    other.click("#unlock")
+    unlock(other, code)
+    ready(other)
+    edit(other, "From the other tab")
+    ready(other)
+    download(other, folder / "other_tab.rni")
+    # The code brings the keys back, but not the other tab's changes.
+    page.bring_to_front()
+    edit(page, "Edits here")
+    page.wait_for_selector("#unlockDialog[open]", timeout=30000)
+    unlock(page, code)
+    ready(page, "conflict")
+    page.click("#copy")
+    ready(page)
+    download(page, folder / "after_stop.rni")
+    # The other tab's version is as it was.
+    other.bring_to_front()
+    other.click("#lock")
+    ready(other, "locked")
+    other.click("#unlock")
+    unlock(other, code)
+    ready(other)
+    assert not errors, errors
+    context.close()
+
+
 def old_record(browser, url):
     """A browser that last had an `.rne` open starts all the same."""
     context = browser.new_context(viewport={"width": 1320, "height": 900}, locale="en")
@@ -689,6 +838,15 @@ def compact(browser, url):
     context = browser.new_context(viewport={"width": 390, "height": 760}, locale="en",
                                   accept_downloads=True)
     page = open_page(context, url)
+    # Nothing in the bar is cut off, and the canvas ends where the window ends.
+    all_fits = """() => {
+        const box = element => element.getBoundingClientRect();
+        const bar = box(document.querySelector("nav"));
+        const inside = [...document.querySelectorAll("nav button, nav span, nav b")]
+            .filter(element => element.offsetParent)
+            .every(element => box(element).top >= bar.top && box(element).bottom <= bar.bottom);
+        return inside && Math.abs(box(document.querySelector("canvas")).bottom - innerHeight) < 1;
+    }"""
     no_sideways = "() => document.documentElement.scrollWidth <= innerWidth"
     assert page.evaluate(no_sideways)
     assert page.is_visible("#menu") and not page.is_visible("#download")
@@ -705,6 +863,8 @@ def compact(browser, url):
     ready(page)
     assert page.inner_text("#current") == "Phone notes" and page.is_visible("#badge")
     assert page.is_hidden("#menuPanel") and page.evaluate(no_sideways)
+    assert page.evaluate(all_fits)
+    assert page.evaluate("() => document.querySelector('nav').offsetHeight") == 84
     page.click("#menu")
     assert page.is_visible("#menuPanel #lock") and page.is_visible("#menuPanel #download")
     shot(page, "15-compact-menu")
@@ -744,6 +904,15 @@ def compact(browser, url):
     shot(page, "19-compact-russian-unlock")
     unlock(page, created["code"])
     ready(page)
+
+    # The remark about an older version takes its place from the canvas.
+    access, *_ = (folder / "rotated.txt").read_text().splitlines()
+    for name, text, state in [("Access.rni", access, "saved"), ("Desktop.rni", code, "older")]:
+        page.set_input_files("#file", folder / name)
+        unlock(page, text)
+        ready(page, state)
+    shot(page, "25-compact-older-russian")
+    assert page.evaluate(no_sideways) and page.evaluate(all_fits)
 
     # Wider again: the controls return to their bars.
     page.set_viewport_size({"width": 1320, "height": 900})

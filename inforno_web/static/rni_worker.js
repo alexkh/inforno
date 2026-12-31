@@ -7,6 +7,7 @@ const ops = {
     save: rni.save, savePending: rni.save_pending, takeMembers: rni.take_members,
     newCode: rni.new_code, newRecovery: rni.new_recovery, kind: rni.kind,
     locator: rni.locator, fits: rni.fits, fitsFile: rni.fits_file,
+    seen: rni.seen, judge: rni.judge, newest: rni.newest, takeOver: rni.take_over, backTo: rni.back_to,
 };
 
 self.onmessage = ({ data }) => {

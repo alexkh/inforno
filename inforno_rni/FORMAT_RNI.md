@@ -68,7 +68,7 @@ made it, and the member list is signed by the owner.
    notices this only if it has already seen a newer one.
 4. **A removed editor can also write new text into an old copy** and sign it
    validly, because in that copy they are still a member. A device that has
-   seen the removal refuses it. A new device can't tell. Nothing inside a file
+   seen the removal opens it read-only and says so. A new device can't tell. Nothing inside a file
    can change that, because the old copy really was valid. A removed *reader*
    can't do this.
 5. Two people who edit at the same time still get a conflict. Merging is a
@@ -482,7 +482,7 @@ works the same way.
 | **Power fails while preparing** | Old file. The code that was shown is worthless, nothing else happened |
 | **…while writing the temporary file** | Old file. The leftover is removed at the next opening, as today |
 | **…after the rename** | New file, complete |
-| **Someone saved in the meantime** | Conflict, nothing is written. Inforno reads the newer file and applies the change to *its* list |
+| **Someone saved in the meantime** | With unsaved edits here: conflict, nothing is written. Inforno reads the newer file and applies the change to *its* list |
 | **The owner changes members on two devices at once,** through a sync service | Two files with the same list number but different lists. Whichever device has seen one refuses the other. The owner is shown both. Suggested result: whoever was removed in either stays removed, whoever was added in either is added. Number = higher one plus 1. The codec doesn't combine lists: that waits for stage D, where the owner sees both |
 | **A removed member still has the Folio open** | Their save finds a changed file and stops, as today. The new file doesn't open for them. They read: "Your access to this Folio has ended. Your unsaved text is still here." They can save a plain copy |
 | **Another member has it open** | Their session takes the new access block from the newer file, after checking the owner's signature, and gets the new data key (5.6). It never writes an older list. This replaces `adopt_slots` and `replaced` |
@@ -498,9 +498,13 @@ follows section 4 from step 1, without steps 3 and 4, and also requires:
    list (section 6). Otherwise it is an older or a rival list.
 3. The same public signing key of the owner as before. The owner never changes in a container.
 
-An error changes nothing in the session. If all is well, the sitting goes on with the
+It must also follow the state that is open (section 6), or it is an older or a separate
+version. An error changes nothing in the session. If all is well, the sitting goes on with the
 new keys. The session ID stays, and the member ID may be a new one after a change of
-role. Missing saves are a separate question, which section 6 answers.
+role.
+
+The apps do this by themselves while nothing here is unsaved. With unsaved edits, it is a
+conflict. An older version, a rival list or another container never replaces what is open.
 
 **A copy with edits that the newer file doesn't have** is another case, for example "Save
 As" after a conflict. The session then takes over only the newer access block, with its
@@ -510,6 +514,13 @@ missing. With the newer list of saves, the copy would claim to follow changes th
 doesn't have. Everyone who saved must be in the newer member list. An older or a rival
 list changes nothing, and the copy keeps the list it has.
 
+**If the session is lost but the document isn't,** for example because the encryption
+worker of a browser stopped, the code brings the keys back from the newest stored file. If
+someone has saved meanwhile, the session goes back in the list of saves to the state that is
+open, and keeps the newer access block. So its next save doesn't claim changes that it
+doesn't have. If the list has already dropped its beginning, that is impossible, and only a
+plain copy can keep the edits.
+
 **"Your access has ended"** means: the list number is higher, and there is no entry for
 this member. The member has no key for that file, so nobody can prove it to them.
 Anyone who can write to the folder can make a file that looks like this. So
@@ -518,39 +529,73 @@ a saved code or what the device remembers.
 
 ## 6 What a device remembers
 
-For each container ID: the highest list number and its fingerprint, the newest
-record it has seen, and the file name. No key and no code. On Desktop this is a
-small file in Inforno's data folder, on the Web an IndexedDB record.
+A **state** is what a device has seen of one file: the container ID, the list number and
+its fingerprint, and the newest record. It has no key and no code. The device keeps:
+
+- **For each file, its state.** A file is a path on Desktop, and a record or a file in a
+  folder on the Web.
+- **For each container, the newest saves.** Usually that is one. If versions have gone
+  different ways, it is one for each of them. A new save takes the place of those that it
+  follows.
+
+"Save As", "Save a Copy" and copies made by the OS leave several files with the same
+container ID, which then go different ways. That is normal and raises no alarm. On
+Desktop this is a small file in Inforno's data folder, on the Web it is in IndexedDB.
 
 The fingerprint of the list is `H("RNI1/access" ‖ F ‖ H(P) ‖ list)`, over exactly
 what the owner signs. `H(access block)` won't do: an editor can seal the same list again,
 and then an unchanged list would look like another one.
 
-A record counts as known in two cases: the file has the same record, or it has a
-later one of the same sitting. That is one with a higher save number and the same
+**A file follows a state** if its list number isn't lower, with the same number the
+fingerprint is the same, and it has the record of the state, or a later one of the same
+sitting. That is one with a higher save number and the same
 session ID, member ID and "record before". Autosave makes these. The member ID
 matters, or an editor could make someone else's save disappear by claiming their
-session.
+session. If a file has 512 records, all with higher numbers than the one of the state, it
+counts as following too. That record may have been dropped, and nobody can tell.
 
-| The file has… | Inforno… |
+| The file is… | It is compared with… |
 |---|---|
-| the same or a newer list, and the known record | opens normally |
-| an older list, or a different one with the same number | refuses to save into it: "This file has an older member list than you have already seen." Reading is allowed, in case it is needed |
-| the same or a newer list, but the newest known save is missing | opens it read-only and says since when versions differ. "Continue from this version" is offered, because restoring a backup is normal |
-| 512 records, all with higher numbers than the known one | opens normally. The known one may have been dropped, and nobody can tell |
-| another container ID | has nothing to compare, for example after new keys |
+| at a place that the device knows | only its own state there. So an older version that the device knows stays writable, also with an older member list |
+| at an unknown place, or another container than before | the newest saves of its container. Following one of them is enough, for example after it was moved |
+| of a container that the device has never seen, for example after new keys | nothing |
+
+**If it follows, it opens normally,** and the device remembers its state. If it was only
+opened and follows none of the newest saves, it isn't one of them.
+
+**If not, it is an older or a separate version.** It may be a restored backup, an old file
+in place of a newer one, or a copy that went on elsewhere. Inforno opens it, says so calmly,
+and saves nothing into the file:
+
+- "This is an older or separate version. It lacks a save from *time* that this device
+  knows." If there are several, the one with the highest list number and save number.
+- With an older member list, or another one with the same number: "Older codes still open
+  it, also for someone who has been removed since."
+- "Continue from this version" makes it a version like any other. One click is enough, and
+  it saves nothing by itself. What was typed before that waits in memory. "Save As" or
+  "Save a copy" keeps it in another file instead.
+- New codes wait too, because they are saved in the file.
+
+**When to remember.** A state is remembered only once it is stored, because a save that
+never reached a file would be missing in every later version. The state of an older or
+separate version is remembered only after "Continue". A copy that the app makes is known
+at once. A file that someone picks on the Web is kept as it is: a save of its own would
+make a version that nobody meant, and later ones from elsewhere would lack it.
 
 **It can** notice an old or forged version on a device that has seen the newer
-one. The state of a file is remembered only once it is stored, and never from a
-file with an older list. **It can't** help on a new device, after the browser data was cleared, or
-if every device was offline during the removal.
+one. **It can't** help on a new device, after the browser data was cleared, or
+if every device was offline during the removal. And an older version that the device knows
+is trusted like any other: someone who was removed later can still write into it, if they
+can reach that file.
 
 ### Saved codes and keys
 
 If the user wants that, a device also keeps the credential that they typed, so that a
 click unlocks the Folio. On Desktop `inforno_core::device_unlock` has one record for this,
 apart from the one above, because it holds secrets. Record format 2: container ID and
-locator → kind (`code` or `recovery`), credential, file name, limit.
+locator → kind (`code` or `recovery`), credential, file name, limit, and when it was
+first saved and last changed. The times only help people to tell entries apart, and an
+entry may lack them.
 
 - **The locator says which files a credential opens.** If a slot of the file has it, the
   credential fits. Otherwise Inforno asks, and never tries it. This works for a recovery
@@ -904,6 +949,9 @@ alone and shares no code with the crate.
 | Autosave, or someone's first save, while the owner prepares a change | Nothing is lost, or the change must be made again |
 | 150 changes and saves in a row | The list always has exactly who it should |
 | 64 members, 1,024 slots, 1 MiB, the last list number | Refused beyond that |
+| Copies that go different ways; a file that was moved; a known copy with an older list | No remark |
+| A backup, an old file in place of a newer one, a separate version | A remark, and nothing is saved until someone continues |
+| A session goes back to its own save after someone else saved | The next save doesn't claim the other one. Impossible once the beginning of the list is gone |
 | The locators in a file, and the one of the credential that was used or made | The same as worked out from the credential. Without any key, and without a second run of Argon2id |
 
 ## 13 Stages
@@ -913,7 +961,7 @@ alone and shares no code with the crate.
   and new keys. (4) An independent reader in Python, and measurements in the browser.
 - **C. Desktop and Web open and save** `.rni` with one member. (1) Both apps switch, and
   `inforno_rne` is deleted (done). (2) The new record of saved codes, at the end of
-  section 6 (done). (3) What a device remembers, and going on with a newer file. (4) The Web's limit
+  section 6 (done). (3) What a device remembers, and going on with a newer file (done). (4) The Web's limit
   of 64 MiB goes for plain Folios too, and the note of 3.3 comes.
 - **D. Members.**
 - **Outside review,** before RC1.
@@ -947,6 +995,9 @@ alone and shares no code with the crate.
     follow the convention for file names (3.2).
 16. Saved codes have one entry for each container ID and locator, not only for each
     container ID. A recovery key can be saved like a code (section 6).
+17. The newest save is remembered for each file, not only for each container. An older copy
+    that the device knows stays writable, also with an older member list. An unknown one
+    opens read-only until someone continues from it (section 6).
 
 **For an outside reviewer**
 

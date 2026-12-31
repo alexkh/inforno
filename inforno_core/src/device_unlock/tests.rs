@@ -103,6 +103,7 @@ fn a_saved_code_comes_back_for_exactly_its_file() {
     // A list has the file's name only, never its folder.
     let expected = SavedFolio {
         id: [1; 16], locator: [1; 32], kind: Kind::Code, name: "folio 1.rni".into(), expires: None,
+        times: Times { created: Some(NOW), modified: Some(NOW) },
     };
     assert_eq!(list(&vault, &*device.clock).unwrap(), [expected]);
     assert!(!format!("{:?}", device.find(&vault, 1, 1)).contains(CODE));
@@ -125,6 +126,42 @@ fn versions_with_different_codes_are_saved_side_by_side() {
     device.save(&vault, 1, CODE, None);
     assert_eq!(device.find(&vault, 1, 1), saved(CODE, None));
     assert_eq!(list(&vault, &*device.clock).unwrap().len(), 3);
+}
+
+#[test]
+fn the_list_says_when_each_was_saved() {
+    let device = Device::new();
+    let vault = device.open();
+    let times = || list(&vault, &*device.clock).unwrap().into_iter()
+        .map(|e| (e.locator[0], e.times.created, e.times.modified)).collect::<Vec<_>>();
+    // By file name, and the oldest first
+    device.save_as(&vault, 1, 9, "b.rni", CODE, None);
+    device.clock.set(NOW + 1);
+    device.save_as(&vault, 1, 2, "b.rni", OTHER, None);
+    device.save_as(&vault, 2, 5, "a.rni", CODE, None);
+    assert_eq!(times(), [
+        (5, Some(NOW + 1), Some(NOW + 1)),
+        (9, Some(NOW), Some(NOW)),
+        (2, Some(NOW + 1), Some(NOW + 1)),
+    ]);
+    // Saved again with a limit: changed, but not newer than the other one
+    device.clock.set(NOW + 2);
+    device.save_as(&vault, 1, 9, "b.rni", CODE, Some(NOW + 3));
+    assert_eq!(times()[1], (9, Some(NOW), Some(NOW + 2)));
+    // Once it has expired, it begins anew
+    device.clock.set(NOW + 3);
+    device.save_as(&vault, 1, 9, "b.rni", CODE, None);
+    assert_eq!(times()[2], (9, Some(NOW + 3), Some(NOW + 3)));
+    // One from before there were dates still opens its Folio.
+    let bytes = vault.get(LOCKER).unwrap().data.expose_secret().to_vec();
+    let mut record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let id = hex::encode([1; 16]);
+    let entry = record["folios"][&id][&hex::encode([9; 32])].as_object_mut().unwrap();
+    assert!(entry.remove("created").is_some() && entry.remove("modified").is_some());
+    vault.put(LOCKER, record.to_string().as_bytes(), locker_revision(&vault, LOCKER).unwrap()).unwrap();
+    assert_eq!(device.find(&vault, 1, 9), saved(CODE, None));
+    device.save_as(&vault, 1, 9, "b.rni", CODE, None);
+    assert_eq!(times()[1], (9, None, Some(NOW + 3)), "nobody knows how old it is");
 }
 
 #[test]

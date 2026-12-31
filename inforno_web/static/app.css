@@ -59,7 +59,7 @@ input, select { color: var(--text); background: var(--field) }
 #menuPanel #theme { padding: 7px 10px }
 :focus-visible { outline: 2px solid var(--link); outline-offset: 2px }
 :root { --bars: 106px }
-canvas { width: 100vw; height: calc(100vh - var(--bars)); display: block; outline: none }
+canvas { width: 100vw; height: calc(100vh - var(--bars) - var(--strip, 0px)); display: block; outline: none }
 #loading { position: fixed; inset: 48% 0 auto; text-align: center; font-size: 20px; pointer-events: none }
 nav { display: flex; align-items: center; gap: 14px; height: 48px; padding: 0 16px; background: var(--panel); border-bottom: 1px solid var(--line) }
 nav summary, #openers button { color: var(--text); font-weight: 600; background: var(--button); padding: 7px 13px }
@@ -70,6 +70,9 @@ nav section { left: 0; right: auto; top: 41px; width: 340px; max-height: calc(10
 /* The tab "Folios". The notes keep the rest of the width. */
 #library { position: fixed; top: var(--bars); left: 0; bottom: 0; width: 300px; z-index: 6; overflow: auto; overscroll-behavior: contain; padding: 14px 16px; background: var(--panel); border-right: 1px solid var(--line); line-height: 1.5 }
 .folios canvas { width: calc(100vw - 300px); margin-left: 300px }
+#older { padding: 8px 16px; background: var(--surface); border-bottom: 1px solid var(--line); line-height: 1.5 }
+#older button { margin-left: 6px; border: 1px solid var(--edge); color: var(--link) }
+.folios #older { margin-left: 300px }
 .folios #locked { left: 300px }
 #openers { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 18px }
 #library p { color: var(--muted); font-size: 12px; margin: 6px 0 }
@@ -167,11 +170,13 @@ dialog button:not(.primary):hover, .drop:hover, .more:hover, .wide:hover, .link:
    "Folios" covers the notes. */
 @media (max-width: 599px) {
     :root { --bars: 142px }
-    nav { flex-wrap: wrap; height: 84px; align-content: center; row-gap: 2px }
+    nav { flex-wrap: wrap; height: auto; min-height: 84px; align-content: center; row-gap: 2px }
+    .compact nav { padding-block: 6px }
     #tabs { flex: 1 0 100% }
     #tabs button { flex: 1 }
     .compact #current { max-width: 50vw }
     #library { width: auto; right: 0; border-right: 0 }
     .folios canvas { width: 100vw; margin-left: 0 }
+    .folios #older { margin-left: 0 }
     .folios #locked { left: 0 }
 }

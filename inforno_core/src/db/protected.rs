@@ -8,14 +8,16 @@ use std::{
     fs::{self, File, Permissions},
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use inforno_folio::image::{self, OpenError};
-use inforno_rni::{Change, Kind, Prepared, Session, credential, inspect};
-pub use inforno_rni::{Error as RniError, Locator};
+use inforno_rni::{Change, Compared, Kind, Prepared, Seen, Session, credential, inspect};
+pub use inforno_rni::{Error as RniError, Locator, Older};
 use rusqlite::{Connection, OpenFlags, backup::{Backup, StepResult}};
 use tempfile::NamedTempFile;
 use zeroize::Zeroizing;
+use super::versions::Memory;
 
 pub const EXTENSION: &str = "rni";
 const MAGIC: &[u8; 4] = b"RNI\0";
@@ -41,6 +43,10 @@ pub enum ProtectedError {
     /// A copy was asked for at the place of the open Folio's own file.
     #[error("this is the open Folio's own file")]
     SameFile,
+    /// Nothing is saved into an older or separate version until the person
+    /// continues from it.
+    #[error("an older or separate version")]
+    Older,
     /// The other thing that an `.rni` can be.
     #[error("collections can't be opened yet")]
     Collection,
@@ -362,6 +368,39 @@ pub fn memory_copy(conn: &mut Connection) -> Result<Connection> {
     Ok(image::decode(&image)?)
 }
 
+/// Looks once a second, on a thread of its own, whether someone else has saved
+/// in the file of `folio`, and ends with it. Then the flag is set, once for each
+/// save, and `wake` is called.
+pub fn watch(folio: &Arc<Mutex<Protected>>, wake: impl Fn() + Send + 'static) -> Arc<AtomicBool> {
+    watch_every(Duration::from_secs(1), folio, wake)
+}
+
+fn watch_every(every: Duration, folio: &Arc<Mutex<Protected>>, wake: impl Fn() + Send + 'static) -> Arc<AtomicBool> {
+    let (folio, news) = (Arc::downgrade(folio), Arc::new(AtomicBool::new(false)));
+    let flag = news.clone();
+    std::thread::spawn(move || {
+        let mut noticed = None;
+        while let Some(folio) = folio.upgrade() {
+            // Busy means that it is being saved here.
+            let known = folio.try_lock().ok().map(|folio| (folio.path.clone(), folio.stamp));
+            drop(folio);
+            if let Some((path, stamp)) = known
+                && let Ok(now @ Some(_)) = stamp_on_disk(&path)
+            {
+                if now == stamp {
+                    noticed = None; // the same one may come back later
+                } else if now != noticed {
+                    noticed = now;
+                    flag.store(true, Ordering::Release);
+                    wake();
+                }
+            }
+            std::thread::sleep(every);
+        }
+    });
+    news
+}
+
 /// The unlocked `.rni` file behind an in-memory Folio.
 pub struct Protected {
     path: PathBuf,
@@ -370,6 +409,21 @@ pub struct Protected {
     stamp: Option<Stamp>,
     /// The number of its member list. Each new credential raises it.
     list_number: u32,
+    /// The state of the file with that stamp. The session can be ahead of it,
+    /// after a save that couldn't be stored.
+    seen: Seen,
+    /// What this device remembers about encrypted Folios. None in tests.
+    memory: Option<Memory>,
+    /// This file isn't the version that the device knows.
+    older: Option<Older>,
+}
+
+/// What another window, program or device has stored in the file of an open
+/// Folio, ready to go on with.
+pub struct Newer {
+    session: Session,
+    stamp: Option<Stamp>,
+    older: Option<Older>,
 }
 
 impl Protected {
@@ -378,7 +432,39 @@ impl Protected {
             path: path.to_owned(),
             stamp: stamp(file),
             list_number: session.list_number(),
+            seen: session.seen(),
             session,
+            memory: None,
+            older: None,
+        }
+    }
+
+    /// Compare the file, just opened or created, with what this device
+    /// remembers, and remember it. From now on, every save is remembered too.
+    pub fn known_to(mut self, memory: Option<Memory>) -> Self {
+        self.older = memory.as_ref().and_then(|memory| memory.judge(&self.path, &self.session));
+        self.memory = memory;
+        self.remember();
+        self
+    }
+
+    /// Set while this is an older or a separate version that nobody has
+    /// continued from. Then nothing is saved into its file.
+    pub fn older(&self) -> Option<Older> {
+        self.older
+    }
+
+    /// Go on with an older or separate version, as with any other. Call
+    /// `remember` afterwards, which writes a file.
+    pub fn continue_here(&mut self) {
+        self.older = None;
+    }
+
+    /// Remember the state of the file, unless it is an older version. If that
+    /// fails, the device only notices less later.
+    pub fn remember(&self) {
+        if let (Some(memory), None) = (&self.memory, self.older) {
+            let _ = memory.remember(&self.path, &self.session, false);
         }
     }
 
@@ -386,6 +472,11 @@ impl Protected {
     /// credentials than the one before.
     fn stored(&mut self, file: &[u8]) -> bool {
         self.stamp = stamp(file);
+        self.seen = self.session.seen();
+        self.older = None;
+        if let Some(memory) = &self.memory {
+            let _ = memory.remember(&self.path, &self.session, true);
+        }
         let before = std::mem::replace(&mut self.list_number, self.session.list_number());
         before != self.list_number
     }
@@ -436,6 +527,9 @@ impl Protected {
     }
 
     fn begin_save(&self) -> Result<File> {
+        if self.older.is_some() {
+            return Err(ProtectedError::Older);
+        }
         let guard = writer(&self.path)?;
         if stamp_on_disk(&self.path)? != self.stamp {
             return Err(ProtectedError::Conflict);
@@ -450,6 +544,38 @@ impl Protected {
         atomic_write(&self.path, &file)?;
         self.stored(&file);
         Ok(())
+    }
+
+    /// What someone else has stored in the file since it was opened or last
+    /// saved here. No code is needed (5.6). None if it's still the same save.
+    /// This changes nothing yet, because there may be edits by the time it's
+    /// ready. `Conflict` means that the file isn't a later version of this one.
+    pub fn newer(&self) -> Result<Option<(Connection, Newer)>> {
+        let file = read_container(&self.path)?;
+        let stamp = stamp(&file);
+        if stamp == self.stamp {
+            return Ok(None);
+        }
+        let (session, image) = self.session.take_over(&file, usize::MAX).map_err(|e| match e {
+            RniError::OldList | RniError::Other => ProtectedError::Conflict,
+            e => e.into(),
+        })?;
+        if session.compare(&self.seen) != Compared::Fine {
+            return Err(ProtectedError::Conflict);
+        }
+        let older = self.memory.as_ref().and_then(|memory| memory.judge(&self.path, &session));
+        Ok(Some((image::decode(&image)?, Newer { session, stamp, older })))
+    }
+
+    /// Go on with that version. Everything here must have been saved. Returns
+    /// whether it has other credentials. Call `remember` afterwards.
+    pub fn go_on(&mut self, newer: Newer) -> bool {
+        // It follows the version that is open. So it can only be an older one if
+        // that was one. (Another window may have saved and remembered once more.)
+        self.older = self.older.and(newer.older);
+        (self.session, self.stamp) = (newer.session, newer.stamp);
+        self.seen = self.session.seen();
+        std::mem::replace(&mut self.list_number, self.session.list_number()) != self.list_number
     }
 
     /// Take over an access code or recovery key that another window or
@@ -483,7 +609,15 @@ impl Protected {
         if self.is_at(path) {
             return Err(ProtectedError::SameFile);
         }
-        Ok(atomic_write(path, &read_container(&self.path)?)?)
+        let file = read_container(&self.path)?;
+        atomic_write(path, &file)?;
+        // Known like the file itself, so that it raises no alarm later.
+        if let (Some(memory), None) = (&self.memory, self.older)
+            && stamp(&file) == self.stamp
+        {
+            let _ = memory.remember_copy(path, &self.seen);
+        }
+        Ok(())
     }
 
     /// A new Folio at `path` with the contents in `image`. `pending` is from
@@ -496,7 +630,7 @@ impl Protected {
             return Err(ProtectedError::SameFile);
         }
         let conn = image::decode(image)?;
-        Ok((conn, Self::begin(path, pending, image)?))
+        Ok((conn, Self::begin(path, pending, image)?.known_to(self.memory.clone())))
     }
 
     /// The same Folio with a new access code. Runs Argon2id.

@@ -961,6 +961,8 @@ impl eframe::App for MyApp {
 
         crate::watch::banner(ui, state);
 
+        crate::protect::banner(ui, state);
+
         ui_side_panel(ui, state);
 
         ui_key_manager(ui, state);

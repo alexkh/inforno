@@ -370,14 +370,22 @@ def secrets(page):
     assert "🔒" not in page.inner_text("#library")
     shot(page, "10-secret-is-open")
     page.click("#chatsTab")
-    # Another program replaced it. The code is needed to read that version.
+    # Another program put an older version in its place. The open one never goes
+    # on with that, so the code is needed to read it, and it gets a remark.
     put(page, "secret_plans.rni", secret)
     status(page, "locked")
     reason(page, "Unlock it again")
     page.click("#unlock")
     page.fill("#credential", code)
     page.click("#unlockSubmit")
+    status(page, "older")
+    assert page.is_visible("#older") and "Older codes" not in page.inner_text("#older")
+    shot(page, "11-older-in-place")
+    # The newer one comes back. It goes on with that, and needs no code.
+    put(page, "secret_plans.rni", ours)
     status(page, "filed")
+    assert page.is_hidden("#older") and get(page, "secret_plans.rni") == ours
+    shot(page, "12-newer-came-back")
     # The code is remembered. It fits this version, wherever it comes from.
     page.click("#lock")
     status(page, "locked")
@@ -386,7 +394,7 @@ def secrets(page):
     page.check("#remember")
     page.click("#unlockSubmit")
     status(page, "filed")
-    put(page, "secret_plans.rni", ours)
+    put(page, "secret_plans.rni", secret)
     status(page, "locked")
     page.wait_for_selector("#unlockRemembered", state="visible")
     # A version with another code: no button, and nothing is tried.
@@ -397,11 +405,36 @@ def secrets(page):
     page.click("#unlock")
     page.fill("#credential", (folder / "newer.txt").read_text().strip())
     page.click("#unlockSubmit")
+    status(page, "older") # it lacks what was written here
+    page.click("#continueOlder")
     status(page, "filed")
+    assert get(page, "secret_plans.rni") == (folder / "Newer.rni").read_bytes(), "agreeing saves nothing"
     put(page, "secret_plans.rni", secret)
     status(page, "locked")
     page.wait_for_selector("#unlockRemembered", state="visible")
     page.click("#unlockRemembered")
+    status(page, "older")
+    assert "Older codes still open it" in page.inner_text("#older")
+    page.click("#continueOlder")
+    status(page, "filed")
+    # Edits here, and another program is faster. They move into a copy. The
+    # file never had them, so it isn't an older version because of that.
+    page.bring_to_front()
+    strip = page.evaluate("() => document.getElementById('older').offsetHeight")
+    assert strip == 0
+    page.mouse.click(700, 153 + 89)
+    page.wait_for_timeout(350)
+    page.keyboard.type("Too late", delay=30)
+    page.keyboard.press("Control+s")
+    put(page, "secret_plans.rni", (folder / "Newer.rni").read_bytes())
+    status(page, "changed")
+    page.click("#copy")
+    status(page, "saved")
+    choose(page, "Secret plans")
+    status(page, "locked")
+    page.click("#unlock")
+    page.fill("#credential", (folder / "newer.txt").read_text().strip())
+    page.click("#unlockSubmit")
     status(page, "filed")
     page.click("#lock")
     status(page, "locked")

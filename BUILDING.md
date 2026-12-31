@@ -443,7 +443,7 @@ their notes. Inspect the screenshots for wording, focus, layout and
 credential masking. The coordinates depend on the window manager and UI
 scale. Changes in layout can require updating the driver.
 
-Eight more tests run the same way. Use their names after `--test`, one at a
+Nine more tests run the same way. Use their names after `--test`, one at a
 time, because each needs the display to itself:
 
 - `chat_tree_ui` makes sub-chats, locks the Folio, moves one to the top level and
@@ -459,6 +459,8 @@ time, because each needs the display to itself:
   one, a second window, a folder that disappears, and a Realm.
 - `folio_search_ui` searches several Folios, opens results in them, also beside the
   results, and checks that nothing found in an encrypted Folio leaves it.
+- `versions_ui` puts an older version of an encrypted Folio in place of the file. It
+  must not be saved until "Continue from this version" is clicked.
 - `one_click_ui` unlocks with one click, holds Enter after Lock, changes the
   access code, puts an older version in place of the file and back, forgets
   everything while saving fails, and saves a recovery key. It needs storage that works:

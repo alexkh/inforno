@@ -85,6 +85,12 @@ browser and on any domain.
   over the other tab's list of saves, because it hasn't got those changes.
 - An encrypted file may be larger than the 64 MiB for plain ones. A Folio of
   more than 1 GiB is refused. Saving is never refused because of the size.
+- This browser remembers which versions it has seen, for each record and each file
+  in a folder ([section 6](../inforno_rni/FORMAT_RNI.md#6-what-a-device-remembers) of the
+  format). An older or separate version opens with a remark, and nothing is saved in
+  it until "Continue from this version". A picked file is stored as it is.
+- If the encryption worker stops, the code brings the keys back. A copy made after
+  that doesn't claim to follow what another tab has saved meanwhile.
 - A download is the stored container, not a save of its own. Otherwise it
   would have a save that no later version knows.
 - A record of the earlier format `.rne` stays in the list until it is deleted.
@@ -103,8 +109,10 @@ browser and on any domain.
 - An `.rni` file in an opened folder is saved into that file, and only as a
   complete container. The browser's copy is just as encrypted, and goes once
   the file is written and another Folio is opened. A remembered credential
-  stays. If the file changes elsewhere, the Folio locks and shows the new
-  version, or keeps your edits for a copy if there are any. New encrypted
+  stays. If the file changes elsewhere and nothing is unsaved, the Folio goes on
+  with the new version, and needs no code for that. It locks if the file isn't a
+  later version of the one that is open. If there are edits, it keeps them for a
+  copy. New encrypted
   Folios are made in the browser. Download them into the folder.
 
 ## Desktop
@@ -132,6 +140,16 @@ name or container, so SQLite never creates plaintext at that path.
   versions on conflict. Opening a file skips active temporary files.
   These checks coordinate local Inforno instances. Other editors and
   remote filesystems may ignore locks.
+- Another window or device that saves the file shows up within a second or two, if
+  nothing here is unsaved. No code is needed, also if the code was changed. If the
+  file isn't a later version of the open one, the open one stays and counts as not
+  saved.
+- `inforno_core::db::versions` remembers which versions this device has seen, in
+  `folio_versions.json` in Inforno's data folder ([section
+  6](../inforno_rni/FORMAT_RNI.md#6-what-a-device-remembers) of the format). It has paths,
+  container IDs and signed save records, but no keys, codes or text. An older or separate
+  version opens with a remark, and nothing is saved in it until "Continue from this
+  version". If the record is missing or damaged, there is nothing to compare.
 - Reloading, opening another Folio, switching Realms and locking save first
   and stay if saving fails. Closing the window waits for the last save. If
   it fails, a dialog offers to retry, Save As or quit without saving.

@@ -3,12 +3,13 @@
 //! an in-memory connection; `inforno_core::db::protected` writes the files.
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, mpsc::{Receiver, TryRecvError, channel}},
+    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, mpsc::{Receiver, TryRecvError, channel}},
     time::{Duration, Instant},
 };
 use eframe::egui;
 use inforno_core::common::FileOp;
-use inforno_core::db::protected::{self, Identity, Pending, Protected, ProtectedError};
+use inforno_core::db::protected::{self, Identity, Newer, Older, Pending, Protected, ProtectedError};
+use inforno_core::db::versions::Memory;
 use inforno_core::device_unlock::{Credential, Kind};
 use rusqlite::Connection;
 use rust_i18n::t;
@@ -30,6 +31,8 @@ pub fn describe(error: &ProtectedError) -> String {
         ProtectedError::Conflict => t!("protect_err_conflict").into(),
         ProtectedError::SameFile => t!("protect_err_same_file").into(),
         ProtectedError::Collection => t!("protect_err_collection").into(),
+        ProtectedError::Older => t!("older_unsaved").into(),
+        ProtectedError::Rni(E::Ended) => t!("protect_err_ended").into(),
         ProtectedError::Rni(E::Locked) => t!("protect_err_auth").into(),
         ProtectedError::Rni(E::Credential) => t!("protect_err_credential").into(),
         ProtectedError::Rni(E::Size | E::Damaged | E::Compression | E::Image) => t!("protect_err_damaged").into(),
@@ -48,6 +51,12 @@ fn failure(error: ProtectedError) -> (bool, String) {
     (matches!(error, ProtectedError::Conflict), describe(&error))
 }
 
+/// A Folio that was just opened or created, compared with what this device
+/// remembers. Reads and writes a file, so not on the UI thread if possible.
+pub fn known((conn, folio): (Connection, Protected)) -> (Connection, Protected) {
+    (conn, folio.known_to(Memory::of_this_device()))
+}
+
 /// The open encrypted Folio and its save state.
 pub struct Protection {
     folio: Arc<Mutex<Protected>>,
@@ -61,6 +70,12 @@ pub struct Protection {
     pub problem: Option<String>,
     /// Another program replaced the file. Autosave stops until Save As.
     conflict: bool,
+    /// An older or separate version. Autosave waits until the person continues
+    /// from it.
+    older: Option<Older>,
+    /// Someone else has saved, and what they saved, once it has been read.
+    outside: Option<Arc<AtomicBool>>,
+    newer: Option<Receiver<Result<Option<(Connection, Newer)>, ProtectedError>>>,
     retry: Option<Instant>,
     /// The window asked to close and waits for the last save.
     closing: bool,
@@ -71,6 +86,9 @@ pub struct Protection {
 impl Protection {
     pub fn new(folio: Protected, conn: &Connection) -> Self {
         Self {
+            older: folio.older(),
+            outside: None,
+            newer: None,
             folio: Arc::new(Mutex::new(folio)),
             seen: conn.total_changes(),
             generation: 0,
@@ -91,6 +109,12 @@ impl Protection {
 
     fn identity(&self) -> Identity {
         self.folio.lock().unwrap().identity()
+    }
+
+    /// Write down what the file has now, on a thread of its own.
+    fn remember(&self) {
+        let folio = self.folio.clone();
+        std::thread::spawn(move || folio.lock().unwrap().remember());
     }
 
     fn dirty(&self) -> bool {
@@ -251,9 +275,14 @@ pub fn tick(ctx: &egui::Context, state: &mut State) {
             Err(TryRecvError::Empty) => {}
         }
     }
+    go_on(ctx, state);
+    let Some(p) = state.protection.as_mut() else { return };
+    if p.closing && p.older.is_some() && p.dirty() {
+        p.problem = Some(t!("older_unsaved").into());
+    }
     let now = Instant::now();
     let due = p.closing || (p.changed + QUIET <= now && p.retry.is_none_or(|t| t <= now));
-    if p.job.is_none() && p.dirty() && !p.conflict && due && !(p.closing && p.problem.is_some()) {
+    if p.job.is_none() && p.dirty() && !p.conflict && p.older.is_none() && due && !(p.closing && p.problem.is_some()) {
         match protected::image_of(&mut state.view.db_conn) {
             Ok(image) => {
                 let (tx, rx) = channel();
@@ -287,6 +316,98 @@ pub fn tick(ctx: &egui::Context, state: &mut State) {
     }
 }
 
+/// Another window, program or device has saved. While nothing here is unsaved,
+/// show the new version, as `watch` does for a plain Folio. It needs no code.
+fn go_on(ctx: &egui::Context, state: &mut State) {
+    let Some(p) = state.protection.as_mut() else { return };
+    let outside = p.outside.get_or_insert_with(|| {
+        let ctx = ctx.clone();
+        protected::watch(&p.folio, move || ctx.request_repaint())
+    });
+    // A reply that is being written exists only here. The rest is shown after it.
+    let busy = p.generation != p.saved || p.job.is_some() || p.conflict || state.chat_streaming_state.streaming;
+    let Some(rx) = &p.newer else {
+        if !busy && outside.swap(false, Ordering::Acquire) {
+            let (tx, rx) = channel();
+            let (folio, ctx) = (p.folio.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let result = folio.lock().unwrap().newer();
+                let _ = tx.send(result);
+                ctx.request_repaint();
+            });
+            p.newer = Some(rx);
+        }
+        return;
+    };
+    let result = match rx.try_recv() {
+        Err(TryRecvError::Empty) => return,
+        Err(TryRecvError::Disconnected) => Ok(None),
+        Ok(result) => result,
+    };
+    p.newer = None;
+    match result {
+        // Something was changed here meanwhile: saving that finds the conflict.
+        _ if busy => outside.store(true, Ordering::Release),
+        Ok(None) => {}
+        Ok(Some((conn, newer))) => {
+            let (changed, older) = {
+                let mut folio = p.folio.lock().unwrap();
+                (folio.go_on(newer), folio.older())
+            };
+            p.older = older;
+            p.seen = conn.total_changes();
+            p.remember();
+            state.view.db_conn = conn;
+            if changed {
+                let windows = &mut state.protect_ui;
+                windows.device = Device::default();
+                // Prepared for the codes from before. They would come back.
+                if windows.preparing.take().is_some() | windows.credentials.take().is_some() {
+                    windows.notice = Some(t!("protect_changed_meanwhile").into());
+                }
+            }
+            if let Err(e) = state.view.reload_changed() {
+                state.error_msg = Some(t!("watch_failed", detail = e.to_string()).into());
+            }
+        }
+        // Not a later version of this one. What is open is in no file any more,
+        // so it counts as not saved.
+        Err(e @ (ProtectedError::Conflict | ProtectedError::Rni(protected::RniError::Ended))) => {
+            p.touch();
+            p.conflict = true;
+            p.problem = Some(describe(&e));
+        }
+        // Damaged, gone, or not complete yet. Saving finds out if it stays so.
+        Err(_) => {}
+    }
+}
+
+/// Strip under the menu bar while an older or separate version is open.
+pub fn banner(ui: &mut egui::Ui, state: &mut State) {
+    let Some(p) = state.protection.as_mut() else { return };
+    let Some(older) = p.older else { return };
+    let mut go = false;
+    egui::Panel::top("older_version_banner").show(ui, |ui| {
+        if state.is_modal_open {
+            ui.disable();
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label(t!("older_what", date = device_unlock::local_time(older.lacks)));
+            if older.old_list {
+                ui.label(t!("older_codes"));
+            }
+            go = ui.button(t!("older_continue")).clicked();
+            ui.weak(t!("older_note"));
+        });
+    });
+    if go {
+        p.folio.lock().unwrap().continue_here();
+        p.older = None;
+        p.problem = None;
+        p.remember();
+    }
+}
+
 /// Save now and wait. Before anything replaces or reopens the Folio.
 pub fn flush(state: &mut State) -> Result<(), String> {
     let Some(p) = state.protection.as_mut() else { return Ok(()) };
@@ -297,6 +418,9 @@ pub fn flush(state: &mut State) -> Result<(), String> {
     }
     if !p.dirty() {
         return Ok(());
+    }
+    if p.older.is_some() {
+        return Err(t!("older_unsaved").into());
     }
     let generation = p.generation;
     let result = protected::image_of(&mut state.view.db_conn)
@@ -343,6 +467,7 @@ pub fn save_as(state: &mut State, path: &Path) {
     match result {
         Ok(changed) => {
             p.conflict = false;
+            p.older = None;
             p.finish(generation, Ok(()));
             state.folio = path.to_owned();
             // Other credentials may have come with it.
@@ -542,6 +667,10 @@ fn lock(state: &mut State) {
 /// The status next to the Folio menu.
 pub fn status(ui: &mut egui::Ui, state: &State) {
     if let Some(p) = &state.protection {
+        if p.older.is_some() && p.problem.is_none() {
+            ui.label(format!("🔒 {}", t!("older_status"))).on_hover_text(t!("older_unsaved"));
+            return;
+        }
         let (text, color) = match (&p.problem, p.job.is_some() || p.dirty()) {
             (Some(problem), _) => (format!("🔒 {}", t!("protect_status_failed")), Some((ui.visuals().error_fg_color, problem.clone()))),
             (None, true) => (format!("🔒 {}", t!("protect_status_saving")), None),
@@ -565,11 +694,13 @@ pub fn menu(ui: &mut egui::Ui, state: &mut State) {
             if unsaved_edits(state) { state.protect_ui.confirm_lock = true } else { lock(state) }
             ui.close();
         }
-        if ui.button(t!("protect_new_code_btn")).clicked() {
+        // They are saved in the file, so they wait like any other change.
+        let writable = state.protection.as_ref().is_some_and(|p| p.older.is_none());
+        if ui.add_enabled(writable, egui::Button::new(t!("protect_new_code_btn"))).clicked() {
             prepare_from_folio(state, Purpose::Code);
             ui.close();
         }
-        if ui.button(t!("protect_new_recovery_btn")).clicked() {
+        if ui.add_enabled(writable, egui::Button::new(t!("protect_new_recovery_btn"))).clicked() {
             prepare_from_folio(state, Purpose::Recovery);
             ui.close();
         }
@@ -753,7 +884,7 @@ fn unlock_window(ctx: &egui::Context, state: &mut State) {
             let _ = tx.send(if one_click {
                 device_unlock::open(&perma.keys, &path)
             } else {
-                Protected::open(&path, &text).map_err(|e| Some(describe(&e)))
+                Protected::open(&path, &text).map(known).map_err(|e| Some(describe(&e)))
             });
             ctx.request_repaint();
         });
@@ -837,7 +968,7 @@ fn apply(ctx: &egui::Context, state: &mut State, purpose: Purpose, pending: Pend
             let plain = state.folio.clone();
             let result = protected::memory_copy(&mut state.view.db_conn).and_then(|mut conn| {
                 let folio = Protected::create(&path, pending, &mut conn)?;
-                Ok((conn, folio))
+                Ok(known((conn, folio)))
             });
             match result {
                 Ok((conn, folio)) => {
@@ -913,13 +1044,16 @@ fn close_window(ctx: &egui::Context, state: &mut State) {
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             if ui.button(t!("protect_keep_editing")).clicked() { action = Some(0); }
-            if ui.button(t!("protect_try_again")).clicked() { action = Some(1); }
+            if p.older.is_none() && ui.button(t!("protect_try_again")).clicked() { action = Some(1); }
             if ui.button(t!("menu_folio_save_as_btn")).clicked() { action = Some(2); }
             if ui.button(egui::RichText::new(t!("protect_quit_discard")).color(ui.visuals().error_fg_color)).clicked() { action = Some(3); }
         });
     });
     match action {
-        Some(0) => { p.closing = false; }
+        Some(0) => {
+            p.closing = false;
+            if p.older.is_some() { p.problem = None; }
+        }
         // A conflict stays a conflict: the core refuses to overwrite.
         Some(1) => { p.conflict = false; p.problem = None; p.retry = None; }
         Some(2) => {

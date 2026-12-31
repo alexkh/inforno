@@ -293,7 +293,17 @@ impl SavedList {
                                     || t!("device_no_limit"),
                                     |at| t!("device_until", date = format_date(at)),
                                 );
-                                ui.weak(format!("{kind} · {limit}"));
+                                ui.vertical(|ui| {
+                                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                                    ui.weak(format!("{kind} · {limit}"));
+                                    if let Some(created) = folio.times.created {
+                                        let changed = folio.times.modified.filter(|at| *at != created);
+                                        let created = t!("device_saved_at", date = local_time(created as i64));
+                                        ui.weak(changed.map_or(created.to_string(), |at| {
+                                            format!("{created}, {}", t!("device_changed_at", date = local_time(at as i64)))
+                                        }));
+                                    }
+                                });
                                 if ui.button(t!("device_list_forget")).on_hover_text(t!("device_list_forget_tooltip")).clicked() {
                                     forget = Some(Which::One(folio.id, folio.locator));
                                 }
@@ -315,6 +325,13 @@ impl SavedList {
         }
         news
     }
+}
+
+/// Date and time on this computer, for a note. Clocks can be wrong.
+pub fn local_time(seconds: i64) -> String {
+    chrono::DateTime::from_timestamp(seconds, 0).map_or_else(String::new, |time| {
+        time.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()
+    })
 }
 
 enum Which {
@@ -351,7 +368,7 @@ pub fn open(keys: &KeyStore, path: &Path) -> Result<(Connection, Protected), Opt
     let folio = Identity::read(path).map_err(|e| Some(describe(&e)))?;
     Err(Some(match keys.with_vault(|vault| store::find(vault, &folio, &SystemClock)) {
         Ok(Saved::Fits { credential, .. }) => match Protected::open(path, credential.as_str()) {
-            Ok(opened) => return Ok(opened),
+            Ok(opened) => return Ok(crate::protect::known(opened)),
             // Replaced in the moment after its locators were read
             Err(ProtectedError::Rni(RniError::Locked)) => return Err(None),
             Err(e) => describe(&e),

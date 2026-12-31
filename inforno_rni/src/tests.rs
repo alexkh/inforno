@@ -8,6 +8,7 @@ mod locators;
 mod members;
 mod saving;
 mod text;
+mod versions;
 
 thread_local! {
     /// How often Argon2id ran in this test.

@@ -120,6 +120,16 @@ pub struct SavedFolio {
     /// The file's name when it was saved, without its folder.
     pub name: String,
     pub expires: Option<u64>,
+    pub times: Times,
+}
+
+/// Unix seconds, to tell entries of the same Folio apart. Nothing is decided by
+/// them. None in an entry from before they were kept.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Times {
+    pub created: Option<u64>,
+    /// When the same credential was saved again, for example with another limit.
+    pub modified: Option<u64>,
 }
 
 /// When a limit of `days` from now ends (Unix seconds).
@@ -187,14 +197,19 @@ pub fn find(vault: &Vault, folio: &Identity, clock: &dyn Clock) -> Result<Saved,
     })
 }
 
-/// Everything that is saved. A Folio is in it once for each credential.
+/// Everything that is saved, by file name and age. A Folio is in it once for
+/// each credential.
 pub fn list(vault: &Vault, clock: &dyn Clock) -> Result<Vec<SavedFolio>, KeysError> {
     let now = clock.now();
-    Ok(read(vault, clock)?
+    let mut list: Vec<_> = read(vault, clock)?
         .into_iter()
         .filter(|(_, e)| !e.expired(now))
-        .map(|((id, locator), e)| SavedFolio { id, locator, kind: e.credential.kind, name: e.name, expires: e.expires })
-        .collect())
+        .map(|((id, locator), Entry { credential, name, expires, times })| {
+            SavedFolio { id, locator, kind: credential.kind, name, expires, times }
+        })
+        .collect();
+    list.sort_by(|a, b| (&a.name, a.times.created).cmp(&(&b.name, b.times.created)));
+    Ok(list)
 }
 
 /// Saves the credential with this locator, for every file that it opens. The
@@ -210,13 +225,19 @@ pub fn save(
     expires: Option<u64>,
     clock: &dyn Clock,
 ) -> Result<(), KeysError> {
+    let now = clock.now();
     let entry = Entry {
         credential: credential.clone(),
         name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
         expires,
+        times: Times { created: Some(now), modified: Some(now) },
     };
     change(vault, clock, |folios| {
-        folios.insert((id, locator), entry.clone());
+        let mut entry = entry.clone();
+        if let Some(before) = folios.get(&(id, locator)).filter(|e| !e.expired(now)) {
+            entry.times.created = before.times.created;
+        }
+        folios.insert((id, locator), entry);
     })
 }
 
@@ -266,6 +287,7 @@ struct Entry {
     credential: Credential,
     name: String,
     expires: Option<u64>,
+    times: Times,
 }
 
 impl Entry {
@@ -323,6 +345,8 @@ struct EntryOut<'a> {
     credential: &'a str,
     name: &'a str,
     expires: Option<u64>,
+    created: Option<u64>,
+    modified: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -340,6 +364,9 @@ struct EntryIn {
     credential: String,
     name: String,
     expires: Option<u64>,
+    // Not in the first records of this format
+    created: Option<u64>,
+    modified: Option<u64>,
 }
 
 /// Empty for no Folios, which empties the locker.
@@ -348,8 +375,15 @@ fn encode(folios: &Folios) -> Result<Zeroizing<Vec<u8>>, KeysError> {
         return Ok(Zeroizing::new(Vec::new()));
     }
     let mut out = RecordOut { format: FORMAT, folios: BTreeMap::new() };
-    for ((id, locator), Entry { credential, name, expires }) in folios {
-        let entry = EntryOut { kind: credential.kind, credential: credential.as_str(), name, expires: *expires };
+    for ((id, locator), Entry { credential, name, expires, times }) in folios {
+        let entry = EntryOut {
+            kind: credential.kind,
+            credential: credential.as_str(),
+            name,
+            expires: *expires,
+            created: times.created,
+            modified: times.modified,
+        };
         out.folios.entry(hex::encode(id)).or_default().insert(hex::encode(locator), entry);
     }
     // As large as a locker gets, so that it never grows and leaves credentials
@@ -384,13 +418,13 @@ fn decode(bytes: &[u8]) -> Result<Option<Folios>, KeysError> {
     let mut folios = Folios::new();
     for (id, entries) in serde_json::from_slice::<RecordIn>(bytes).map_err(bad)?.folios {
         let id = array(&id).ok_or_else(|| damaged("not a container ID"))?;
-        for (locator, EntryIn { kind, credential, name, expires }) in entries {
+        for (locator, EntryIn { kind, credential, name, expires, created, modified }) in entries {
             let text = Zeroizing::new(credential);
             let locator = array(&locator).ok_or_else(|| damaged("not a locator"))?;
             let credential = Credential::parse(&text)
                 .filter(|credential| credential.kind == kind)
                 .ok_or_else(|| damaged("not a credential of its kind"))?;
-            folios.insert((id, locator), Entry { credential, name, expires });
+            folios.insert((id, locator), Entry { credential, name, expires, times: Times { created, modified } });
         }
     }
     Ok(Some(folios))

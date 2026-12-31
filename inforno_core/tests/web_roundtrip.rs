@@ -353,6 +353,22 @@ fn browser_encrypted_folios() {
     };
     assert_eq!(session("copy.rni").compare(&session("rekeyed.rni").seen()), inforno_rni::Compared::Missing);
     assert_eq!(session("resumed.rni").compare(&session("rekeyed.rni").seen()), inforno_rni::Compared::Fine);
+    // An older version that went on is a version of its own.
+    let session = |name: &str| {
+        let file = fs::read(path(name)).unwrap();
+        inforno_rni::Session::open(&file, inforno_rni::Unlock::Code(&code), usize::MAX).unwrap().0
+    };
+    use inforno_rni::Compared::{Fine, Missing};
+    check(open("continued.rni", &code).unwrap(), "It goes on");
+    assert_eq!(session("continued.rni").compare(&session("Desktop.rni").seen()), Fine);
+    // Keys that came back with another tab's save: the copy follows only what
+    // was open in its own tab.
+    check(open("after_stop.rni", &code).unwrap(), "Edits here");
+    check(open("other_tab.rni", &code).unwrap(), "From the other tab");
+    for (from, expected) in [("before.rni", Fine), ("other_tab.rni", Missing)] {
+        assert_eq!(session("after_stop.rni").compare(&session(from).seen()), expected, "{from}");
+    }
+    assert_eq!(session("other_tab.rni").compare(&session("before.rni").seen()), Fine);
     // Created in the browser: its saved text file and dialog agree.
     let created = read("created-secrets.txt");
     let file = read("created.txt");

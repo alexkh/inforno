@@ -1,6 +1,6 @@
 import {
     openStore, list, load, select, write, visit, remove, recall, keep, forget,
-    rename, placed, drop, folders as storedFolders, addFolder, removeFolder,
+    rename, placed, drop, folders as storedFolders, addFolder, removeFolder, versions, saw,
 } from "./storage.js";
 import * as files from "./folders.js";
 import * as rni from "./rni.js";
@@ -49,6 +49,9 @@ const messages = {
     taken: ["There is already a file of this name.", "Файл с таким именем уже есть."],
     badName: ["A name can't have < > : \" / \\ | ? * or a dot at the start or end.", "В имени нельзя использовать < > : \" / \\ | ? * и точку в начале или в конце."],
     folder: ["Could not open this folder.", "Не удалось открыть эту папку."],
+    older: ["Older or separate version", "Более ранняя или отдельная версия"],
+    olderUnsaved: ["Nothing is saved in this older or separate version until you continue from it.", "В этой более ранней или отдельной версии ничего не сохраняется, пока вы не продолжите с неё."],
+    separate: ["Another tab saved a version that your edits don't follow. Export a copy without encryption to keep them.", "Другая вкладка сохранила версию, с которой ваши правки не связаны. Экспортируйте копию без шифрования, чтобы сохранить их."],
     rememberFailed: ["Unlocked, but this device could not remember the code.", "Разблокировано, но устройство не смогло запомнить код."],
 };
 // The encryption worker reports short codes. Keep them apart from SQLite's.
@@ -70,6 +73,8 @@ const stem = file => file.replace(/\.rn[oi]$/i, "");
 const LIMIT = 64 * 1024 * 1024;
 // The locators of an encrypted file are within its first bytes.
 const HEAD = 64 + 1024 * 1024;
+// The container ID in a state that the encryption module gives out.
+const container = state => Array.from(state.slice(1, 17), byte => byte.toString(16).padStart(2, "0")).join("");
 const small = matchMedia("(max-width: 599px)");
 
 // Other tabs can see which Folios are open, so that none drops the browser's
@@ -107,6 +112,10 @@ export async function startFolios(app, t, shown) {
     // What this device remembers for it: nothing, something that "fits" the
     // file, something for an "other" version, or "unknown".
     let remembered;
+    // The state of the open encrypted Folio as it was last stored. And if it is an
+    // older or a separate version: `{ lacks, oldList }`. Then nothing is saved
+    // until the person continues from it.
+    let mine, older;
     const secure = () => meta.kind === "rni";
     const say = key => t(...messages[key]);
     const canRemember = Boolean(globalThis.crypto?.subtle);
@@ -117,6 +126,7 @@ export async function startFolios(app, t, shown) {
 
     function status() {
         if (locked) return "locked";
+        if (older && !["conflict", "storage", "exported"].includes(state)) return "older";
         if (state !== "saved" || !meta.place) return state;
         if (fileState !== "ok") return fileState;
         return meta.place.pending ? "filing" : "filed";
@@ -129,7 +139,18 @@ export async function startFolios(app, t, shown) {
         const now = status();
         el("status").textContent = say(now);
         el("status").dataset.state = now;
-        el("copy").hidden = !["conflict", "storage", "changed", "gone"].includes(now);
+        el("copy").hidden = !["conflict", "storage", "changed", "gone", "older"].includes(now);
+        el("older").hidden = !older;
+        if (older) {
+            const date = new Date(older.lacks * 1000).toLocaleString(document.documentElement.lang);
+            el("olderWhat").textContent = [
+                t(`This is an older or separate version. It lacks a save from ${date} that this browser knows.`,
+                  `Это более ранняя или отдельная версия. В ней нет сохранения от ${date}, которое известно этому браузеру.`),
+                older.oldList ? t("Older codes still open it, also for someone who has been removed since.",
+                    "Старые коды всё ещё открывают её, в том числе тем, у кого доступа больше нет.") : "",
+                t("Nothing is saved here until you continue.", "Пока вы не продолжите, здесь ничего не сохраняется."),
+            ].filter(Boolean).join(" ");
+        }
         el("reopen").hidden = !meta.place || fileState !== "permission";
         el("lock").hidden = !secure() || locked;
         el("download").textContent = secure() ? t("↓ Download .rni", "↓ Скачать .rni") : t("↓ Download .rno", "↓ Скачать .rno");
@@ -137,6 +158,7 @@ export async function startFolios(app, t, shown) {
         el("plainActions").hidden = secure();
         el("secureActions").hidden = !secure();
         for (const button of el("secureActions").querySelectorAll("button")) button.disabled = locked;
+        if (older) el("newCode").disabled = el("newRecovery").disabled = true;
         el("forget").hidden = !remembered;
         el("locked").hidden = !locked;
         el("lockedName").textContent = meta.name;
@@ -166,8 +188,9 @@ export async function startFolios(app, t, shown) {
     const queue = work => serial(work).catch(report);
 
     async function save() {
-        if (!dirty || state === "conflict" || locked) return;
+        if (!dirty || state === "conflict" || locked || older) return;
         const version = generation;
+        let done = false;
         try {
             if (!db) db = await openStore();
             let bytes = app.snapshot();
@@ -177,13 +200,49 @@ export async function startFolios(app, t, shown) {
             dirty = version !== generation;
             state = dirty ? "pending" : downloaded === generation && !meta.place ? "downloaded" : "saved";
             fileLater();
+            done = true;
         } catch (error) {
             state = error === "conflict" ? "conflict" : "storage";
             if (error !== "conflict" && error !== "storage" && typeof error === "string") report(error);
             if (error === "worker") setTimeout(resume);
         }
         refresh();
+        if (done && secure()) await rememberSave();
     }
+
+    // --- What this browser remembers of encrypted Folios (section 6) ---
+    // If that fails, it only notices less later. Tabs take turns.
+    const remembering = work =>
+        (navigator.locks ? navigator.locks.request("inforno versions", work) : work()).catch(() => {});
+    // A Folio from a folder is known by its file, not by the browser's copy.
+    const inFile = () => !meta.place?.pending;
+
+    // The Folio has just been opened. Is it the version that this browser knows?
+    async function compareVersion() {
+        await remembering(async () => {
+            mine = await crypt("seen");
+            if (!mine) return; // a new one
+            const id = container(mine);
+            const { own, newest } = await versions(db, meta.id, id);
+            older = await crypt("judge", [own ?? new Uint8Array(), newest]);
+            if (!older) await saw(db, meta.id, id, inFile() && mine, await crypt("newest", [newest, false]));
+        });
+    }
+
+    // It has just been stored in this browser.
+    async function rememberSave() {
+        await remembering(async () => {
+            mine = await crypt("seen");
+            const id = container(mine);
+            const { newest } = await versions(db, meta.id, id);
+            await saw(db, meta.id, id, inFile() && mine, await crypt("newest", [newest, true]));
+        });
+    }
+
+    // Its file or record has the state `mine`.
+    const rememberFile = () => remembering(async () => {
+        if (secure() && mine) await saw(db, meta.id, container(mine), mine);
+    });
 
     // The browser's copy is saved first. The file follows once typing stops, so
     // that a sync program doesn't upload every word.
@@ -204,6 +263,7 @@ export async function startFolios(app, t, shown) {
             const stamp = await files.save(folder, record.meta.place, record.bytes);
             meta = { ...meta, place: (await placed(db, meta, stamp))?.place ?? meta.place };
             fileState = "ok";
+            await rememberFile();
         } catch (error) {
             fileState = ["permission", "changed", "gone"].includes(error) ? error : "failed";
         }
@@ -313,7 +373,9 @@ export async function startFolios(app, t, shown) {
             fileState = "ok";
             if (record.meta.kind === "rni") {
                 const wasOpen = !locked;
+                if (wasOpen && await goOn(record)) return;
                 enterLocked(record.meta);
+                mine = undefined;
                 await lookForRemembered(record.bytes);
                 if (wasOpen) problem = "reread";
                 refresh();
@@ -326,6 +388,22 @@ export async function startFolios(app, t, shown) {
         }
     }
 
+    // Go on with a newer version of the open Folio, for which its session needs no
+    // code. Nothing is unsaved here. Returns false if the file doesn't follow
+    // the version that is open. Then it is opened like any other.
+    async function goOn(record) {
+        if (!secure() || !mine) return false;
+        const navigation = app.navigation(); // it stays in this page
+        let image;
+        try {
+            image = await crypt("takeOver", [record.bytes, mine]);
+        } catch {
+            return false;
+        }
+        await usePending({ ...record.meta, kind: "rni" }, restoring(image, navigation), true);
+        return true;
+    }
+
     // The worker and its keys are gone, but the edits are still here. Open the
     // last stored copy only to recover the session; keep the current document.
     function resume() {
@@ -333,9 +411,15 @@ export async function startFolios(app, t, shown) {
         credentialDialog({ name: meta.name, editable: false, attempt: ({ text }) => serial(async () => {
             const record = await load(db, meta.id);
             const image = await crypt("open", [record.bytes, text], [record.bytes.buffer]);
+            const newer = record.meta.revision !== meta.revision; // from another tab
             image.fill(0);
             // With the newest stored codes, so no replaced one comes back.
             await crypt("commit");
+            // But the edits don't follow that tab's saves, and mustn't claim it.
+            if (newer) await crypt("backTo", [mine]).catch(error => {
+                rni.lock();
+                throw error;
+            });
             problem = undefined;
             if (dirty) await save();
             refresh();
@@ -373,13 +457,15 @@ export async function startFolios(app, t, shown) {
     };
 
     // Switch documents. A pending encryption session becomes active only
-    // after its Folio is installed. Returns false if nothing changed.
-    async function use(next, install, pending = false, stay = false) {
+    // after its Folio is installed. Returns false if nothing changed. `file` is
+    // an encrypted file that was picked.
+    async function use(next, install, pending = false, stay = false, file) {
         clearTimeout(timer);
         if (dirty) await save();
         if (dirty && state === "pending") await save();
         if (!stay) await saveFile();
         if (dirty) {
+            if (older) report("olderUnsaved");
             if (downloaded !== generation || !confirm(t(
                 "This tab has unsaved changes. Leave only if you kept the downloaded copy.",
                 "В этой вкладке есть несохранённые изменения. Продолжайте, только если сохранили скачанную копию."
@@ -402,8 +488,20 @@ export async function startFolios(app, t, shown) {
         } else {
             rni.lock();
         }
-        remembered = undefined;
-        if (pending) await lookForRemembered();
+        remembered = mine = older = undefined;
+        if (pending) {
+            await lookForRemembered();
+            await compareVersion();
+        }
+        // A picked file is kept as it is. A save of its own would make a version of
+        // it that nobody meant, and later ones from elsewhere would lack it.
+        if (file && dirty) {
+            await write(db, meta, file).then(kept => {
+                meta = kept;
+                dirty = false;
+                state = "saved";
+            }, () => { state = "storage"; });
+        }
         if (!stay) showTab("chats");
         el("protect").open = false;
         refresh();
@@ -413,10 +511,10 @@ export async function startFolios(app, t, shown) {
         return true;
     }
 
-    async function usePending(next, install) {
+    async function usePending(next, install, stay, file) {
         let done = false;
         try {
-            done = await use(next, install, true);
+            done = await use(next, install, true, stay, file);
         } finally {
             if (!done) await rni.call("discard").catch(() => {});
         }
@@ -424,8 +522,8 @@ export async function startFolios(app, t, shown) {
     }
 
     // Decrypted bytes are wiped from the page after SQLite has copied them.
-    const restoring = image => () => {
-        try { app.restore(image, ""); } finally { image.fill(0); }
+    const restoring = (image, navigation = "") => () => {
+        try { app.restore(image, navigation); } finally { image.fill(0); }
     };
 
     function enterLocked(record) {
@@ -434,6 +532,7 @@ export async function startFolios(app, t, shown) {
         meta = { ...record, kind: "rni" };
         hold(meta.id);
         locked = true;
+        older = undefined;
         dirty = false;
         generation++;
         state = "saved";
@@ -443,7 +542,7 @@ export async function startFolios(app, t, shown) {
         if (!secure() || locked) return;
         clearTimeout(timer);
         if (dirty) await save();
-        if (dirty) return report("lockFailed");
+        if (dirty) return report(older ? "olderUnsaved" : "lockFailed");
         await lookForRemembered();
         enterLocked(meta);
         refresh();
@@ -470,6 +569,7 @@ export async function startFolios(app, t, shown) {
         if (dirty) timer = setTimeout(() => queue(save), 450);
         fileLater();
         refresh();
+        await rememberSave();
     }
 
     // Remembered credentials are encrypted with a key that never leaves the
@@ -729,7 +829,7 @@ export async function startFolios(app, t, shown) {
     async function openEncrypted(bytes, name) {
         await credentialDialog({ name, editable: true, attempt: ({ nickname, text, remember }) => serial(async () => {
             const image = await crypt("open", [bytes.slice(), text]);
-            if (!await usePending(fresh(nickname, "rni"), restoring(image))) return;
+            if (!await usePending(fresh(nickname, "rni"), restoring(image), false, bytes)) return;
             if (remember && canRemember) await rememberCredential(meta.id, text).then(
                 () => { remembered = "fits"; refresh(); }, () => report("rememberFailed"));
             bytes.fill(0);
@@ -951,6 +1051,24 @@ export async function startFolios(app, t, shown) {
         });
     };
 
+    // One click makes it a version like any other.
+    el("continueOlder").onclick = () => queue(async () => {
+        older = undefined;
+        refresh();
+        await rememberFile();
+        await save();
+    });
+    // The canvas has a fixed place, so it makes room for the remark, and for a
+    // status on a phone that needs another line.
+    const bar = document.querySelector("nav");
+    const room = new ResizeObserver(() => {
+        const { style } = document.documentElement;
+        style.setProperty("--bars", bar.offsetTop + bar.offsetHeight + "px");
+        style.setProperty("--strip", el("older").offsetHeight + "px");
+    });
+    room.observe(bar);
+    room.observe(el("older"));
+
     el("dismiss").onclick = () => { problem = undefined; refresh(); };
     el("new").onsubmit = event => {
         event.preventDefault();
@@ -994,6 +1112,7 @@ export async function startFolios(app, t, shown) {
         }
         // From a folder: the edits move into the copy, and the file stays as it is.
         const moved = meta.place && state === "saved" && meta.id;
+        older = undefined;
         meta = fresh(meta.name + t(" (copy)", " (копия)"), meta.kind);
         hold(meta.id);
         fileState = "ok";

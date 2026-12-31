@@ -1,7 +1,7 @@
 //! The encryption worker's WASM module. Secrets stay in this instance.
 //! Errors are short stable codes, never document contents.
-use inforno_rni::{Change, Error, Kind, Prepared, Session, credential, inspect};
-use js_sys::{Date, Object, Reflect, Uint8Array};
+use inforno_rni::{Change, Compared, Error, Kind, Prepared, Seen, Session, credential, inspect};
+use js_sys::{Array, Date, Object, Reflect, Uint8Array};
 use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
 use zeroize::Zeroizing;
@@ -36,6 +36,7 @@ fn code(error: Error) -> JsValue {
         Error::Damaged | Error::Compression | Error::Image => "damaged",
         Error::Author => "author",
         Error::ReadOnly => "readOnly",
+        Error::OldList | Error::Other | Error::Changed => "separate",
         _ => "crypto",
     })
 }
@@ -126,6 +127,66 @@ pub fn take_members(file: Vec<u8>) -> Result<(), JsValue> {
     ACTIVE.with_borrow_mut(|session| {
         session.as_mut().ok_or_else(locked)?.take_members(&file, MAX_IMAGE).map(drop).map_err(code)
     })
+}
+
+/// States of a container that the page has stored, section 6 of the format. They
+/// have no secrets. Bytes of another version count as nothing.
+fn states(bytes: &Array) -> Vec<Seen> {
+    bytes.iter().filter_map(|bytes| Seen::from_bytes(&Uint8Array::new(&bytes).to_vec()).ok()).collect()
+}
+
+fn with_active<T>(work: impl FnOnce(&Session) -> T) -> Result<T, JsValue> {
+    ACTIVE.with_borrow(|session| Ok(work(session.as_ref().ok_or_else(locked)?)))
+}
+
+/// The state to remember, or undefined for a new container that has no save yet.
+/// Ask right after `commit`, or once a save is stored.
+#[wasm_bindgen]
+pub fn seen() -> Result<Option<Vec<u8>>, JsValue> {
+    with_active(|session| (!session.saves().is_empty()).then(|| session.seen().to_bytes()))
+}
+
+/// Whether the active Folio is an older or a separate version for this device:
+/// `{lacks, oldList}`, or undefined. `own` is empty for an unknown place.
+#[wasm_bindgen]
+pub fn judge(own: Vec<u8>, newest: Array) -> Result<JsValue, JsValue> {
+    let older = with_active(|session| session.judge(Seen::from_bytes(&own).ok().as_ref(), &states(&newest)))?;
+    let Some(older) = older else { return Ok(JsValue::UNDEFINED) };
+    let result = Object::new();
+    Reflect::set(&result, &"lacks".into(), &(older.lacks as f64).into())?;
+    Reflect::set(&result, &"oldList".into(), &older.old_list.into())?;
+    Ok(result.into())
+}
+
+/// The newest saves of the container, now that the active Folio is one of the
+/// files that this device has seen.
+#[wasm_bindgen]
+pub fn newest(known: Array, saved: bool) -> Result<Array, JsValue> {
+    with_active(|session| {
+        session.newest(&states(&known), saved).iter().map(|seen| Uint8Array::from(&seen.to_bytes()[..])).collect()
+    })
+}
+
+/// Go on with a newer file of the active Folio, without a code. Its session
+/// stays pending until commit. `seen` is the state that is open. A file that
+/// doesn't follow it is refused.
+#[wasm_bindgen]
+pub fn take_over(file: Vec<u8>, seen: Vec<u8>) -> Result<Uint8Array, JsValue> {
+    let seen = Seen::from_bytes(&seen).map_err(code)?;
+    let (session, image) = with_active(|session| session.take_over(&file, MAX_IMAGE))?.map_err(code)?;
+    if session.compare(&seen) != Compared::Fine {
+        return Err("separate".into());
+    }
+    PENDING.set(Some(Pending::Opened(session)));
+    Ok(Uint8Array::from(&image[..]))
+}
+
+/// The keys were lost and came back with a newer file, but the open document is
+/// from the save `seen`.
+#[wasm_bindgen]
+pub fn back_to(seen: Vec<u8>) -> Result<(), JsValue> {
+    let seen = Seen::from_bytes(&seen).map_err(code)?;
+    ACTIVE.with_borrow_mut(|session| session.as_mut().ok_or_else(locked)?.back_to(&seen).map_err(code))
 }
 
 #[wasm_bindgen]

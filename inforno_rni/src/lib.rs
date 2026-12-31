@@ -13,7 +13,7 @@ mod seen;
 
 pub use layout::{Kind, Locator, MAX_ACTIVE, MAX_RECORDS, Member, Overview, Record, Role, inspect};
 pub use members::{Change, NewKeys};
-pub use seen::{Compared, Seen};
+pub use seen::{Compared, Older, Seen};
 use crypto::{derive, fresh, fresh_key, hash, public_key, seal, sign, stretch, unseal, unseal_with_nonce, verify};
 use layout::{Access, MAX_ACCESS, RECORD, SAVES, SIGNATURE, START, Slot, Start, array};
 

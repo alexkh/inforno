@@ -741,3 +741,41 @@ fn a_plain_copy_takes_over_permissions() {
     copy_plain(&path, &copy).unwrap();
     assert_eq!(mode(&copy), 0o600, "a replaced file keeps its own");
 }
+
+#[test]
+fn a_watch_notices_what_others_store_and_ends_with_the_folio() {
+    use std::sync::mpsc::{TryRecvError, channel};
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut conn, folio, secrets) = created(dir.path());
+    let image = image_of(&mut conn).unwrap();
+    let folio = Arc::new(Mutex::new(folio));
+    let (tx, woken) = channel();
+    const SOON: Duration = Duration::from_millis(10);
+    let news = watch_every(SOON, &folio, move || { let _ = tx.send(()); });
+    let quiet = || (0..20).all(|_| { std::thread::sleep(SOON); !news.swap(false, Ordering::Acquire) });
+    folio.lock().unwrap().save(&image).unwrap();
+    assert!(quiet(), "its own save");
+    let ours = fs::read(&path).unwrap();
+    let (_, mut other) = Protected::open(&path, &secrets.code.unwrap()).unwrap();
+    for _ in 0..2 {
+        other.save(&image).unwrap();
+        woken.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(news.swap(false, Ordering::Acquire));
+        assert!(quiet() && woken.try_recv().is_err(), "once for each save");
+    }
+    // The open one comes back, and then the other one again.
+    let theirs = fs::read(&path).unwrap();
+    fs::write(&path, &ours).unwrap();
+    assert!(quiet());
+    fs::write(&path, &theirs).unwrap();
+    woken.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(news.swap(false, Ordering::Acquire) && quiet());
+    // A file that isn't complete yet, or is gone, is no news.
+    fs::write(&path, &fs::read(&path).unwrap()[..500]).unwrap();
+    assert!(quiet());
+    fs::remove_file(&path).unwrap();
+    assert!(quiet());
+    drop(folio);
+    std::thread::sleep(SOON * 20);
+    assert_eq!(woken.try_recv(), Err(TryRecvError::Disconnected));
+}

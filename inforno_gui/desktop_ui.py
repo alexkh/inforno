@@ -327,6 +327,45 @@ def one_click():
     assert app.wait(timeout=15) == 0
 
 
+def versions():
+    """An older version in place of the file: a remark, and nothing is saved
+    until someone continues from it."""
+    enter(code)
+    note("First", 513)
+    older = folio.read_bytes()
+    note("Second", 171)
+    lock()
+    folio.write_bytes(older)
+    enter(code)
+    shot("a1-older")
+    click(340, 220)
+    x("type", "--delay", 35, "In the older one")
+    time.sleep(0.4)
+    click(68, 330)
+    time.sleep(4)
+    assert folio.read_bytes() == older, "it was saved without asking"
+    x("key", "alt+F4")
+    time.sleep(1)
+    shot("a2-close")
+    assert app.poll() is None
+    click(230, 360)  # Keep editing
+    time.sleep(0.5)
+    shot("a3-still-open")
+    click(640, 60)  # Continue from this version
+    for _ in range(60):
+        if folio.read_bytes() != older:
+            break
+        time.sleep(0.2)
+    assert folio.read_bytes() != older, "it doesn't go on"
+    time.sleep(1)
+    shot("a4-goes-on")
+    lock()
+    enter(code)
+    shot("a5-like-any-other")
+    x("key", "alt+F4")
+    assert app.wait(timeout=15) == 0
+
+
 def save_as():
     """A plain Folio: Save As and Save a Copy to another drive, and mistakes.
 
@@ -629,7 +668,7 @@ def folio_search():
 assert x("getdisplaygeometry") == "800 600", "use a dedicated 800x600 Xvfb display"
 steps = {"one-click": one_click, "new-keys": new_keys, "saved-list": saved_list,
          "chat-tree": chat_tree, "save-as": save_as, "two-windows": two_windows, "folios": folios,
-         "folio-search": folio_search}.get(sys.argv[2])
+         "folio-search": folio_search, "versions": versions}.get(sys.argv[2])
 if steps:
     with launch(home, sys.argv[3] if sys.argv[2] == "save-as" else folio.parent) as app:
         try:
@@ -670,6 +709,7 @@ with launch(home) as first:
         assert folio.read_bytes() != before, "desktop autosave did not publish"
         time.sleep(0.8)
         shot("04-autosaved")
+        older = folio.read_bytes()
         click(60, 35)
         click(80, 115)
         click(240, 160)
@@ -700,8 +740,15 @@ with launch(home) as first:
         assert folio.read_bytes() != before
         app = other
         activate(other)
-        before = folio.read_bytes()
-        click(340, 513)
+        time.sleep(1.5)
+        shot("10-went-on")  # with both notes, and without a code
+        # An older version isn't a later one, so it doesn't go on with that.
+        newer = folio.read_bytes()
+        folio.write_bytes(older)
+        before = older
+        time.sleep(2.5)
+        shot("10-older-in-place")
+        click(340, 249)
         x("type", "--delay", 35, "Concurrent edit")
         time.sleep(0.4)
         click(68, 282)
@@ -720,6 +767,7 @@ with launch(home) as first:
         enter("Separate.rni")
         assert folio.with_name("Separate.rni").is_file()
         assert folio.read_bytes() == before
+        folio.write_bytes(newer)
         shot("14-separate")
         x("key", "alt+F4")
         assert other.wait(timeout=15) == 0

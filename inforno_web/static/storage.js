@@ -177,7 +177,7 @@ export function removeFolder(db, id, open) {
             for (const { place, ...row } of all.result) {
                 if (place?.folder !== id) continue;
                 if (place.pending || row.id === open) {
-                    kept.add("remember:" + row.id);
+                    kept.add("remember:" + row.id).add("seen:" + row.id);
                     store("folios").put(row);
                 } else {
                     store("folios").delete(row.id);
@@ -187,19 +187,21 @@ export function removeFolder(db, id, open) {
             const keys = store("state").getAllKeys();
             keys.onsuccess = () => {
                 for (const key of keys.result) {
-                    if (key.startsWith(`remember:place:${id}/`) && !kept.has(key)) store("state").delete(key);
+                    if (/^(remember|seen):/.test(key) && key.includes(`:place:${id}/`) && !kept.has(key)) store("state").delete(key);
                 }
             };
         };
     });
 }
 
-// Delete one browser copy, including any credential remembered for it.
+// Delete one browser copy, including any credential remembered for it. What was
+// seen of a file in a folder stays, because the file does.
 export function remove(db, id) {
     return transaction(db, ["folios", "images", "state"], "readwrite", store => {
         store("folios").delete(id);
         store("images").delete(id);
         store("state").delete("remember:" + id);
+        if (!id.startsWith("place:")) store("state").delete("seen:" + id);
         const last = store("state").get("last");
         last.onsuccess = () => {
             if (last.result === id) store("state").delete("last");
@@ -225,5 +227,23 @@ export function keep(db, id, entry) {
 export function forget(db, id) {
     return transaction(db, ["state"], "readwrite", store => {
         store("state").delete("remember:" + id);
+    });
+}
+
+// What this browser has seen of encrypted Folios: the state of each record or
+// file, and the newest saves of each container. They tell an older version from
+// a newer one, and hold no secrets.
+export function versions(db, id, container) {
+    return transaction(db, ["state"], "readonly", store => {
+        const own = store("state").get("seen:" + id);
+        const newest = store("state").get("newest:" + container);
+        return () => ({ own: own.result, newest: newest.result ?? [] });
+    });
+}
+
+export function saw(db, id, container, own, newest) {
+    return transaction(db, ["state"], "readwrite", store => {
+        if (own) store("state").put(own, "seen:" + id);
+        if (newest) store("state").put(newest, "newest:" + container);
     });
 }

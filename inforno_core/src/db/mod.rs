@@ -13,6 +13,7 @@ pub mod cache;
 pub mod migrate;
 pub mod protected;
 pub mod shelf;
+pub mod versions;
 pub mod watch;
 
 /// Where Inforno creates new Folios unless told otherwise:

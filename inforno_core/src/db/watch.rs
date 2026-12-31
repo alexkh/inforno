@@ -161,7 +161,8 @@ mod tests {
         false
     }
 
-    const WRITE: &str = "INSERT INTO rno_chat(id, title) VALUES (random(), 'x')";
+    // A small id. A random one would raise the ids of every other test in this process.
+    const WRITE: &str = "INSERT INTO rno_chat(id, title) SELECT ifnull(max(id), 0) + 1, 'x' FROM rno_chat";
 
     #[test]
     fn it_notices_others_and_not_itself() {

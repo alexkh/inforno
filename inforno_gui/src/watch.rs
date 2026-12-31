@@ -1,5 +1,5 @@
 //! What another window or program does to the file of the open plain Folio.
-//! An encrypted one is in memory: `protect` looks at its file when it saves.
+//! An encrypted one is in memory: `Protected::watch` notices when its file changes.
 use eframe::egui;
 use inforno_core::db::watch::{Place, Watch};
 use rust_i18n::t;
