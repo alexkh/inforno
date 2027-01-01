@@ -96,7 +96,7 @@ pub(super) fn render_user_msg(
                     .corner_radius(5.0)
                     .fill(ui.visuals().extreme_bg_color)
                     .show(ui, |ui| {
-                        render_msg_header(ui, msg_ui, msg.msg_role.label(), msg, actions);
+                        render_msg_header(ui, ctx.reading, msg_ui, msg.msg_role.label(), msg, actions);
                         render_msg_content(ui, ctx, actions, msg, msg_ui, (max_w - 20.0) as usize);
                         render_attachments(ui, msg, &ctx.math_cache);
                     });
@@ -127,7 +127,7 @@ fn render_assistant_msg(
                     ui.set_max_width(item_width - 25.0);
 
                     let label = format!("{}:", msg.name.as_deref().unwrap_or("assistant"));
-                    render_msg_header(ui, msg_ui, &label, msg, actions);
+                    render_msg_header(ui, ctx.reading, msg_ui, &label, msg, actions);
 
                     if let Some(reasoning) = msg.reasoning.as_deref().filter(|r| !r.is_empty()) {
                         if msg_ui.show_raw {
@@ -146,13 +146,16 @@ fn render_assistant_msg(
 
 fn render_msg_header(
     ui: &mut egui::Ui,
+    reading: bool,
     msg_ui: &mut ChatMsgUi,
     label: &str,
     msg: &ChatMsg,
     actions: &mut ChatActions,
 ) {
     ui.horizontal(|ui| {
-        render_msg_menu(ui, msg.id, actions, false);
+        if !reading {
+            render_msg_menu(ui, msg.id, actions, false);
+        }
 
         ui.label(RichText::new(label).strong());
         #[cfg(target_arch = "wasm32")]

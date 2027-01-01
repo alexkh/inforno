@@ -331,7 +331,7 @@ impl PaneBehavior<'_> {
                     }
 
                     Pane::Score { source } => {
-                        let response = crate::score::score_editor(ui, tile_id, source);
+                        let response = crate::score::score_editor(ui, tile_id, source, self.view.is_reading());
                         if let Some(bytes) = response.save {
                             self.host.save_score(bytes);
                         }

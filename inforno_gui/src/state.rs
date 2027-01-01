@@ -7,7 +7,7 @@ use inforno_render::view::ChatView;
 use tokio::runtime::Handle;
 use egui::Color32;
 use inforno_core::common::{ChatRouter, ApiKey, ChatStreamEvent, FileOp, FileOpMsg, MyError, OllamaDownloading};
-use inforno_core::db::{connect_folio_db, folio_or_home_path, mod_msg_content_reasoning, open_scratch_folio};
+use inforno_core::db::{connect_folio_db, folio_or_home_path, mod_msg_content_reasoning, open_scratch_folio, read_folio_db};
 use inforno_core::db::migrate::OldFormat;
 use inforno_core::db::cache::{get_cache_db_conn, get_ollama_model_names, get_openr_model_names};
 use crate::talker_config::{TalkerConfigState, ui_talker_config};
@@ -85,6 +85,8 @@ pub struct MyAppPermanent {
     /// for the key manager and the security report to show.
     pub vault_notices: Mutex<Option<Vec<String>>>,
     pub folio: Option<PathBuf>,
+    /// Open that Folio in the reading mode (`--read-only`). Only at the start.
+    pub read_only: bool,
     pub active_realm_name: Mutex<Option<String>>,
     /// Set at boot when `--realm <name>` was given but the Realm has no
     /// resolvable default Folio yet. Consumed once by `State::new`, which
@@ -200,9 +202,10 @@ impl State {
     pub fn new(
         permanent: Arc<MyAppPermanent>,
         new_folio: Option<PathBuf>,
-        op_tx: Sender<FileOpMsg>
+        op_tx: Sender<FileOpMsg>,
+        reading: bool,
     ) -> Self {
-        Self::build(permanent, new_folio, op_tx, None)
+        Self::build(permanent, new_folio, op_tx, None, reading)
     }
 
     /// An unlocked encrypted Folio: its in-memory connection and its file.
@@ -212,8 +215,9 @@ impl State {
         conn: rusqlite::Connection,
         protection: crate::protect::Protection,
         op_tx: Sender<FileOpMsg>,
+        reading: bool,
     ) -> Self {
-        Self::build(permanent, Some(path), op_tx, Some((conn, protection)))
+        Self::build(permanent, Some(path), op_tx, Some((conn, protection)), reading)
     }
 
     fn build(
@@ -221,6 +225,7 @@ impl State {
         new_folio: Option<PathBuf>,
         op_tx: Sender<FileOpMsg>,
         unlocked: Option<(rusqlite::Connection, crate::protect::Protection)>,
+        reading: bool,
     ) -> Self {
         let is_home = new_folio.is_none();
         let mut openr_model_names: Vec<String> = vec![];
@@ -253,10 +258,10 @@ impl State {
             (None, Ok(path)) if inforno_core::db::protected::is_encrypted(&path) => {
                 folio_unavailable = Some(rust_i18n::t!("protect_banner_locked",
                     path = path.display().to_string()).into());
-                protect_ui.unlock = Some(crate::protect::UnlockPrompt::new(path.clone()));
+                protect_ui.unlock = Some(crate::protect::UnlockPrompt::new(path.clone(), reading));
                 (scratch(), path)
             }
-            (None, Ok(path)) => match connect_folio_db(&path) {
+            (None, Ok(path)) => match if reading { read_folio_db(&path) } else { connect_folio_db(&path) } {
                 Ok(conn) => (conn, path),
                 Err(MyError::LegacyFolio(version)) => {
                     folio_unavailable = Some(format!(
@@ -410,9 +415,13 @@ impl State {
         let folio_name_default = realm_awaiting_folio.as_deref().map(inforno_core::names::file_name).unwrap_or_default();
 
         // 2. Load Initial Data (using the valid 'conn')
-        let (view, unreadable) = ChatView::new(conn);
+        let (mut view, unreadable) = ChatView::new(conn);
         if let Some(e) = unreadable {
             initial_error_msg.get_or_insert(e);
+        }
+        let reading = reading || protection.as_ref().is_some_and(|p| p.reads_only());
+        if let Err(e) = view.set_reading(reading && folio_unavailable.is_none()) {
+            initial_error_msg.get_or_insert(view.why(&e));
         }
 
         // --- 2. API Key: saved in vaultorno, or entered for this session only ---
@@ -594,15 +603,22 @@ impl State {
     /// Re-initializes the state in place.
     /// Useful if you want to refresh DB connections or reload API keys
     /// without restarting the application.
-    /// Stays in the open Realm if that Realm lists `folio`.
+    /// Stays in the open Realm if that Realm lists `folio`, and in the reading mode if
+    /// it's the same Folio.
     pub fn reload(&mut self, folio: Option<PathBuf>) {
         let realm = self.perma.active_realm_name.lock().unwrap().clone();
-        self.open(realm, folio);
+        let reading = crate::reading::chosen_for(self, folio.as_deref());
+        self.open_as(realm, folio, reading);
     }
 
     /// Open a Folio of the Realm `realm`. Without a Realm, open a Folio on
     /// its own, which closes the open Realm.
     pub fn open(&mut self, realm: Option<String>, folio: Option<PathBuf>) {
+        self.open_as(realm, folio, false);
+    }
+
+    /// The same, in the reading mode or for editing.
+    pub fn open_as(&mut self, realm: Option<String>, folio: Option<PathBuf>, reading: bool) {
         // An encrypted Folio exists only in memory. Save it first, or stay.
         if let Err(message) = crate::protect::flush(self) {
             self.error_msg = Some(crate::protect::stays(self, message));
@@ -612,7 +628,7 @@ impl State {
         *self.perma.active_realm_name.lock().unwrap() = realm;
         // It may be about a copy that was only just finished.
         let notice = self.protect_ui.notice.take();
-        *self = Self::new(self.perma.clone(), folio, self.op_tx.clone());
+        *self = Self::new(self.perma.clone(), folio, self.op_tx.clone(), reading);
         self.protect_ui.notice = notice;
     }
 }
@@ -620,7 +636,7 @@ impl State {
 pub struct MyApp {
     ctx: egui::Context,
     perma: Arc<MyAppPermanent>,
-    state: State,
+    pub state: State,
     op_rx: Receiver<FileOpMsg>,
 }
 
@@ -632,13 +648,14 @@ impl MyApp {
         cc.egui_ctx.add_bytes_loader(Arc::new(crate::image_guard::FileGuard));
         let (tx, rx) = channel();
         let folio = permanent.folio.clone();
+        let reading = permanent.read_only;
         let perma_arc = Arc::new(permanent);
         let state_perma = perma_arc.clone();
 
         Self {
             ctx: cc.egui_ctx.clone(),
             perma: perma_arc,
-            state: State::new(state_perma, folio, tx),
+            state: State::new(state_perma, folio, tx, reading),
             op_rx: rx,
         }
     }
@@ -794,7 +811,7 @@ impl eframe::App for MyApp {
                         match file_op_msg.path {
                             Some(path) if state.folio_unavailable.is_none()
                                 && inforno_core::db::protected::is_encrypted(&path) => {
-                                crate::protect::open_candidate(state, path);
+                                crate::protect::open_candidate(state, path, false);
                             }
                             path => state.open(None, path),
                         }
@@ -806,7 +823,7 @@ impl eframe::App for MyApp {
                         crate::save_folio::picked(&ctx, state, switch, path);
                     }
                 }
-                FileOp::SavePlainCopy | FileOp::SaveEncryptedCopy => {
+                FileOp::SavePlainCopy | FileOp::SaveEncryptedCopy | FileOp::OwnCopy => {
                     if let (false, Some(path)) = (file_op_msg.cancelled, &file_op_msg.path) {
                         crate::protect::picked(state, file_op_msg.op.clone(), path);
                     }

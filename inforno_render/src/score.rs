@@ -123,7 +123,8 @@ pub fn editor_id(tile_id: egui_tiles::TileId) -> egui::Id {
 
 /// The score pane: the ABC text on the left, its score on the right.
 /// Selecting text highlights its marks; clicking a mark selects its text.
-pub fn score_editor(ui: &mut egui::Ui, tile_id: egui_tiles::TileId, source: &mut String) -> ScoreResponse {
+/// While `reading`, the text can only be selected.
+pub fn score_editor(ui: &mut egui::Ui, tile_id: egui_tiles::TileId, source: &mut String, reading: bool) -> ScoreResponse {
     let editor_id = editor_id(tile_id);
     let selection = editor_selection(ui.ctx(), editor_id, source);
     let mut out = ScoreResponse::default();
@@ -140,7 +141,8 @@ pub fn score_editor(ui: &mut egui::Ui, tile_id: egui_tiles::TileId, source: &mut
             .with_syntax(bulat::editor::Syntax::abc())
             .with_numlines(true)
             .v_auto_shrink(false);
-        if editor.show(ui, source).output.response.has_focus() {
+        let shown = if reading { editor.show(ui, &mut source.as_str()) } else { editor.show(ui, source) };
+        if shown.output.response.has_focus() {
             keep_selection(ui.ctx(), editor_id);
         }
         egui::ScrollArea::vertical()

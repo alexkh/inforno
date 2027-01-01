@@ -9,7 +9,7 @@ use std::{
 };
 use eframe::egui;
 use inforno_core::common::FileOp;
-use inforno_core::db::{connect_folio_db, protected, watch::Place};
+use inforno_core::db::{connect_folio_db, folios_dir, protected, watch::Place};
 use inforno_core::names;
 use rust_i18n::t;
 use crate::protect;
@@ -30,7 +30,7 @@ pub struct Saving {
 /// The save dialog for every kind of copy, with a suggested name.
 pub fn dialog(state: &mut State, op: FileOp) {
     let encrypted = match op {
-        FileOp::SavePlainCopy => false,
+        FileOp::SavePlainCopy | FileOp::OwnCopy => false,
         FileOp::SaveEncryptedCopy => true,
         _ => state.protection.is_some(),
     };
@@ -47,9 +47,16 @@ pub fn dialog(state: &mut State, op: FileOp) {
         folder = dir.to_owned();
         dialog = dialog.initial_directory(folder.clone());
     }
+    // Not beside the shared file either. Inforno's own folder is made with the first Folio.
+    if matches!(op, FileOp::OwnCopy) && let Some(own) = folios_dir().filter(|own| std::fs::create_dir_all(own).is_ok()) {
+        folder = own;
+        dialog = dialog.initial_directory(folder.clone());
+    }
     let mut name = suggested(state, encrypted || state.protection.is_some());
     if new_keys {
         name.push_str("_new");
+    } else if matches!(op, FileOp::OwnCopy) {
+        name = protect::own_name(state, name);
     }
     let name = names::free_name(&name, |name| folder.join(format!("{name}.{extension}")).exists());
     state.pending_file_dialog_op = Some(op);
@@ -181,7 +188,9 @@ fn switch_to(state: &mut State, path: PathBuf) -> Result<(), String> {
         state.reload(Some(path));
         return Ok(());
     }
-    state.view.db_conn = connect_folio_db(&path).map_err(|e| e.to_string())?;
+    let conn = connect_folio_db(&path).map_err(|e| e.to_string())?;
+    // The reading mode was for the old file.
+    state.view.replace_conn(conn).and_then(|()| state.view.set_reading(false)).map_err(|e| state.view.why(&e))?;
     state.folio = path;
     state.is_in_home_folio = false;
     // What another window wrote just before the copy is in it too.

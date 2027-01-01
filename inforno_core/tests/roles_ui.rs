@@ -1,5 +1,5 @@
 //! Coauthors who aren't the owner, in the desktop app: what they see, what gets into the
-//! file, and what happens when the owner changes their role or removes them. The apps
+//! file, how they go on in a copy of their own, and what happens when the owner changes their role or removes them. The apps
 //! can't add anyone yet, so the test is the owner, with the codec alone. Run it like
 //! `desktop_ui`, on a dedicated X11 display:
 //! `cargo test --release --locked -p inforno_core --test roles_ui -- --ignored`
@@ -100,7 +100,7 @@ fn roles_ui() {
         assert!(Protected::open(&own, code).is_err());
     }
     let plain = plain_notes(&tmp.path().join("boris.rno"));
-    assert_eq!(plain.last().unwrap(), "Boris too late");
-    let exported = fs::read_to_string(tmp.path().join("vera.md")).unwrap();
-    assert!(exported.contains("Only Vera sees this") && exported.contains("From the owner"), "{exported}");
+    assert!(plain.ends_with(&["Boris too late".into(), "Boris goes on".into()]), "{plain:?}");
+    let vera = plain_notes(&tmp.path().join("home/data/inforno/folios/Notebook_vera.rno"));
+    assert_eq!(vera, ["From the owner", "Owner two", "Only in Vera's copy"]);
 }

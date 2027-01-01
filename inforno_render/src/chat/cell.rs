@@ -253,6 +253,14 @@ pub(super) fn render_note_cell(
     let edit_mode_id = ui.scope_id().with(format!("note_edit_mode_{}", msg.id));
     let mut is_edit_mode = ui.data(|d| d.get_temp::<bool>(edit_mode_id).unwrap_or(false));
 
+    if ctx.reading {
+        msg_ui.open_in_edit = false;
+        if is_edit_mode {
+            msg_ui.leave_edit = true;
+        }
+    } else {
+        msg_ui.show_source = false;
+    }
     if std::mem::take(&mut msg_ui.leave_edit) && is_edit_mode {
         leave_edit_mode(ui, edit_mode_id);
         is_edit_mode = false;
@@ -275,7 +283,9 @@ pub(super) fn render_note_cell(
     cell_row(ui, max_w, |ui| {
         note_frame(ui).show(ui, |ui| {
             ui.horizontal(|ui| {
-                render_msg_menu(ui, msg.id, actions, true);
+                if !ctx.reading {
+                    render_msg_menu(ui, msg.id, actions, true);
+                }
 
                 let changed = is_edit_mode && edit_changed(ui, msg, edit_mode_id);
                 // In a narrow pane, Save and Cancel need the title's place.
@@ -294,7 +304,7 @@ pub(super) fn render_note_cell(
                         ui.label(RichText::new(rust_i18n::t!("note_local")).color(ui.visuals().warn_fg_color).small())
                             .on_hover_text(rust_i18n::t!("note_local_hint"));
                     }
-                } else if cfg!(not(target_arch = "wasm32")) {
+                } else if cfg!(not(target_arch = "wasm32")) && !ctx.reading {
                     // In the browser the Folio status covers even the active draft.
                     if msg.is_unsaved {
                         ui.label(RichText::new(rust_i18n::t!("unsaved")).color(ui.visuals().warn_fg_color).small());
@@ -308,6 +318,10 @@ pub(super) fn render_note_cell(
                         ui.ctx().copy_text(note_content.clone());
                     }
 
+                    if ctx.reading {
+                        ui.toggle_value(&mut msg_ui.show_source, rust_i18n::t!("raw"));
+                        return;
+                    }
                     let toggle_label = if is_edit_mode { rust_i18n::t!("view_cell") } else { rust_i18n::t!("edit_cell") };
                     if ui.toggle_value(&mut is_edit_mode, toggle_label)
                         .on_hover_text(rust_i18n::t!("edit_keys"))
@@ -330,7 +344,18 @@ pub(super) fn render_note_cell(
                 });
             });
 
-            if is_edit_mode {
+            if msg_ui.show_source {
+                // `&str` can be selected and copied, but not changed.
+                crate::chat::editor(ui)
+                    .id_source(format!("note_source_{}", msg.id))
+                    .with_syntax(syntax_for(is_rhai))
+                    .with_numlines(false)
+                    .with_rows(num_lines)
+                    .vscroll(false)
+                    .v_auto_shrink(true)
+                    .desired_width(content_width(ui, max_w))
+                    .show(ui, &mut note_content.as_str());
+            } else if is_edit_mode {
                 render_note_editor(
                     ui, actions, msg, msg_ui, &mut note_content,
                     num_lines, is_rhai, max_w, edit_mode_id,

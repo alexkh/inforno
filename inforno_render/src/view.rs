@@ -24,6 +24,8 @@ pub type Changed = HashMap<i64, Option<String>>;
 pub struct ChatView {
     /// The open Folio.
     pub db_conn: Connection,
+    /// Only for reading, see `set_reading`.
+    reading: bool,
     /// Every chat in the Folio, in tree order, for the side panel.
     pub db_chats: Vec<DbChat>,
     /// Which of them are unfolded there.
@@ -126,6 +128,7 @@ impl ChatView {
 
         let view = Self {
             db_conn,
+            reading: false,
             db_chats,
             folding: Folding::default(),
             presets,
@@ -149,6 +152,33 @@ impl ChatView {
             pending_score_panes: Vec::new(),
         };
         (view, error)
+    }
+
+    /// The reading mode: nothing in the Folio can be changed, and no script runs.
+    pub fn is_reading(&self) -> bool {
+        self.reading
+    }
+
+    /// Switches the reading mode on or off. What can change the Folio isn't on the
+    /// screen then, and SQLite refuses to write, in case a place was forgotten.
+    pub fn set_reading(&mut self, on: bool) -> rusqlite::Result<()> {
+        self.db_conn.pragma_update(None, "query_only", on)?;
+        self.reading = on;
+        Ok(())
+    }
+
+    /// Goes on with another connection, in the same mode. Also after an error: the old one
+    /// may belong to a version that isn't open any more.
+    pub fn replace_conn(&mut self, conn: Connection) -> rusqlite::Result<()> {
+        self.db_conn = conn;
+        self.db_conn.pragma_update(None, "query_only", self.reading)
+    }
+
+    /// Whether something is typed that isn't in the open Folio yet.
+    pub fn has_typed(&self) -> bool {
+        self.open_chats.values().any(|chat| {
+            !chat.draft_note.trim().is_empty() || chat.msg_pool.values().any(|m| m.is_unsaved)
+        })
     }
 
     /// Reloads the side panel's list of chats from the Folio.

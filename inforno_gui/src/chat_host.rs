@@ -44,6 +44,7 @@ pub fn ui_chat(ui: &mut egui::Ui, state: &mut State) {
     let enabled = !state.is_modal_open;
     let mut host = DesktopHost {
         folio: &state.folio,
+        reading: state.view.is_reading(),
         project_root: &state.project_root,
         active_realm: &state.active_realm,
         op_tx: &state.op_tx,
@@ -71,9 +72,16 @@ fn read_only_note(realm: &Option<ActiveRealm>, path: &Path) -> Option<bulat::Sav
     })
 }
 
+/// In place of Save, while the Folio is open only for reading.
+fn reading_note() -> bulat::SaveNote {
+    bulat::SaveNote { text: t!("reader_status").into(), tooltip: t!("reading_file_tooltip").into() }
+}
+
 /// The parts of `State` the chat view's host needs.
 struct DesktopHost<'a> {
     folio: &'a Path,
+    /// Only for reading: files open without a way to change them, and nothing runs.
+    reading: bool,
     project_root: &'a Option<PathBuf>,
     active_realm: &'a Option<ActiveRealm>,
     op_tx: &'a Sender<FileOpMsg>,
@@ -120,7 +128,7 @@ impl ChatHost for DesktopHost<'_> {
         let key = (msg_id, chunk_idx);
         ui.add_space(6.0);
 
-        if let Some(workflow) = render_comfy_workflow_button(ui, code) {
+        if !self.reading && let Some(workflow) = render_comfy_workflow_button(ui, code) {
             *self.show_workflow_editor = true;
             self.workflow_editor_state.pending_import_json = Some(workflow);
             ui.ctx().request_repaint();
@@ -153,7 +161,8 @@ impl ChatHost for DesktopHost<'_> {
                 }
             },
             |ui| {
-                if let Some((path, _)) = &resolved {
+                // It looks into the file as soon as it's drawn, and writes to it.
+                if let Some((path, _)) = resolved.as_ref().filter(|_| !self.reading) {
                     render_inline_diff_controls(
                         ui, self.inline_diffs, key, code, path, self.project_root, self.active_realm,
                     );
@@ -162,7 +171,7 @@ impl ChatHost for DesktopHost<'_> {
         );
 
         // --- BODY: inline diff tool if one was mounted, otherwise plain code ---
-        if let Some(diff) = self.inline_diffs.get_mut(&key) {
+        if let Some(diff) = self.inline_diffs.get_mut(&key).filter(|_| !self.reading) {
             ui.push_id(format!("diff_app_wrapper_{}_{}", msg_id, chunk_idx), |ui| {
                 egui::Frame::default()
                     .inner_margin(4.0)
@@ -187,7 +196,9 @@ impl ChatHost for DesktopHost<'_> {
             Pane::Editor { path, content: _ } => {
                 if let Some(app) = self.editor_apps.get_mut(&tile_id) {
                     app.active = is_active;
-                    app.save_note = read_only_note(self.active_realm, path);
+                    // What was typed before the reading mode can still be saved.
+                    app.read_only = self.reading && !app.is_dirty;
+                    app.save_note = if app.read_only { Some(reading_note()) } else { read_only_note(self.active_realm, path) };
                     if let Some(action) = app.show(ui) {
                         match action {
                             bulat::EditorAction::SaveRequested => {
@@ -218,14 +229,18 @@ impl ChatHost for DesktopHost<'_> {
                     app.right_filepath = None;
                     app.search_state_id = Some(egui::Id::unique("tab_search").with(tile_id));
                     app.active = is_active;
-                    app.save_note = read_only_note(self.active_realm, path);
+                    app.read_only = self.reading && !app.changed;
+                    app.save_note = if app.read_only { Some(reading_note()) } else { read_only_note(self.active_realm, path) };
 
                     let (save_left, _) = app.show(ui);
 
                     if save_left {
-                        if let Err(e) = std::fs::write(&path, &app.left_code_real) {
-                            *self.error_msg = Some(format!("Failed to save file: {}", e));
-                            *self.is_modal_open = true;
+                        match std::fs::write(&path, &app.left_code_real) {
+                            Ok(()) => app.changed = false,
+                            Err(e) => {
+                                *self.error_msg = Some(format!("Failed to save file: {}", e));
+                                *self.is_modal_open = true;
+                            }
                         }
                     }
                 } else {

@@ -10,7 +10,7 @@ use std::{
 use eframe::egui;
 use inforno_core::common::FileOp;
 use inforno_core::db::protected::{self, Identity, Newer, Older, OpenError, Pending, Protected, ProtectedError, Role, Standing, is_memory};
-use inforno_core::db::versions::Memory;
+use inforno_core::db::{connect_folio_db, folios_dir, versions::Memory};
 use inforno_core::device_unlock::{Credential, Kind};
 use inforno_render::view::Changed;
 use rusqlite::Connection;
@@ -74,6 +74,8 @@ enum Work {
     Copy(PathBuf),
     /// A copy that isn't encrypted
     Plain(PathBuf),
+    /// The same for someone who can't change the file. They go on in it.
+    Own(PathBuf),
 }
 
 struct Job {
@@ -109,6 +111,15 @@ enum Cut {
     Apart,
 }
 
+/// What the strip under the menu bar is about.
+#[derive(Clone, Copy, PartialEq)]
+struct Strip {
+    cut: Option<Cut>,
+    /// Something here is not in the file.
+    changes: bool,
+    outdated: bool,
+}
+
 /// The open encrypted Folio and its save state.
 pub struct Protection {
     /// Whoever writes keeps this locked, so the UI thread must not wait for it while
@@ -133,13 +144,14 @@ pub struct Protection {
     older: Option<Older>,
     /// What the person may do in the container.
     role: Role,
+    nickname: String,
     cut: Option<Cut>,
     /// For a reader with changes: the file has a newer version by now.
     outdated: bool,
     /// The generation that is in a plain copy, if nothing goes into the file.
     kept: Option<u64>,
-    /// What the strip about local changes says, if it is there.
-    strip: Option<(Option<Cut>, bool)>,
+    /// The strip for someone who can't change the file, if it is there.
+    strip: Option<Strip>,
     /// With changes here: what a newer file says about the person.
     standing: Option<Receiver<Option<Standing>>>,
     /// The changes here are given up. `newer` brings what is in the file.
@@ -159,6 +171,7 @@ impl Protection {
         Self {
             older: folio.older(),
             role: folio.role(),
+            nickname: folio.nickname().to_owned(),
             cut: None,
             outdated: false,
             kept: None,
@@ -208,9 +221,28 @@ impl Protection {
     }
 
     /// Nothing goes from here into the file: the person may only read it, or their
-    /// access has ended. Everything else works, and stays in this window.
-    fn local(&self) -> bool {
+    /// access has ended. What someone was typing by then stays in this window, and they
+    /// can go on with it there. Everyone else is in the reading mode.
+    pub fn local(&self) -> bool {
         self.role == Role::Reader || self.cut.is_some()
+    }
+
+    /// A reader with nothing of their own in this window.
+    pub fn reads_only(&self) -> bool {
+        self.role == Role::Reader && self.cut.is_none() && !self.dirty()
+    }
+
+    /// Whether `path` is in the folder of the shared file, or in one below it. Inforno's
+    /// own folder is below a file that is right in the home folder, but nobody syncs it
+    /// with that.
+    fn is_beside(&self, path: &Path) -> bool {
+        let folder = |path: &Path| std::path::absolute(path).ok().and_then(|p| {
+            let folder = p.parent()?;
+            Some(folder.canonicalize().unwrap_or_else(|_| folder.to_owned()))
+        });
+        let (Some(there), Some(shared)) = (folder(path), folder(&self.path)) else { return false };
+        let own = folios_dir().map(|own| own.canonicalize().unwrap_or(own));
+        there.starts_with(&shared) && !own.is_some_and(|own| there.starts_with(&own) && !shared.starts_with(&own))
     }
 
     /// Whether something would be lost with this window.
@@ -303,9 +335,9 @@ fn begin(state: &mut State, work: Work, ctx: Option<egui::Context>) -> Result<()
     let folio = p.folio.clone();
     let to = match &work {
         Work::Save => None,
-        Work::As(path) | Work::Copy(path) | Work::Plain(path) => Some(path.clone()),
+        Work::As(path) | Work::Copy(path) | Work::Plain(path) | Work::Own(path) => Some(path.clone()),
     };
-    let plain = matches!(work, Work::Plain(_));
+    let plain = matches!(work, Work::Plain(_) | Work::Own(_));
     std::thread::spawn(move || {
         let save = |folio: &mut Protected| image.as_ref().map(|image| folio.save(image).map_err(failure));
         let outcome = match (&to, &image) {
@@ -367,6 +399,10 @@ fn collect(state: &mut State, job: Job, outcome: Option<Outcome>) -> Result<(), 
             p.path = path.clone();
             p.finish(job.generation, Ok(()));
             state.folio = path;
+            // The reading mode was for the old file.
+            if role != Role::Reader {
+                state.view.set_reading(false).map_err(|e| state.view.why(&e))?;
+            }
             // Other credentials may have come with it.
             state.protect_ui.device = Device::default();
             if changed {
@@ -382,8 +418,42 @@ fn collect(state: &mut State, job: Job, outcome: Option<Outcome>) -> Result<(), 
             p.kept = Some(job.generation);
             state.protect_ui.notice = Some(t!("protect_plain_saved", path = path.display().to_string()).into());
         }
+        (_, Work::Own(path)) => {
+            p.observe(&state.view.db_conn);
+            if p.generation != job.generation {
+                // Something was typed meanwhile, and the copy needs it.
+                p.asked.push_front(Work::Own(path));
+                return Ok(());
+            }
+            go_on_in(state, path)?;
+        }
         _ => {}
     }
+    Ok(())
+}
+
+/// Go on in `path`, an exact copy of the open Folio that isn't encrypted. Tabs and what
+/// is being typed stay as they are, because every ID is the same.
+fn go_on_in(state: &mut State, path: PathBuf) -> Result<(), String> {
+    let conn = connect_folio_db(&path).map_err(|e| e.to_string())?;
+    state.view.replace_conn(conn)
+        .and_then(|()| state.view.set_reading(false))
+        .map_err(|e| state.view.why(&e))?;
+    (state.view.changed, state.view.only_here) = (None, false);
+    state.protection = None;
+    state.protect_ui = ProtectUi {
+        news: Some(News::new(t!("own_plain_done", path = path.display().to_string()), false)),
+        ..Default::default()
+    };
+    // The copy isn't one of the Realm's Folios.
+    if let Some(realm) = state.perma.active_realm_name.lock().unwrap().take() {
+        (state.active_realm, state.project_root, state.active_workspace_name) = (None, None, None);
+        state.realm_legacy_keys.clear();
+        state.error_msg = Some(t!("realm_closed_unlisted", realm = realm, duty = crate::chat_host::GUI_DUTY,
+            path = path.display().to_string()).into());
+    }
+    state.folio = path;
+    state.is_in_home_folio = false;
     Ok(())
 }
 
@@ -427,6 +497,8 @@ pub struct UnlockPrompt {
     device: Device,
     /// Whether to save what is typed now.
     remember: Remember,
+    /// Open it in the reading mode, whoever unlocks it.
+    pub reading: bool,
 }
 
 struct UnlockJob {
@@ -439,9 +511,10 @@ struct UnlockJob {
 }
 
 impl UnlockPrompt {
-    pub fn new(path: PathBuf) -> Self {
+    pub fn new(path: PathBuf, reading: bool) -> Self {
         Self {
             path,
+            reading,
             open: true,
             focus: true,
             text: String::new(),
@@ -498,17 +571,13 @@ pub struct ProtectUi {
     credentials: Option<Credentials>,
     confirm_plain: bool,
     confirm_lock: bool,
+    /// Someone's own copy would go beside the shared file, unencrypted.
+    beside: Option<PathBuf>,
     pub notice: Option<String>,
     /// What is saved on this device for the open Folio, if anything.
     device: Device,
     saved_list: SavedList,
     news: Option<News>,
-}
-
-fn unsaved_edits(state: &State) -> bool {
-    state.view.open_chats.values().any(|chat| {
-        !chat.draft_note.trim().is_empty() || chat.msg_pool.values().any(|m| m.is_unsaved)
-    })
 }
 
 /// Once per frame: notice changes, autosave, collect results, guard closing.
@@ -521,11 +590,15 @@ pub fn tick(ctx: &egui::Context, state: &mut State) {
         None | Some(Err(TryRecvError::Empty)) => None,
         Some(result) => Some(result.ok()),
     };
+    let closing = p.closing;
     if let Some(outcome) = outcome
         && let Some(job) = p.job.take()
         && let Err(message) = collect(state, job, outcome)
     {
         copy_failed(state, message);
+    }
+    if closing && state.protection.is_none() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close); // it waited for that copy
     }
     go_on(ctx, state);
     let Some(p) = state.protection.as_mut() else { return };
@@ -568,6 +641,7 @@ pub fn tick(ctx: &egui::Context, state: &mut State) {
     // The notes say themselves which of them the file hasn't got.
     state.view.changed.get_or_insert_default();
     state.view.only_here = p.local();
+    crate::reading::tick(state);
 }
 
 /// Another window, program or device has saved. While nothing here is unsaved,
@@ -633,6 +707,7 @@ fn go_on(ctx: &egui::Context, state: &mut State) {
                 let mut folio = p.folio.lock().unwrap();
                 let changed = folio.go_on(newer);
                 (p.identity, p.role, p.older) = (folio.identity(), folio.role(), folio.older());
+                p.nickname = folio.nickname().to_owned();
                 changed
             };
             (p.cut, p.outdated, p.kept) = (None, false, None);
@@ -643,7 +718,9 @@ fn go_on(ctx: &egui::Context, state: &mut State) {
             state.view.changed = Some(Changed::new()); // all as in the file
             p.seen = conn.total_changes();
             p.remember();
-            state.view.db_conn = conn;
+            if let Err(e) = state.view.replace_conn(conn) {
+                state.error_msg = Some(state.view.why(&e));
+            }
             if changed {
                 let windows = &mut state.protect_ui;
                 windows.device = Device::default();
@@ -675,53 +752,49 @@ fn go_on(ctx: &egui::Context, state: &mut State) {
     }
 }
 
-/// Strip under the menu bar while changes are only in this window, because the
-/// person may only read the Folio or isn't a coauthor any more.
+/// Strip under the menu bar for someone who can't change the file, because they may only
+/// read it or aren't a coauthor any more. It leads to a copy of their own.
 fn local_banner(ui: &mut egui::Ui, state: &mut State) {
+    let typed = state.view.has_typed();
     let Some(p) = &mut state.protection else { return };
     // It moves everything below it, so not between pressing a button and releasing it.
     if !ui.input(|i| i.pointer.any_down()) {
-        let strip = (p.local() && (p.dirty() || p.cut.is_some())).then_some((p.cut, p.outdated));
+        let strip = p.local().then(|| Strip { cut: p.cut, changes: p.dirty() || typed, outdated: p.outdated });
         if p.strip != strip {
             p.strip = strip;
             ui.ctx().request_repaint(); // it finds out its height only while it's drawn
         }
     }
-    let Some((cut, outdated)) = p.strip else { return };
+    let Some(Strip { cut, changes, outdated }) = p.strip else { return };
     let ready = !p.working() && !p.dropping && !state.chat_streaming_state.streaming;
-    let chat = state.view.active_chat_id.filter(|id| *id > 0);
-    let (mut export, mut plain, mut own, mut leave) = (false, false, false, false);
+    let (mut go, mut own, mut leave) = (false, false, false);
     egui::Panel::top("local_banner").show(ui, |ui| {
         if state.is_modal_open {
             ui.disable();
         }
         ui.horizontal_wrapped(|ui| {
-            ui.label(match cut {
-                Some(Cut::Ended) => t!("protect_err_ended"),
-                Some(Cut::Apart) => t!("reader_apart"),
-                None => t!("reader_changes"),
-            });
-            if cut.is_some() {
-                plain = ui.button(t!("protect_plain_copy_btn")).clicked();
-                own = ui.button(t!("own_copy_btn")).on_hover_text(t!("own_copy_tooltip")).clicked();
-            } else {
-                export = ui.add_enabled(chat.is_some(), egui::Button::new(t!("reader_export")))
-                    .on_hover_text(t!("protect_export_plain")).clicked();
+            match cut {
+                Some(Cut::Ended) => { ui.label(t!("protect_err_ended")); }
+                Some(Cut::Apart) => { ui.label(t!("reader_apart")); }
+                None if changes => { ui.label(t!("reader_changes")); }
+                None => {}
             }
-            let label = if cut.is_some() { t!("cut_close") } else { t!("reader_drop") };
-            leave = ui.add_enabled(ready, egui::Button::new(label)).clicked();
-            ui.weak(t!("no_undo"));
+            go = ui.add_enabled(ready, egui::Button::new(t!("own_plain_btn"))).on_hover_text(t!("own_plain_tooltip")).clicked();
+            ui.weak(t!("own_plain_remark"));
+            own = ui.button(t!("own_copy_btn")).on_hover_text(t!("own_copy_tooltip")).clicked();
+            if cut.is_some() || changes {
+                let label = if cut.is_some() { t!("cut_close") } else { t!("reader_drop") };
+                leave = ui.add_enabled(ready, egui::Button::new(label)).clicked();
+                ui.weak(t!("no_undo"));
+            }
             // At the end, so that no button moves when it appears.
             if cut.is_none() && outdated {
                 ui.label(t!("reader_outdated"));
             }
         });
     });
-    if let (true, Some(chat)) = (export, chat) {
-        crate::side_panel::export_chat(state, chat, false);
-    }
-    if plain {
-        state.protect_ui.confirm_plain = true;
+    if go {
+        crate::save_folio::dialog(state, FileOp::OwnCopy);
     }
     if own {
         crate::save_folio::dialog(state, FileOp::SaveEncryptedCopy);
@@ -837,7 +910,7 @@ fn rebuild(state: &mut State) {
     );
     let error = state.error_msg.take();
     let path = protection.path();
-    *state = State::unlocked(state.perma.clone(), path, conn, protection, state.op_tx.clone());
+    *state = State::unlocked(state.perma.clone(), path, conn, protection, state.op_tx.clone(), false);
     state.error_msg = error;
     state.is_modal_open = state.error_msg.is_some();
 }
@@ -861,9 +934,17 @@ fn ask(state: &mut State, work: Work) {
     }
 }
 
+/// The name that is suggested for someone's own copy: then it's clear whose it is.
+pub fn own_name(state: &State, folio: String) -> String {
+    match &state.protection {
+        Some(p) => format!("{folio}_{}", p.nickname),
+        None => folio,
+    }
+}
+
 /// The path picked for a plain copy or a new encrypted copy.
 pub fn picked(state: &mut State, op: FileOp, path: &Path) {
-    let extension = if matches!(op, FileOp::SavePlainCopy) { "rno" } else { protected::EXTENSION };
+    let extension = if matches!(op, FileOp::SavePlainCopy | FileOp::OwnCopy) { "rno" } else { protected::EXTENSION };
     let path = match crate::save_folio::with_ending(path, extension) {
         Ok(path) => path,
         Err(message) => {
@@ -873,6 +954,12 @@ pub fn picked(state: &mut State, op: FileOp, path: &Path) {
     };
     match op {
         FileOp::SavePlainCopy => ask(state, Work::Plain(path)),
+        // The provider and everyone with access to a synced folder could read it. Once it
+        // is there, nobody can take that back, so say it before.
+        FileOp::OwnCopy if state.protection.as_ref().is_some_and(|p| p.is_beside(&path)) => {
+            state.protect_ui.beside = Some(path);
+        }
+        FileOp::OwnCopy => ask(state, Work::Own(path)),
         FileOp::SaveEncryptedCopy => {
             let purpose = match &state.protection {
                 None => Purpose::Copy(path),
@@ -910,13 +997,13 @@ fn prepare_from_folio(state: &mut State, purpose: Purpose) {
 
 /// File > Open is provisional. Flush before reading (the selected path
 /// could be our own), then check again when the background job finishes.
-pub fn open_candidate(state: &mut State, path: PathBuf) {
+pub fn open_candidate(state: &mut State, path: PathBuf, reading: bool) {
     if protected::is_collection(&path) {
         state.error_msg = Some(describe(&ProtectedError::Collection));
         return;
     }
     match flush(state) {
-        Ok(()) => state.protect_ui.unlock = Some(UnlockPrompt::new(path)),
+        Ok(()) => state.protect_ui.unlock = Some(UnlockPrompt::new(path, reading)),
         Err(message) => state.error_msg = Some(stays(state, message)),
     }
 }
@@ -995,7 +1082,7 @@ fn poll_windows(ctx: &egui::Context, state: &mut State) {
         }
     };
     let (conn, folio) = opened;
-    let path = prompt.path.clone();
+    let (path, reading) = (prompt.path.clone(), prompt.reading);
     let save = prompt.job.take().and_then(|job| job.save);
     if let Err(message) = flush(state) {
         state.protect_ui.unlock = None;
@@ -1008,7 +1095,7 @@ fn poll_windows(ctx: &egui::Context, state: &mut State) {
     // Opened on its own, like any Folio from the Open dialog.
     *state.perma.active_realm_name.lock().unwrap() = None;
     let prompt_text = crate::folios_panel::take_prompt(state);
-    *state = State::unlocked(state.perma.clone(), path.clone(), conn, protection, state.op_tx.clone());
+    *state = State::unlocked(state.perma.clone(), path.clone(), conn, protection, state.op_tx.clone(), reading);
     state.bottom_panel_state.prompt_edited = prompt_text;
     // Only now that it has opened the Folio
     if let Some((credential, expires)) = save {
@@ -1028,15 +1115,17 @@ fn lock(state: &mut State) {
 }
 
 /// The status next to the Folio menu.
-pub fn status(ui: &mut egui::Ui, state: &State) {
-    if let Some(p) = &state.protection {
+pub fn status(ui: &mut egui::Ui, state: &mut State) {
+    if state.view.is_reading() && state.protection.as_ref().is_none_or(|p| p.cut != Some(Cut::Ended)) {
+        crate::reading::status(ui, state);
+    } else if let Some(p) = &state.protection {
         // Without a lock: it says nothing about encryption.
         if p.cut == Some(Cut::Ended) {
             ui.colored_label(ui.visuals().warn_fg_color, t!("ended_status")).on_hover_text(t!("protect_err_ended"));
             return;
         }
         if p.local() {
-            ui.label(t!("reader_status")).on_hover_text(t!("reader_tooltip"));
+            ui.label(t!("reader_status")).on_hover_text(t!("reader_changes"));
             return;
         }
         if p.older.is_some() && p.problem.is_none() {
@@ -1063,13 +1152,13 @@ pub fn menu(ui: &mut egui::Ui, state: &mut State) {
         let one_click = state.protect_ui.device.is_on().is_some();
         let tooltip = if one_click { t!("device_lock_tooltip") } else { t!("protect_lock_tooltip") };
         if ui.button(t!("protect_lock_btn")).on_hover_text(tooltip).clicked() {
-            if unsaved_edits(state) { state.protect_ui.confirm_lock = true } else { lock(state) }
+            if state.view.has_typed() { state.protect_ui.confirm_lock = true } else { lock(state) }
             ui.close();
         }
         let owner = state.protection.as_ref().is_some_and(|p| p.role == Role::Owner);
         if owner {
             // They are saved in the file, so they wait like any other change.
-            let writable = state.protection.as_ref().is_some_and(|p| p.older.is_none());
+            let writable = state.protection.as_ref().is_some_and(|p| p.older.is_none()) && !state.view.is_reading();
             if ui.add_enabled(writable, egui::Button::new(t!("protect_new_code_btn"))).clicked() {
                 prepare_from_folio(state, Purpose::Code);
                 ui.close();
@@ -1154,6 +1243,26 @@ pub fn ui_windows(ctx: &egui::Context, state: &mut State) {
                 if ui.button(t!("protect_plain_copy_confirm")).clicked() {
                     state.protect_ui.confirm_plain = false;
                     crate::save_folio::dialog(state, FileOp::SavePlainCopy);
+                }
+            });
+        });
+    }
+    if let Some(path) = state.protect_ui.beside.clone() {
+        modal(t!("own_plain_btn")).show(ctx, |ui| {
+            ui.set_max_width(460.0);
+            ui.label(t!("own_beside"));
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(t!("own_beside_other")).clicked() {
+                    state.protect_ui.beside = None;
+                    crate::save_folio::dialog(state, FileOp::OwnCopy);
+                }
+                if ui.button(t!("own_beside_save")).clicked() {
+                    state.protect_ui.beside = None;
+                    ask(state, Work::Own(path));
+                }
+                if ui.button(t!("protect_cancel")).clicked() {
+                    state.protect_ui.beside = None;
                 }
             });
         });
@@ -1353,7 +1462,7 @@ fn apply(ctx: &egui::Context, state: &mut State, purpose: Purpose, pending: Pend
             match result {
                 Ok((conn, folio)) => {
                     let protection = Protection::new(folio, &conn);
-                    *state = State::unlocked(state.perma.clone(), path, conn, protection, state.op_tx.clone());
+                    *state = State::unlocked(state.perma.clone(), path, conn, protection, state.op_tx.clone(), false);
                     state.protect_ui.notice = Some(t!("protect_copy_done", path = plain.display().to_string()).into());
                 }
                 Err(e) => state.error_msg = Some(describe(&e)),
@@ -1371,7 +1480,7 @@ fn apply(ctx: &egui::Context, state: &mut State, purpose: Purpose, pending: Pend
             match result {
                 Ok((conn, folio)) => {
                     let protection = Protection::new(folio, &conn);
-                    *state = State::unlocked(state.perma.clone(), path, conn, protection, state.op_tx.clone());
+                    *state = State::unlocked(state.perma.clone(), path, conn, protection, state.op_tx.clone(), false);
                     let old = old.display().to_string();
                     state.protect_ui.notice = Some(if owner { t!("protect_new_keys_done", path = old) }
                         else { t!("own_copy_done", path = old) }.into());
@@ -1434,7 +1543,7 @@ fn close_window(ctx: &egui::Context, state: &mut State) {
         ui.horizontal_wrapped(|ui| {
             if ui.button(t!("protect_keep_editing")).clicked() { action = Some(0); }
             if p.local() {
-                if ui.button(t!("protect_plain_copy_btn")).clicked() { action = Some(4); }
+                if ui.button(t!("own_plain_btn")).on_hover_text(t!("own_plain_tooltip")).clicked() { action = Some(4); }
                 if ui.button(t!("own_copy_btn")).clicked() { action = Some(5); }
             } else {
                 if p.older.is_none() && ui.button(t!("protect_try_again")).clicked() { action = Some(1); }
@@ -1456,7 +1565,7 @@ fn close_window(ctx: &egui::Context, state: &mut State) {
         }
         Some(4) => {
             (p.closing, p.problem) = (false, None);
-            state.protect_ui.confirm_plain = true;
+            crate::save_folio::dialog(state, FileOp::OwnCopy);
         }
         Some(5) => {
             (p.closing, p.problem) = (false, None);

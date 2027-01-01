@@ -21,6 +21,15 @@ fn switch_to_realm_folio(state: &mut State, realm_name: &str, folio_key: &str) {
     state.is_modal_open = true;
 }
 
+pub fn clear_folio(state: &mut State) {
+    match reset_folio_db(&state.view.db_conn) {
+        Ok(()) => {
+            let _ = state.op_tx.send(FileOpMsg { op: FileOp::Clear, ..Default::default() });
+        }
+        Err(e) => state.error_msg = Some(t!("clear_failed", detail = state.view.why(&e)).into()),
+    }
+}
+
 /// Persistent strip under the menu bar while the open Realm's realm2.yml
 /// still uses key names that are only read for compatibility. Nothing
 /// rewrites the file for you; this says what to change by hand. It goes
@@ -211,17 +220,11 @@ pub fn ui_top_panel(ui: &mut egui::Ui, state: &mut State) {
 
                 ui.separator();
 
-                if ui.button(egui::RichText::new(t!("menu_folio_clear")).color(ui.visuals().error_fg_color)).clicked() {
-                    let _ = reset_folio_db(&state.view.db_conn);
-                    let tx_clone = state.op_tx.clone();
-                    let _ = tx_clone.send(FileOpMsg {
-                        op: FileOp::Clear,
-                        cancelled: false,
-                        path: None,
-                        attachments: None,
-                        left_content: None,
-                        right_content: None,
-                    });
+                crate::reading::menu(ui, state);
+
+                let clear = egui::Button::new(egui::RichText::new(t!("menu_folio_clear")).color(ui.visuals().error_fg_color));
+                if ui.add_enabled(!state.view.is_reading(), clear).clicked() {
+                    clear_folio(state);
                     ui.close();
                 }
             }).response.on_hover_text(
@@ -347,10 +350,10 @@ pub fn ui_top_panel(ui: &mut egui::Ui, state: &mut State) {
                 state.show_preset_editor = !state.show_preset_editor;
             }
 
-            // Workflow Editor Button
+            // Workflow Editor Button. Workflows run from there, so not while reading.
             let workflow_btn = egui::Button::new("🧩 Workflow")
                     .selected(state.show_workflow_editor);
-            if ui.add(workflow_btn)
+            if ui.add_enabled(!state.view.is_reading(), workflow_btn)
                 .on_hover_text("Open the ComfyUI Workflow Editor")
                 .clicked() {
                 state.show_workflow_editor = !state.show_workflow_editor;

@@ -349,6 +349,10 @@ pub struct DiffApp {
     pub active: bool,
     /// Shown beside "Save Left".
     pub save_note: Option<SaveNote>,
+    /// Only for reading: no typing, no merging, no Save. Copying and searching work.
+    pub read_only: bool,
+    /// Something was typed or merged since the host last saved, and set this to false.
+    pub changed: bool,
 }
 
 #[cfg(feature = "gui")]
@@ -404,6 +408,8 @@ impl DiffApp {
             scroll_to_first_change: true,
             active: true,
             save_note: None,
+            read_only: false,
+            changed: false,
         };
 
         // compute initial diffs
@@ -554,6 +560,7 @@ impl DiffApp {
     // --- MERGE LOGIC ---
 
     fn apply_merge(&mut self, op: DiffOp) {
+        self.changed = true;
         // DELEGATE TO PURE ENGINE:
         self.left_code_real = BulatEngine::apply_merge(&self.left_code_real, &self.right_code_real, &op);
 
@@ -608,12 +615,12 @@ impl DiffApp {
                 });
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.right_filepath.is_some() {
+                if self.right_filepath.is_some() && !self.read_only {
                     if ui.button("💾 Save Right").clicked() { save_right = true; }
                 }
                 // Embedded, the host has its own Save.
                 if self.left_filepath.is_some() && !self.embedded {
-                    if ui.button("💾 Save Left").clicked() { save_left = true; }
+                    if !self.read_only && ui.button("💾 Save Left").clicked() { save_left = true; }
                     if let Some(note) = &self.save_note { note.show(ui); }
                 }
 
@@ -712,7 +719,7 @@ impl DiffApp {
                             .with_rows(self.left_line_map.len())
                             .with_search_state_id(search_id);
 
-                        let left_out = left_editor
+                        let mut left_editor = left_editor
                             //.with_fontsize(14.0)
                             .with_row_height(row_height)
                             .with_theme(self.theme)
@@ -723,10 +730,14 @@ impl DiffApp {
                             .with_line_numbers(self.left_line_map.clone())
                             // Optional but good practice: tell the editor its desired width
                             .desired_width(side_width)
-                            .with_hscroll_offset(expected_left_offset)
-                            .show(ui, &mut self.left_view);
+                            .with_hscroll_offset(expected_left_offset);
+                        let left_out = if self.read_only {
+                            left_editor.show(ui, &mut self.left_view.as_str())
+                        } else {
+                            left_editor.show(ui, &mut self.left_view)
+                        };
 
-                        if left_out.output.response.changed() {
+                        if left_out.output.response.changed() && !self.read_only {
                             left_changed = true;
                         }
 
@@ -796,7 +807,9 @@ impl DiffApp {
 
                         let mut action_to_perform = None;
 
-                        for block in &self.diff_blocks {
+                        // The colors still show what differs.
+                        let blocks = if self.read_only { &[][..] } else { &self.diff_blocks };
+                        for block in blocks {
                             let y_pos = rect.min.y + (block.visual_line_idx as f32 * row_height);
                             let block_height = block.height_in_lines as f32 * row_height;
 
@@ -852,7 +865,7 @@ impl DiffApp {
                             .with_rows(self.right_line_map.len())
                             .with_search_state_id(search_id);
 
-                        let right_out = right_editor
+                        let mut right_editor = right_editor
                             //.with_fontsize(14.0)
                             .with_row_height(row_height)
                             .with_theme(self.theme)
@@ -862,10 +875,14 @@ impl DiffApp {
                             .with_diff(self.right_diff_map.clone())
                             .with_line_numbers(self.right_line_map.clone())
                             .desired_width(side_width)
-                            .with_hscroll_offset(expected_right_offset)
-                            .show(ui, &mut self.right_view);
+                            .with_hscroll_offset(expected_right_offset);
+                        let right_out = if self.read_only {
+                            right_editor.show(ui, &mut self.right_view.as_str())
+                        } else {
+                            right_editor.show(ui, &mut self.right_view)
+                        };
 
-                        if right_out.output.response.changed() {
+                        if right_out.output.response.changed() && !self.read_only {
                             right_changed = true;
                         }
 
@@ -905,6 +922,7 @@ impl DiffApp {
             self.right_code_real = Self::extract_real_code(&self.right_view);
         }
         if left_changed || right_changed {
+            self.changed = true;
             self.recalculate_diff();
         }
 
@@ -930,6 +948,8 @@ pub struct BulatEditorApp {
     pub active: bool,
     /// Shown beside Save.
     pub save_note: Option<SaveNote>,
+    /// Only for reading: no typing and no Save. Copying and searching work.
+    pub read_only: bool,
 }
 
 impl BulatEditorApp {
@@ -953,6 +973,7 @@ impl BulatEditorApp {
             is_dirty: false,
             active: true,
             save_note: None,
+            read_only: false,
         }
     }
 
@@ -1005,7 +1026,7 @@ impl BulatEditorApp {
                     save_btn = save_btn.stroke(egui::Stroke::new(1.0, ui.visuals().warn_fg_color));
                 }
 
-                if ui.add(save_btn).clicked() {
+                if !self.read_only && ui.add(save_btn).clicked() {
                     self.is_dirty = false;
                     action = Some(EditorAction::SaveRequested);
                 }
@@ -1061,15 +1082,20 @@ impl BulatEditorApp {
 
         let syntax = crate::editor::Syntax::get_or_load(ui.ctx(), &active_mime);
 
-        let editor_output = crate::editor::CodeEditor::default()
+        let mut editor = crate::editor::CodeEditor::default()
             .with_search_state_id(egui::Id::unique("bulat_search").with(ui.scope_id()))
             .id_source(format!("{:?}", editor_id))
             .with_theme(self.current_theme.clone())
             .with_syntax(syntax)
             .vscroll(true)
             .v_auto_shrink(false)
-            .desired_width(available_width)
-            .show(ui, &mut self.content);
+            .desired_width(available_width);
+        if self.read_only {
+            // Text that can't be changed can still be selected and copied.
+            editor.show(ui, &mut self.content.as_str());
+            return action;
+        }
+        let editor_output = editor.show(ui, &mut self.content);
 
         // 7. Track modifications
         if editor_output.output.response.changed() {

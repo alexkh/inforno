@@ -58,7 +58,8 @@ pub fn ui_side_panel(ui: &mut egui::Ui, state: &mut State) {
             }
 
             // --- NEW: Horizontal Layout for New Chat actions ---
-            ui.horizontal(|ui| {
+            let reading = state.view.is_reading();
+            if !reading { ui.horizontal(|ui| {
                 let new_chat_text = t!("new_chat_btn").to_string();
                 let new_chat_tooltip = t!("new_chat_tooltip").to_string();
 
@@ -123,7 +124,7 @@ pub fn ui_side_panel(ui: &mut egui::Ui, state: &mut State) {
                     }
                     state.view.open_new_chat(template, false);
                 }
-            });
+            }); }
 
             // Deleting needs all of `state`, so it waits until the loop is done.
             let mut ask_delete: Option<(i64, String)> = None;
@@ -201,22 +202,24 @@ pub fn ui_side_panel(ui: &mut egui::Ui, state: &mut State) {
                                 // Force top-down layout so buttons stretch horizontally
                                 ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
 
-                                    if ui.add(egui::Button::new(egui::RichText::new(t!("rename_chat_btn"))).frame(false)).on_hover_text(egui::RichText::new(t!("rename_chat_tooltip")).heading()).clicked() {
+                                    if !reading && ui.add(egui::Button::new(egui::RichText::new(t!("rename_chat_btn"))).frame(false)).on_hover_text(egui::RichText::new(t!("rename_chat_tooltip")).heading()).clicked() {
                                         state.chat_to_rename = Some(db_chat.id);
                                         state.chat_rename_buffer = db_chat.title.split('\n').next().unwrap_or(&db_chat.title).trim().to_string();
                                         ui.close();
                                     }
 
-                                    if ui.add(egui::Button::new(t!("new_sub_chat_btn")).frame(false)).clicked() {
+                                    if !reading && ui.add(egui::Button::new(t!("new_sub_chat_btn")).frame(false)).clicked() {
                                         new_under = Some(db_chat.id);
                                         ui.close();
                                     }
-                                    if ui.add(egui::Button::new(t!("move_chat_btn")).frame(false)).clicked() {
+                                    if !reading && ui.add(egui::Button::new(t!("move_chat_btn")).frame(false)).clicked() {
                                         state.chat_to_move = Some(MoveChat::new(db_chat.id));
                                         ui.close();
                                     }
 
-                                    ui.separator();
+                                    if !reading {
+                                        ui.separator();
+                                    }
 
                                     let plain_note = if state.protection.is_some() { format!("\n{}", t!("protect_export_plain")) } else { String::new() };
                                     if ui.add(egui::Button::new(egui::RichText::new(t!("export_chat_btn"))).frame(false)).on_hover_text(egui::RichText::new(format!("{}{}", t!("export_chat_tooltip"), plain_note)).heading()).clicked() {
@@ -227,6 +230,9 @@ pub fn ui_side_panel(ui: &mut egui::Ui, state: &mut State) {
                                     if ui.add(egui::Button::new(egui::RichText::new("Export Notebook")).frame(false)).on_hover_text(egui::RichText::new(format!("Export as a raw Rhai Notebook v2{}", plain_note)).heading()).clicked() {
                                         export = Some((db_chat.id, true));
                                         ui.close();
+                                    }
+                                    if reading {
+                                        return;
                                     }
 
                                     ui.separator();

@@ -47,6 +47,8 @@ pub struct ChatMsgUi {
     /// What was typed is given up (`ChatView::drop_typed`): back to View mode the
     /// next time it's drawn.
     pub leave_edit: bool,
+    /// In the reading mode, a note cell shows its text as it was written.
+    pub show_source: bool,
 }
 
 /// Everything the message renderers read (plus the markdown cache and
@@ -61,6 +63,8 @@ struct RenderCtx<'a> {
     max_msg_width: f32,
     /// `ChatView::changed`, while they are only here.
     local: Option<&'a Changed>,
+    /// Only for reading: nothing is drawn that would change the Folio or run a script.
+    reading: bool,
 }
 
 /// Everything the renderers want changed. The chat is borrowed immutably
@@ -304,6 +308,7 @@ pub fn render_chat_messages(
     }
 
     let mut actions = ChatActions::default();
+    let reading = view.is_reading();
     let msg_tops = {
         let mut ctx = RenderCtx {
             cache: &mut view.common_mark_cache,
@@ -312,6 +317,7 @@ pub fn render_chat_messages(
             total_width,
             max_msg_width,
             local: view.changed.as_ref().filter(|_| view.only_here),
+            reading,
         };
         let msg_ui_map = &mut view.chat_msg_ui;
         let chat = &view.open_chats[&chat_id];
@@ -405,7 +411,9 @@ fn render_chat_body(
         message::render_assistant_grid(ui, ctx, actions, msg_pool, msg_ui_map, &assistant_batch);
     }
 
-    cell::render_appender(ui, ctx, actions, chat_id, chat);
+    if !ctx.reading {
+        cell::render_appender(ui, ctx, actions, chat_id, chat);
+    }
     msg_tops
 }
 

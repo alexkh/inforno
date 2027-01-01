@@ -472,8 +472,9 @@ time, because each needs the display to itself:
 - `versions_ui` puts an older version of an encrypted Folio in place of the file. It
   must not be saved until "Continue from this version" is clicked.
 - `roles_ui` opens a Folio as a reader and as an editor. Meanwhile the test itself, as the
-  owner, changes roles, removes someone and saves. What a reader or a removed editor types
-  must never get into the file. It also exports a chat and makes both kinds of copy.
+  owner, changes roles, removes someone and saves. A reader can't type. What someone types who
+  became a reader or was removed must never get into the file, and locking or closing must not
+  drop it. It makes both kinds of copy and goes on in them.
 - `one_click_ui` unlocks with one click, holds Enter after Lock, changes the
   access code, puts an older version in place of the file and back, forgets
   everything while saving fails, and saves a recovery key. It needs storage that works:
@@ -483,6 +484,11 @@ time, because each needs the display to itself:
 - `saved_list_ui` forgets a Folio in the API Keys window after its file was
   moved away. It needs the same storage as `one_click_ui`, and an account
   without a saved API key, which would move the button.
+
+**Without a window,** `the_app_without_a_window` in `inforno_gui/src/tests.rs` drives the whole
+Desktop app with clicks and keys, on Linux. It is one of the usual tests and takes a few
+seconds. It starts itself once for each scenario, with a home folder of its own, because the
+app reads and writes there. So never run those scenarios by themselves.
 
 ### Storage for one-click unlock
 

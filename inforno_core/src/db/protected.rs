@@ -551,6 +551,11 @@ impl Protected {
         self.session.me().role
     }
 
+    /// The nickname of whoever unlocked it.
+    pub fn nickname(&self) -> &str {
+        &self.session.me().name
+    }
+
     /// Nobody can remove the owner from their own container. So a file without the
     /// owner is damaged or forged, whatever it looks like.
     fn or_forged(&self, error: RniError) -> RniError {

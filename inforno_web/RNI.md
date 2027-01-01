@@ -3,8 +3,7 @@
 An `.rno` file is an ordinary SQLite Folio and stays the default for local
 work. An `.rni` file holds the same complete SQLite image, compressed and
 encrypted, in the [RNI format](../inforno_rni/FORMAT_RNI.md). Encrypt a Folio
-when it holds secrets, such as website logins, or when the file will be
-stored somewhere else. Opening and saving an `.rni` file never requires a
+when the file will be stored somewhere else, or when several people work on it. Opening and saving an `.rni` file never requires a
 manual plaintext export.
 
 A file can have several **coauthors**: its owner, editors and readers. The format
@@ -16,10 +15,11 @@ opened any more.
 
 ## What encryption protects
 
-Encryption protects the file wherever it is copied: cloud storage, backups,
-a lost drive or a downloaded copy. It does not protect a Folio from programs
-or administrators that control the computer while the Folio is unlocked.
-They can read memory, capture what is typed or replace the program.
+It is for remote storage and for working together, and not there to protect the computer
+where Inforno runs. [DESIGN.md](../DESIGN.md#what-encryption-is-for) says why, and what
+follows from it. Whoever controls a computer can read memory, capture what is typed or
+replace the program.
+
 "Remember on this device" in the browser and "Unlock with one click on this
 device" on the desktop make an encrypted Folio about as safe as the user
 account or browser profile on that device. Say this plainly in the UI.
@@ -161,8 +161,7 @@ name or container, so SQLite never creates plaintext at that path.
 - Reloading, opening another Folio, switching Realms and locking save first
   and stay if saving fails. Closing the window waits for the last save. If
   it fails, a dialog offers to retry, Save As or quit without saving.
-- Clear Folio keeps working on the in-memory connection and saves, unless the person may
-  only read.
+- Clear Folio keeps working on the in-memory connection and saves.
 - Save As, Save a Copy and the plain copy are written on a background thread, like autosave,
   one after the other. Typing goes on, and what is typed during Save As goes into the new
   file. Locking, opening another Folio and closing the window wait for them. If a copy
@@ -183,7 +182,7 @@ name or container, so SQLite never creates plaintext at that path.
   that shares no key with the old one, and continues there. The old file
   stays, and the notice says to delete it. The open Folio's own file is
   refused as the destination. The contents go from memory straight into the
-  new container, never to disk unencrypted.
+  new container.
 - The Home Folio stays `.rno`. Opening a downloaded `.rni` keeps it
   encrypted unless the user chooses a plain copy.
 - The decrypted Folio can be swapped to disk like any memory of the app.
@@ -194,24 +193,58 @@ name or container, so SQLite never creates plaintext at that path.
 - **Everyone but the owner** has no "New access code…" and "New recovery key…". Instead of
   a copy with new keys there is "Save an encrypted copy of your own…". It is the same
   thing: a container with one member, its owner.
-- **A reader** can change everything that is open, run scripts and ask models. Nothing of it
-  goes into the file ([section 5.7](../inforno_rni/FORMAT_RNI.md#57-what-someone-can-do-who-may-only-read)).
-  The bar says "Only for reading", notes that the file hasn't got say "Only here", and a
-  strip under the menu bar has "Export this chat…" and "Drop my changes". There is no Save As.
-  Save a Copy copies the file as it is.
+- **A reader** is always in the [reading mode](#the-reading-mode-on-the-desktop). A strip under the menu bar has
+  "Go on in my own copy…" and "Save an encrypted copy of your own…" ([section
+  5.7](../inforno_rni/FORMAT_RNI.md#57-what-someone-can-do-who-may-only-read)). There is no
+  Save As. Save a Copy copies the file as it is.
+- **"Go on in my own copy…"** saves the whole Folio as an ordinary `.rno` and goes on there. The
+  shared `.rni` stays as it is. The suggested name has the nickname, `notebook_vera.rno`, and
+  the suggested folder is Inforno's own. There is no popup, only the remark beside the
+  button. If someone picks the folder of the shared file, or one below it, Inforno says
+  before it saves that the folder may be synced. (Not for its own folder, unless the
+  shared file is in there.) They can still save there. The copy isn't
+  one of a Realm's Folios, so an open Realm closes.
 - **If the role changes** while the Folio is open and nothing is unsaved, it goes on with
-  the new role. An editor with unsaved text who becomes a reader keeps it as a local
-  change. A reader with local changes who becomes an editor has a conflict, because the
-  changes follow an older version. Save As keeps them.
-- **If access has ended,** the text stays, and a strip offers a plain copy, an encrypted copy
-  of one's own, and closing without a copy. Save As into the same container is refused, also by
-  `inforno_core`. Nothing that this device remembers is deleted, and if the save that is
-  open comes back into the file, everything goes on.
+  the new role. A reader who becomes an editor stays in the reading mode until they click.
+  An editor with unsaved text who becomes a reader can go on typing in that window. Notes that
+  the file hasn't got say "Only here", and the strip has "Drop my changes" too. After that
+  they only read. If they become an editor again, that is a conflict, because the changes follow an
+  older version. Save As keeps them.
+- **If access has ended,** the text stays, and they can go on typing in that window. The strip
+  offers both kinds of copy, and closing without one. Save As into the same container is
+  refused, also by `inforno_core`. Nothing that this device remembers is deleted, and if the
+  save that is open comes back into the file, everything goes on.
 - Closing the window, locking or opening another Folio doesn't drop such changes
   silently. A plain copy of everything counts as saved. An exported chat doesn't, because the
   others may have changes too.
 - For the owner, a file that looks as if their access had ended is damaged, because nobody
   can remove them.
+
+### The reading mode on the Desktop
+
+Anyone can open any Folio only for reading, plain or encrypted: to look at something from
+someone else without running a script or changing something unnoticed. For readers it isn't
+a choice.
+
+- **How:** "Open for reading" in the menu of each Folio in the tab "Folios", "Only for
+  reading" in the Folio menu for the open one, or `--read-only`. It isn't remembered for the
+  next time. The bar says "Only for reading ✏", and a click on that starts editing.
+- **Not there:** typing, Edit, message options, new chats, renaming, moving and deleting, the
+  prompt and the talkers, Clear Folio, new access codes, ▶ Run, and the workflow editor.
+  Presets can be looked at.
+- **What stays:** reading, scrolling, folding, search, copying text, export and the copies.
+  "Raw" shows the source of a note, where text can be selected and copied.
+- **Files** that a code block names open in the same mode, in the file view and in the merge
+  tool, and so does "Edit" in the top bar. Save and Merge aren't there. A file with changes
+  from before can still be saved. The inline diff is off, because it looks into the file as
+  soon as it is drawn.
+- **Below the buttons,** SQLite itself refuses to write, and a plain Folio is open only for
+  reading. A file without a Folio in it stays as it is. After a program stopped in the
+  middle of writing, SQLite has to repair the file before anyone can read it. Then Inforno
+  asks to open it once for editing.
+- The mode belongs to the file. Whoever goes on in a copy, with Save As for example, can edit
+  there.
+- On the Web, it is the next step.
 
 ### Unlock with one click on this device
 

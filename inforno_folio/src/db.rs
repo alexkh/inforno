@@ -140,26 +140,38 @@ pub fn is_outdated_v3(conn: &Connection) -> rusqlite::Result<bool> {
 /// desktop's `migrate::convert_legacy_folio`. One with an id that is too large
 /// for JSON is refused with `FolioIds`.
 pub fn prepare_folio(conn: &Connection) -> Result<(), MyError> {
-    conn.pragma_update(None, "foreign_keys", "ON")?;
-
-    match schema_version(conn)? {
-        Some(CURRENT_FOLIO_VERSION) if is_outdated_v3(conn)? => return Err(MyError::OutdatedFolio),
-        Some(CURRENT_FOLIO_VERSION) => {}
-        Some(other) => return Err(MyError::FolioVersionMismatch(CURRENT_FOLIO_VERSION, other)),
-        None => match legacy_schema_version(conn)? {
-            Some(version @ (2 | 3)) => return Err(MyError::LegacyFolio(version)),
-            Some(other) => return Err(MyError::FolioVersionMismatch(CURRENT_FOLIO_VERSION, other)),
-            None => {
-                println!("Folio has no schema yet. Creating it...");
-                create_database_schema(conn)?;
-            }
-        },
+    if matches!(check_schema(conn), Err(MyError::NoFolio)) {
+        println!("Folio has no schema yet. Creating it...");
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        create_database_schema(conn)?;
     }
+    prepare_reading(conn)
+}
+
+/// The same for a Folio that is only read. It writes nothing: a file without the
+/// schema is refused with `NoFolio`.
+pub fn prepare_reading(conn: &Connection) -> Result<(), MyError> {
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    check_schema(conn)?;
     if !ids_fit(conn)? {
         return Err(MyError::FolioIds);
     }
     seed_ids(conn)?;
     Ok(())
+}
+
+/// Whether the Folio is in the current format.
+fn check_schema(conn: &Connection) -> Result<(), MyError> {
+    match schema_version(conn)? {
+        Some(CURRENT_FOLIO_VERSION) if is_outdated_v3(conn)? => Err(MyError::OutdatedFolio),
+        Some(CURRENT_FOLIO_VERSION) => Ok(()),
+        Some(other) => Err(MyError::FolioVersionMismatch(CURRENT_FOLIO_VERSION, other)),
+        None => match legacy_schema_version(conn)? {
+            Some(version @ (2 | 3)) => Err(MyError::LegacyFolio(version)),
+            Some(other) => Err(MyError::FolioVersionMismatch(CURRENT_FOLIO_VERSION, other)),
+            None => Err(MyError::NoFolio),
+        },
+    }
 }
 
 /// An empty Folio in memory. It stands in when no Folio could be opened, so
@@ -177,7 +189,17 @@ pub fn open_scratch_folio() -> rusqlite::Result<Connection> {
 /// user put on Inforno's tables go with those tables.
 pub fn reset_folio_db(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute("PRAGMA foreign_keys = OFF", [])?;
+    let dropped = drop_own_objects(conn);
+    conn.execute("PRAGMA foreign_keys = ON", [])?;
+    dropped?;
+    conn.execute("VACUUM", [])?;
 
+    create_database_schema(&conn)?;
+
+    Ok(())
+}
+
+fn drop_own_objects(conn: &Connection) -> rusqlite::Result<()> {
     let tx = conn.unchecked_transaction()?;
 
     // 1. Get Inforno's views (Wrap in block so `stmt` dies at the closing brace)
@@ -208,15 +230,7 @@ pub fn reset_folio_db(conn: &Connection) -> rusqlite::Result<()> {
     }
 
     // 4. Finally, commit (requires ownership of `tx`)
-    tx.commit()?;
-
-    // 5. Cleanup
-    conn.execute("PRAGMA foreign_keys = ON", [])?;
-    conn.execute("VACUUM", [])?;
-
-    create_database_schema(&conn)?;
-
-    Ok(())
+    tx.commit()
 }
 
 pub fn is_table_empty(conn: &Connection, table_name: &str) -> rusqlite::Result<bool> {

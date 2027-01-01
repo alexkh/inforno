@@ -89,6 +89,10 @@ pub enum MyError {
     FolioConvert(String),
     #[error("Encrypted Folio: this file needs its access code or recovery key")]
     EncryptedFolio,
+    #[error("Not a Folio: this file has no chats of Inforno, and nothing is created while reading")]
+    NoFolio,
+    #[error("Interrupted Folio: a program stopped while it wrote to this file. Open it once for editing, which repairs it")]
+    InterruptedFolio,
 }
 
 /// Who a message is from. The Folio stores it by its short code

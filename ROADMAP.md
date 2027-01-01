@@ -90,7 +90,9 @@ conversion, see below.
    and saved codes that know which file they open (done), what a device remembers
    and going on with a newer file (done), then no size limit on the Web (done). Now
    coauthors: what editors and readers can do on the Desktop (done) and on the Web, then
-   managing them, then new keys for a shared Folio.
+   managing them, then new keys for a shared Folio. Readers have a
+   [reading mode](inforno_web/RNI.md#the-reading-mode-on-the-desktop), which anyone can
+   use for any Folio (done on the Desktop, except in the workflow editor).
 6. **Discreet display.** Remove locks and "encrypted" badges from lists, tabs and
    titles, so that screenshots don't show where secrets are. The details of a
    file and the send dialog still say it.
@@ -128,12 +130,28 @@ conversion, see below.
   credentials, a second device and recovery without a daemon. Track
   [vaultorno_web](vaultorno/ROADMAP.md) separately so users can always work
   without an extension.
-- **Merging** two versions that were edited at the same time.
+- **Combining copies,** or two versions that were edited at the same time. Chats and notes
+  keep their IDs in a copy, so Inforno can show what is new or different. To tell who
+  changed what, it also has to know which version a copy started from. That needs a place
+  in the Folio, so a schema change.
+- **Who wrote what, across copies.** An `.rno` has no signatures, and whoever takes over notes
+  from it saves them under their own key. A reader could sign a proposal for the owner
+  with the key that they already have. Think about it together with combining and history.
+- **Importing `.ron`.** The notebook export is meant to come back in. That is its difference
+  from Markdown. Only the export exists.
+- **A working file for an open `.rni`.** It could be an `.rno` on the disk instead of in memory:
+  no limit of 2 GiB, and nothing lost in a crash. [The purpose](DESIGN.md#what-encryption-is-for)
+  allows it. Still open: where it is, how Inforno finds it after a crash, when it is
+  deleted, and two windows on one Folio.
+- **The same in the browser.** SQLite could work on a private file of the browser (OPFS).
+  That probably needs SQLite in a worker of its own, which would rebuild the Web app's
+  data access. Check it before planning anything.
 
 ## Smaller follow-ups
 
 - Move math and score rendering into its own lazily loaded WASM module,
   like the encryption worker, so the first download shrinks.
+- A reading mode for the workflow editor. Until then, it can't be opened in that mode.
 - An unlock that asks for a fingerprint or a PIN.
 - Hide sensitive details, such as file paths, behind a click to reveal,
   desktop first and web later. Chat titles stay visible.

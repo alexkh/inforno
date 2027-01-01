@@ -65,6 +65,8 @@ struct Opening {
     folio: Option<PathBuf>,
     /// The search result that opens it.
     result: Option<Target>,
+    /// In the reading mode
+    reading: bool,
 }
 
 #[derive(Default)]
@@ -117,7 +119,7 @@ pub fn tick(state: &mut State) {
     }
 }
 
-fn open(state: &mut State, Opening { realm, folio, result }: Opening) {
+fn open(state: &mut State, Opening { realm, folio, result, reading }: Opening) {
     // SQLite would create an empty Folio in its place.
     if let Some(path) = folio.as_ref().filter(|path| !path.is_file()) {
         state.error_msg = Some(t!("folios_gone", path = path.display().to_string()).into());
@@ -126,7 +128,7 @@ fn open(state: &mut State, Opening { realm, folio, result }: Opening) {
     match folio {
         // The open Folio stays until the code of the other one is right.
         Some(path) if realm.is_none() && state.folio_unavailable.is_none() && db::protected::is_encrypted(&path) => {
-            crate::protect::open_candidate(state, path);
+            crate::protect::open_candidate(state, path, reading);
         }
         folio => {
             let prompt = take_prompt(state);
@@ -134,7 +136,7 @@ fn open(state: &mut State, Opening { realm, folio, result }: Opening) {
                 let encrypted = state.protection.is_some();
                 (result.key.clone(), state.view.carry_searches(result, encrypted))
             });
-            state.open(realm, folio);
+            state.open_as(realm, folio, reading);
             state.bottom_panel_state.prompt_edited = prompt;
             // Another Folio is open, unless the last one couldn't be saved.
             if let Some((key, carried)) = carried
@@ -168,7 +170,7 @@ pub fn open_result(state: &mut State, result: Target) {
     let realm = state.active_realm.as_ref().map(|realm| realm.name.clone());
     let home = realm.is_none() && db::home_folio_file().as_ref() == Some(&result.key);
     let folio = (!home).then(|| result.key.clone());
-    state.folios_panel.opening = Some(Opening { realm, folio, result: Some(result) });
+    state.folios_panel.opening = Some(Opening { realm, folio, result: Some(result), reading: false });
 }
 
 /// The open Realm's Folios for this app. None without a Realm.
@@ -279,6 +281,7 @@ fn shown_name(folio: &Path) -> String {
 /// the list is drawn.
 enum Action {
     Open(Option<PathBuf>),
+    Read(Option<PathBuf>),
     SecondWindow(Option<PathBuf>),
     RemoveFolder(PathBuf),
     RemoveRecent(PathBuf),
@@ -338,6 +341,9 @@ fn row(ui: &mut egui::Ui, name: &str, path: Option<&Path>, selected: bool, recen
             .show(|ui: &mut egui::Ui| {
                 if let Some(place) = path.map(Path::to_owned).or_else(db::home_folio_file) {
                     location(ui, &place);
+                }
+                if ui.button(t!("folios_read")).on_hover_text(t!("reading_switch_tooltip")).clicked() {
+                    *action = Some(Action::Read(path.map(Path::to_owned)));
                 }
                 if ui.button(t!("folios_second_window")).clicked() {
                     *action = Some(Action::SecondWindow(path.map(Path::to_owned)));
@@ -478,17 +484,21 @@ pub fn ui(ui: &mut egui::Ui, state: &mut State) {
         }
     }
 
+    let reading = matches!(action, Some(Action::Read(_)));
     match action {
         None => {}
-        Some(Action::Open(path)) => {
+        Some(Action::Open(path) | Action::Read(path)) => {
             let here = match &path {
                 Some(path) => current.as_ref() == Some(path),
                 None => state.is_in_home_folio,
             };
             if here && state.folio_unavailable.is_none() {
                 state.folios_panel.shown = false;
+                if reading {
+                    crate::reading::start(state);
+                }
             } else if !busy {
-                state.folios_panel.opening = Some(Opening { realm, folio: path, result: None });
+                state.folios_panel.opening = Some(Opening { realm, folio: path, result: None, reading });
                 ctx.request_repaint();
             }
         }
@@ -543,7 +553,7 @@ fn buttons(ui: &mut egui::Ui, state: &mut State, busy: bool) {
     }
     if create && !busy {
         match new_folio(state.folios_panel.new.as_deref().unwrap_or_default()) {
-            Ok(path) => state.folios_panel.opening = Some(Opening { realm: None, folio: Some(path), result: None }),
+            Ok(path) => state.folios_panel.opening = Some(Opening { realm: None, folio: Some(path), result: None, reading: false }),
             Err(remark) => {
                 state.folios_panel.remark = Some(remark);
                 ui.memory_mut(|m| m.request_focus(id));

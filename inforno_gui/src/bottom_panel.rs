@@ -40,6 +40,10 @@ impl Default for BottomPanelState {
 }
 
 pub fn ui_bottom_panel(ui: &mut egui::Ui, state: &mut State) {
+    // Everything here changes the Folio or asks a model.
+    if state.view.is_reading() {
+        return;
+    }
     let ctx = ui.ctx().clone();
 
     // 1. Extract state values we might modify locally
@@ -624,6 +628,9 @@ pub fn model_preset_combo_box(
 }
 
 pub fn submit_prompt(state: &mut State, ctx: &egui::Context) {
+    if state.view.is_reading() {
+        return;
+    }
     let active_chat_id = state.view.active_chat_id.unwrap_or(0);
 
     // Temporarily extract the active chat to satisfy the borrow checker

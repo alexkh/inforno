@@ -373,6 +373,7 @@ def roles():
     test itself is the owner.
     """
     global app
+    OK, KEEP, OWN, GO, CLOSE, HERE = (254, 376), (224, 346), (176, 77), (535, 57), (445, 77), (352, 365)
 
     def owner(what):
         ask = folio.with_name("ask")
@@ -387,7 +388,7 @@ def roles():
         click(400, y)
         x("type", "--delay", 35, text)
         time.sleep(0.4)
-        click(600, 480)  # Leave the draft editor to commit the note.
+        click(120, 500)  # Leave the draft editor to commit the note.
 
     def saved(before):
         for _ in range(60):
@@ -397,72 +398,95 @@ def roles():
             time.sleep(0.2)
         raise AssertionError("not saved")
 
+    strip = (5, 48, 440, 18)
     enter(key)
     shot("b01-reader")
     click(60, 35)
     shot("b02-menu")
     x("key", "Escape")
-    before = folio.read_bytes()
-    write("Only Vera sees this", 171)
+    x("mousemove", 400, 197)
+    time.sleep(1)
+    first, page = folio.read_bytes(), region(230, 180, 500, 200)
+    click(400, 197)  # where the field for a new note would be
+    x("type", "--delay", 35, "Nobody sees this")
+    x("key", "ctrl+s")
     time.sleep(4)
-    shot("b03-changed")
-    assert folio.read_bytes() == before, "a reader has saved"
-    click(376, 57)  # Export this chat…
-    time.sleep(1)
-    shot("b04-export")
-    x("key", "ctrl+a")
-    x("type", "--delay", 35, "vera.md")
-    time.sleep(0.4)
-    x("key", "Return")
-    time.sleep(1)
-    shot("b05-exported")
-    x("key", "alt+F4")
-    time.sleep(1)
-    shot("b06-close")
-    assert app.poll() is None
-    click(217, 346)  # Keep editing
-    first = folio.read_bytes()
+    shot("b03-nothing-typed")
+    assert folio.read_bytes() == first, "a reader has saved"
+    assert region(230, 180, 500, 200) == page, "a reader has typed"
     owner("save Owner two")
     time.sleep(3)
-    shot("b07-outdated")
-    click(501, 57)  # Drop my changes
-    time.sleep(2)
-    shot("b08-as-in-the-file")
+    shot("b04-newer")
+    assert region(230, 180, 500, 200) != page, "she doesn't see what the owner saves"
 
     # Someone puts an older version back. She keeps the newer one on the screen.
-    strip = (5, 48, 440, 18)
     second, open_ = folio.read_bytes(), region(*strip)
     folio.write_bytes(first)
     time.sleep(3)
-    shot("b08-an-older-file")
+    shot("b05-an-older-file")
     assert region(*strip) != open_, "nothing says so"
     folio.write_bytes(second)
     time.sleep(3)
     assert region(*strip) == open_, "it doesn't go on"
 
-    # She may edit from now on, without unlocking again.
+    # To change something, she goes on in her own copy.
+    click(86, 57)  # Go on in my own copy…
+    time.sleep(1)
+    shot("b06-own-name")
+    x("key", "Return")  # the suggested name and folder
+    time.sleep(2)
+    shot("b07-own-copy")
+    assert (home / "data/inforno/folios/Notebook_vera.rno").exists(), "there is no copy"
+    write("Only in Vera's copy", 249)
+    time.sleep(1)
+    shot("b08-own-copy-changed")
+    x("key", "alt+F4")
+    assert app.wait(timeout=15) == 0
+    assert folio.read_bytes() == second, "the shared file has changed"
+
+    # She may edit from now on, without unlocking again, but only after a click.
+    app = launch(home / "vera")
+    activate(app)
+    enter(key)
     before = owner("role vera editor")
     time.sleep(3)
+    shot("b09-editor")
+    click(138, 33)  # Only for reading ✏
     write("Vera may edit", 249)
     saved(before)
-    shot("b09-editor")
-    # And not any more, while something is unsaved.
+    # And not any more, while something is unsaved. She can go on typing.
     write("Typed too late", 327)
     time.sleep(0.3)
     before = owner("role vera reader")
     time.sleep(5)
     shot("b10-reader-again")
+    write("And more", 453)
+    time.sleep(4)
+    shot("b10-more")
     assert folio.read_bytes() == before, "a reader has saved"
+    page = region(230, 130, 500, 300)
     click(60, 35)
-    click(140, 201)  # Save an encrypted copy of your own…
+    click(77, 178)  # Lock
+    time.sleep(1)
+    shot("b11-lock")
+    click(*OK)
+    x("key", "alt+F4")
+    time.sleep(1)
+    shot("b11-close")
+    assert app.poll() is None
+    click(*KEEP)
+    x("mousemove", 600, 520)
+    time.sleep(0.5)
+    assert region(230, 130, 500, 300) == page, "the text is gone"
+    click(*OWN)  # Save an encrypted copy of your own…
     time.sleep(1)
     x("key", "Return")  # the suggested name
     time.sleep(2)
-    shot("b11-own-copy")
+    shot("b12-own-encrypted")
     click(149, 497)  # stored
     click(239, 528)
     time.sleep(1)
-    shot("b12-own-copy-is-open")
+    shot("b12-own-encrypted-is-open")
     assert folio.read_bytes() == before
     assert folio.with_name("Notebook_new.rni").exists(), "there is no copy"
     x("key", "alt+F4")
@@ -472,15 +496,9 @@ def roles():
     app = launch(home / "ru", folio.parent, "--la", "ru", "--folio", folio)
     activate(app)
     enter(key)
-    write("In Russian", 327)
-    time.sleep(1)
     shot("b13-ru")
     click(60, 35)
     shot("b13-ru-menu")
-    x("key", "Escape")
-    x("key", "alt+F4")
-    time.sleep(1)
-    shot("b13-ru-close")
     app.terminate()
     app.wait(timeout=15)
     assert folio.read_bytes() == before
@@ -493,7 +511,7 @@ def roles():
     his, open_ = folio.read_bytes(), region(*strip)
     removed = owner("remove boris")
     time.sleep(3)
-    shot("b13-ended")
+    shot("b14-ended")
     assert region(*strip) != open_, "nothing says that his access has ended"
     # Anyone with the folder can make a file that looks like this. With the one from
     # before, everything goes on.
@@ -506,8 +524,8 @@ def roles():
     x("key", "alt+F4")
     time.sleep(1)
     shot("b14-close")
-    click(220, 346)  # Keep editing
-    click(76, 80)  # Close without a copy
+    click(*KEEP)
+    click(*CLOSE)  # Close without a copy
     time.sleep(1)
     locked = region(*strip)
     enter(code)
@@ -522,17 +540,21 @@ def roles():
     before = owner("remove boris")
     time.sleep(5)
     shot("b16-ended-with-unsaved-text")
-    click(458, 57)  # Save a plain copy…
-    time.sleep(0.5)
-    shot("b17-plain-copy")
-    click(331, 365)  # Choose where to save…
+    click(*GO)  # Go on in my own copy…
     time.sleep(1)
+    # Beside the shared file, which he trusts. Inforno says something first.
     x("key", "ctrl+a")
-    x("type", "--delay", 35, "boris.rno")
+    x("type", "--delay", 35, str(folio.with_name("boris.rno")))
     time.sleep(0.4)
     x("key", "Return")
+    time.sleep(1.5)
+    shot("b17-beside")
+    assert not folio.with_name("boris.rno").exists(), "saved without a word"
+    click(*HERE)  # Save it here
     time.sleep(2)
-    shot("b18-copied")
+    shot("b18-goes-on")
+    write("Boris goes on", 483)
+    time.sleep(1)
     assert folio.read_bytes() == before, "someone who was removed has saved"
     x("key", "alt+F4")
     assert app.wait(timeout=15) == 0, "everything is in the copy, so nothing is left to ask"

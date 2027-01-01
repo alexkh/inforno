@@ -63,7 +63,9 @@ pub(super) fn render_msg_content(
                 // Only note cells may run scripts. Rhai anywhere else, model
                 // replies above all, renders as plain code: one click must
                 // never execute what a model wrote (Rhai can reach autorno_run).
-                if mime_type == "application/x-rhai" && msg.msg_role == MsgRole::Cell && ctx.host.runs_scripts() {
+                if mime_type == "application/x-rhai" && msg.msg_role == MsgRole::Cell
+                    && ctx.host.runs_scripts() && !ctx.reading
+                {
                     render_rhai_block(ui, ctx.host, msg, i, code, &mut actions.rhai_updates);
                 } else {
                     ctx.host.code_block(ui, &block);

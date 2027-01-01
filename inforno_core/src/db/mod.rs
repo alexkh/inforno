@@ -3,7 +3,7 @@
 //! re-exported here.
 
 use std::{fs, path::{Path, PathBuf}};
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags, ffi};
 use directories::ProjectDirs;
 use crate::common::MyError;
 
@@ -106,4 +106,90 @@ pub fn connect_folio_db(folio: &Path) -> Result<Connection, MyError> {
     let conn = Connection::open(folio)?;
     prepare_folio(&conn)?;
     Ok(conn)
+}
+
+/// Opens the Folio at `folio` only for reading, for the reading mode. SQLite can't
+/// write to the file then, and nothing is created if it is missing or empty. After a
+/// program stopped in the middle of writing, SQLite has to repair the file before
+/// anyone can read it, so that is refused with `InterruptedFolio`.
+pub fn read_folio_db(folio: &Path) -> Result<Connection, MyError> {
+    if protected::is_encrypted(folio) {
+        return Err(MyError::EncryptedFolio);
+    }
+    let conn = Connection::open_with_flags(folio, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    prepare_reading(&conn).map_err(|e| match e {
+        MyError::Database(e) if needs_repair(&e) => MyError::InterruptedFolio,
+        e => e,
+    })?;
+    Ok(conn)
+}
+
+fn needs_repair(error: &rusqlite::Error) -> bool {
+    error.sqlite_error().is_some_and(|e| {
+        [ffi::SQLITE_READONLY_ROLLBACK, ffi::SQLITE_READONLY_RECOVERY].contains(&e.extended_code.get())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Everything in the folder: names, bytes and times.
+    fn state(dir: &Path) -> Vec<(std::ffi::OsString, Vec<u8>, std::time::SystemTime)> {
+        let mut all: Vec<_> = fs::read_dir(dir).unwrap().flatten()
+            .map(|e| (e.file_name(), fs::read(e.path()).unwrap(), e.metadata().unwrap().modified().unwrap())).collect();
+        all.sort();
+        all
+    }
+
+    #[test]
+    fn reading_a_folio_never_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        let writer = connect_folio_db(&at("good.rno")).unwrap();
+        writer.execute_batch("INSERT INTO rno_chat (id, title) VALUES (1, 'found')").unwrap();
+        fs::write(at("empty.rno"), b"").unwrap();
+        fs::write(at("secret.rni"), b"RNI\0and more, all of it encrypted").unwrap();
+        Connection::open(at("other.rno")).unwrap().execute_batch("CREATE TABLE notes (text)").unwrap();
+        let before = state(dir.path());
+
+        let conn = read_folio_db(&at("good.rno")).unwrap();
+        assert_eq!(fetch_chat_titles(&conn).unwrap()[0].title, "found");
+        for sql in ["DELETE FROM rno_chat", "CREATE TABLE mine (a)", "PRAGMA user_version = 3", "VACUUM"] {
+            assert!(conn.execute_batch(sql).is_err(), "{sql}");
+        }
+        // Not even if someone switches the other lock off.
+        conn.pragma_update(None, "query_only", false).unwrap();
+        assert!(conn.execute_batch("DELETE FROM rno_chat").is_err());
+        for name in ["empty.rno", "other.rno"] {
+            assert!(matches!(read_folio_db(&at(name)), Err(MyError::NoFolio)), "{name}");
+        }
+        assert!(matches!(read_folio_db(&at("secret.rni")), Err(MyError::EncryptedFolio)));
+        assert!(read_folio_db(&at("gone.rno")).is_err());
+        assert_eq!(state(dir.path()), before);
+        // It shows what others write, and doesn't keep them from it.
+        writer.execute_batch("UPDATE rno_chat SET title = 'changed'").unwrap();
+        assert_eq!(fetch_chat_titles(&conn).unwrap()[0].title, "changed");
+    }
+
+    #[test]
+    fn an_interrupted_folio_is_repaired_only_for_editing() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        // Copied in the middle of a transaction, as a crash would leave them.
+        let conn = connect_folio_db(&at("open.rno")).unwrap();
+        conn.execute_batch("INSERT INTO rno_chat (id, title) VALUES (1, 'before'); PRAGMA cache_size = 2;
+            BEGIN; UPDATE rno_chat SET title = 'half'; CREATE TABLE much (a)").unwrap();
+        for _ in 0..200 { conn.execute_batch("INSERT INTO much VALUES (randomblob(3000))").unwrap(); }
+        fs::copy(at("open.rno"), at("crashed.rno")).unwrap();
+        fs::copy(at("open.rno-journal"), at("crashed.rno-journal")).unwrap();
+        conn.execute_batch("ROLLBACK").unwrap();
+        drop(conn);
+
+        let before = state(dir.path());
+        assert!(matches!(read_folio_db(&at("crashed.rno")), Err(MyError::InterruptedFolio)));
+        assert_eq!(state(dir.path()), before);
+        assert_eq!(fetch_chat_titles(&connect_folio_db(&at("crashed.rno")).unwrap()).unwrap()[0].title, "before");
+        assert_eq!(fetch_chat_titles(&read_folio_db(&at("crashed.rno")).unwrap()).unwrap()[0].title, "before");
+    }
 }

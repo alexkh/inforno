@@ -19,7 +19,7 @@ pub struct TalkerConfigState {
 
 pub fn ui_talker_config(ctx: &egui::Context, state: &mut State) {
     // 1. Check if window should be open
-    if !state.talker_config_state.is_open {
+    if !state.talker_config_state.is_open || state.view.is_reading() {
         return;
     }
 

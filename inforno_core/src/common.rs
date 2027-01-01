@@ -53,6 +53,9 @@ pub enum FileOp {
     SavePlainCopy,
     /// An encrypted .rni copy of a plain Folio, which then opens.
     SaveEncryptedCopy,
+    /// An unencrypted .rno copy for someone who can't change the shared .rni. It
+    /// goes on there.
+    OwnCopy,
     /// A folder for the "Folios" panel.
     AddFolder,
 }

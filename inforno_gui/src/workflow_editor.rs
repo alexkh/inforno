@@ -1096,7 +1096,7 @@ fn resolve_and_queue(comfy_url: String, snarl: &Snarl<InfornoNode>, object_info:
 }
 
 pub fn ui_workflow_editor(ui: &mut egui::Ui, state: &mut State) {
-    if !state.show_workflow_editor {
+    if !state.show_workflow_editor || state.view.is_reading() {
         return;
     }
     let ctx = ui.ctx().clone();

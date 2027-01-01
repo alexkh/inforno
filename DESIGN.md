@@ -3,6 +3,35 @@
 Decisions that apply to the whole project. See [BUILDING.md](BUILDING.md)
 for the build and test commands.
 
+## What encryption is for
+
+An encrypted `.rni` is for **remote storage and for working together**:
+
+1. **Third-party servers never get the plain text.** Google Drive, Dropbox and others
+   store only what they can't read.
+2. **It shows who wrote what.** Each coauthor has a key of their own, and each save is
+   signed. That is proof between coauthors, not against the owner, who makes all the
+   codes ([section 2](inforno_rni/FORMAT_RNI.md#2-what-it-protects-and-what-it-cant) of
+   the format).
+
+**For a Folio that stays on your own disk, an ordinary `.rno` is best.** An open `.rni` is
+decrypted in memory as a whole. That needs much more memory, and it doesn't make the
+computer any safer: Inforno can't prevent swap, an emulator, another program of the same
+user or traces of deleted files on an SSD, and often can't even notice them. A closed
+`.rni` on a lost drive is still unreadable, but that is a side effect and not a promise.
+
+What follows from it:
+
+- Decrypted text may be on the user's own disk, as an ordinary `.rno`, when the person asks
+  for it.
+- **Inforno never puts it into a synced folder without saying so.** It can't know which
+  folders are synced. So it says so beside the button, and once more before it saves beside
+  the shared file.
+- On a public computer, someone may want nothing left behind. The reading mode without a
+  copy serves that well enough, without a promise.
+- **Every copy is complete.** As in git, each copy of a Folio is a whole Folio that works
+  by itself. Nobody needs a server or the original to go on.
+
 ## Build and test dependencies
 
 Keep Python out of the Inforno build pipeline. A clean checkout must

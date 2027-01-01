@@ -143,7 +143,7 @@ pub fn ui_model_preset_editor(ctx: &egui::Context, state: &mut State) {
             handle_global_shortcuts(ui, state);
 
             // 2. Select View Mode
-            if state.preset_editor_state.editing {
+            if state.preset_editor_state.editing && !state.view.is_reading() {
                 render_edit_mode(ui, ctx, state);
             } else {
                 render_view_mode(ui, state);
@@ -197,6 +197,7 @@ fn handle_global_shortcuts(_ui: &mut egui::Ui, _state: &mut State) {
 // --- View Mode ---
 
 fn render_view_mode(ui: &mut egui::Ui, state: &mut State) {
+    let editable = !state.view.is_reading();
     let substate = &mut state.preset_editor_state;
 
     ui.colored_label(
@@ -205,7 +206,7 @@ fn render_view_mode(ui: &mut egui::Ui, state: &mut State) {
 
     ui.horizontal(|ui| {
         // New Preset Button
-        if ui.button(t!("preset_new_btn")).clicked() {
+        if ui.add_enabled(editable, egui::Button::new(t!("preset_new_btn"))).clicked() {
             substate.edited_preset = ModelPreset::default();
             substate.editing = true;
             substate.router_changed = true;
@@ -286,14 +287,14 @@ fn render_view_mode(ui: &mut egui::Ui, state: &mut State) {
                 substate.router_changed = true;
             };
 
-            if ui.button(t!("preset_edit_btn")).clicked() {
+            if ui.add_enabled(editable, egui::Button::new(t!("preset_edit_btn"))).clicked() {
                 if let Some(preset) = state.view.presets.get(
                             substate.selected_preset.id).cloned() {
                     start_editing(preset.clone());
                 }
             }
 
-            if ui.button(t!("preset_duplicate_btn")).clicked() {
+            if ui.add_enabled(editable, egui::Button::new(t!("preset_duplicate_btn"))).clicked() {
                 if let Some(mut preset) = state.view.presets.get(
                             substate.selected_preset.id).cloned() {
                     preset.id = 0;

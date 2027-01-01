@@ -58,8 +58,10 @@ made it, and the member list is signed by the owner.
 | **A removed member** | Open anything saved after the removal, or change the newer version unnoticed | Keep and read every version they had. See the limit below |
 | **An editor who lies** | Add or remove members, sign as someone else | Change or delete any text, and write wrong text under their own name. Begin the list of saves anew, which only a device notices that knows an earlier save |
 | **An owner who lies** | – | Everything. The owner knows all member secrets and could even sign as another member. A signature is proof between members, not proof against the owner |
-| **Someone with a stolen laptop** | Open Folios that ask for a code | Open those with one-click unlock, once logged in. Read whatever is unlocked at that moment |
 | **Someone who saw the owner's code** | – | With any old copy, open every later version too. Only new keys help (section 5.4) |
+
+The computer where Inforno runs isn't in this table, because encryption isn't there to
+protect it. [DESIGN.md](../DESIGN.md#what-encryption-is-for) says what it is for.
 
 ### Say this plainly in the app
 
@@ -442,8 +444,8 @@ the owner's program also seals all of them again with the new editors' key.
 **In memory,** an unlocked Folio holds the member secret, data key, editors' key,
 access block and records, but no code. The owner's session unseals the owner's store only
 while changing members. Everything is wiped when the Folio is locked. On the Web
-all of it stays in the encryption worker. **On disk** there is only ever the
-complete encrypted file.
+all of it stays in the encryption worker. The `.rni` file itself is only ever a complete
+container.
 
 ### 5.1 Add a member
 
@@ -511,8 +513,8 @@ works the same way.
 | **…after the rename** | New file, complete |
 | **Someone saved in the meantime** | With unsaved edits here: conflict, nothing is written. Inforno reads the newer file and applies the change to *its* list |
 | **The owner changes members on two devices at once,** through a sync service | Two files with the same list number but different lists. Whichever device has seen one refuses the other. The owner is shown both. Suggested result: whoever was removed in either stays removed, whoever was added in either is added. Number = higher one plus 1. The codec doesn't combine lists: that waits for stage D, where the owner sees both |
-| **A removed member still has the Folio open** | Their save finds a changed file and stops. The new file doesn't open for them, with or without unsaved text. They read: "Your access to this Folio has ended. Your unsaved text is still here." They can save a plain copy, or an encrypted one in a container of their own. A copy in the same container is refused: it would have the old list, and open with their code |
-| **An editor with unsaved text becomes a reader** | No conflict that a copy in the same container could solve. What they typed stays, as for any reader (5.7) |
+| **A removed member still has the Folio open** | Their save finds a changed file and stops. The new file doesn't open for them, with or without unsaved text. They read: "Your access to this Folio has ended. Your unsaved text is still here." They can go on in a plain copy of their own, or in an encrypted one in a container of its own. A copy in the same container is refused: it would have the old list, and open with their code |
+| **An editor with unsaved text becomes a reader** | No conflict that a copy in the same container could solve. What they typed stays, and they can go on typing in that window until it is in a copy of their own or dropped (5.7) |
 | **A copy is saved after someone in it was removed** | The owner, or an editor, has a save by someone in their list of saves whom the newer member list doesn't know. The newer list can't be taken over then, and the old one would open for whoever was removed. So a copy in the same container is refused, and the other two are offered |
 | **Another member has it open** | Their session takes the new access block from the newer file, after checking the owner's signature, and gets the new data key (5.6). It never writes an older list. This replaces `adopt_slots` and `replaced` |
 | **Another member has it open, and the owner made new keys** | It is another container, so their session can't go on with it. They need their new code. Their unsaved text is still there |
@@ -568,18 +570,27 @@ same, because the role in it may be another one, or none.
 
 ### 5.7 What someone can do who may only read
 
-Someone with the role `reader`, or without access any more, can still change what is open
-in their window: try something out, run a script, ask a model. It works like a notebook
-that isn't saved. The app must say so where they work, without a popup:
+A reader sees the Folio in the **reading mode**, like `gvim -R`. Nothing can be changed by
+mistake, and nothing runs: no typing, no scripts, no prompts. They can read, search, copy
+text and export. The bar says "Only for reading". An app offers the same mode to anyone,
+for any Folio, and then one click leads back to editing.
 
-- **Nothing goes into the file.** There is no autosave, and no Save As in the same
-  container. The bar says "Only for reading", and each note that the file hasn't got is marked.
-- **To pass it on,** they export the chat and send it to someone who may edit. They can
-  also save a plain copy, or an encrypted copy in a container of their own. An editor
-  can make one of those too.
+- **To change something, they go on in a copy of their own.** That is an ordinary `.rno` with
+  everything that they see, or an encrypted copy in a container of their own. The shared
+  file stays as it is. The app suggests a name with their nickname, `notebook_vera.rno`, and
+  a folder that isn't the one of the shared file. It says that the `.rno` isn't encrypted.
+- **To pass it on,** they send that copy to someone who may edit. Combining copies comes later.
+  An editor can make a copy of their own too.
 - **The file as it is** can be copied by anyone whom it still opens for.
+
+Some people have unsaved text when they lose the right to save: an editor who becomes a
+reader, or someone whose access ends. For them:
+
+- They can go on typing in that window. Nothing of it goes into the file, and each note that
+  the file hasn't got is marked. The app must say so where they work, without a popup.
+- Their text goes into the copy of their own, also what isn't a note yet.
 - **While there are such changes,** the window doesn't go on with a newer file by itself. It
-  says that there is one, and "Drop my changes" shows it.
+  says that there is one, and "Drop my changes" shows it, in the reading mode.
 - Such changes never go silently when the window closes, locks or opens another Folio.
 
 ## 6 What a device remembers
@@ -917,7 +928,10 @@ No confirmation popups. The remarks stand next to the buttons.
 | Error | This version was saved by a coauthor who may only read. | Эту версию сохранил соавтор, которому разрешено только чтение. |
 | Error | A version you saw on {date} is missing here. | Здесь нет версии от {date}, которую вы уже видели. |
 | Reader, in the bar | Only for reading | Только для чтения |
-| Reader, with changes | Your changes are only in this window, not in the file. | Ваши изменения есть только в этом окне, а не в файле. |
+| The same, for whoever may edit | Only for reading ✏ | Только для чтения ✏ |
+| Unsaved text of a new reader | Your changes are only in this window, not in the file. | Ваши изменения есть только в этом окне, а не в файле. |
+| Plain copy for anyone who can't save | Go on in my own copy… | Продолжить в своей копии… |
+| Beside it | Not encrypted. In a synced folder, its provider can read it. | Не зашифрована. В синхронизируемой папке её сможет прочитать провайдер. |
 | Copy for anyone but the owner | Save an encrypted copy of your own… | Сохранить свою зашифрованную копию… |
 | Sending | Not encrypted. Anyone who gets this file can read it. | Файл не зашифрован. Его сможет прочитать любой, кто его получит. |
 
@@ -1062,8 +1076,11 @@ alone and shares no code with the crate.
 18. No ID that is a number is larger than 9,007,199,254,740,991 (2^53 - 1), so that it
     can go through JSON and back without being changed ([DESIGN.md](../DESIGN.md#ids)).
 19. The apps call every member a coauthor, whatever their role (section 1).
-20. A reader can change what is open and export it, but nothing goes into the file. They
-    can save a plain copy, or an encrypted one of their own (5.7).
+20. A reader only reads, and goes on in a copy of their own: plain, or encrypted in a
+    container of its own (5.7). Whoever had unsaved text when they became a reader, or when
+    their access ended, can go on typing in that window until then.
+21. What encryption is for: remote storage and working together, not protecting the
+    computer where Inforno runs ([DESIGN.md](../DESIGN.md#what-encryption-is-for)).
 
 **For an outside reviewer**
 

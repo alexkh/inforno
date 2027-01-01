@@ -29,12 +29,15 @@ mod model_preset_editor;
 mod security_report;
 mod side_panel;
 mod protect;
+mod reading;
 mod save_folio;
 mod watch;
 mod state;
 mod top_panel;
 mod realm_config;
 mod workflow_editor;
+#[cfg(all(test, target_os = "linux"))]
+mod tests;
 
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
@@ -53,6 +56,9 @@ struct Args {
     #[arg(long)]
     // Optional Realm to load
     realm: Option<String>,
+    // Open the Folio only for reading: nothing in it can be changed
+    #[arg(long)]
+    read_only: bool,
 }
 
 fn main() -> eframe::Result {
@@ -263,6 +269,7 @@ fn main() -> eframe::Result {
                 keys,
                 vault_notices: std::sync::Mutex::new(Some(vault_notices)),
                 folio,
+                read_only: args.read_only,
                 active_realm_name: std::sync::Mutex::new(active_realm_name),
                 realm_awaiting_folio: std::sync::Mutex::new(realm_awaiting_folio),
                 app_language: std::sync::Mutex::new(app_language),
